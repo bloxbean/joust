@@ -157,12 +157,14 @@ class AikenLegM4FourWayTest {
     }
 
     /**
-     * ADR-0026 D10 rule 8 over M4 (F42 on ADR r26), the raw-context differential: each M4 arm's first context both validators
-     * accept is edited (RawContexts, RawContextsExtra, and RawContextsMaps inside the map verifier's {@code MapClaims}: the
-     * claims, the read and write proofs and their entries, before and after the match), and both validators evaluate every
-     * edit ({@link AikenLeg#rawM4}). The Aiken validator never accepts what the JuLC one refuses; otherwise the verdicts are
-     * equal, but in D12's refuse-more classes (reported). Every M4 contract is edited, and every one with a BigMap inside its
-     * claims.
+     * ADR-0026 D10 rule 8 over M4 (F42 on ADR r26; r34 since #262 r3): every distinct context of each M4 arm both validators
+     * accept is a base (RawBases), edited (RawContexts, RawContextsExtra, and RawContextsMaps inside the map verifier's
+     * {@code MapClaims}: the claims, the read and write proofs and their entries, before and after the match, and the claim
+     * edits, {@link AikenLeg#rawM4Variants}), each pair a structural translation (RawTranslation: paired, vacuous, or
+     * order-dependent and pinned per leg, contract and family in {@code aiken-unpaired.tsv}; none untranslated), and both
+     * validators evaluate every pair ({@link org.julclang.state.testkit.RawVerdict}). The Aiken validator never accepts what
+     * the JuLC one refuses; otherwise the verdicts and complete trace lists are equal, but in D12's refuse-more classes at
+     * their entry (reported). Every M4 contract is edited, and every one with a BigMap inside its claims.
      */
     @Test
     @Order(2)
@@ -182,18 +184,67 @@ class AikenLegM4FourWayTest {
         });
         AikenLeg.RAW_REFUSE_MORE.stream().sorted().forEach(x -> System.out.println("[aiken leg m4]   RAW REFUSE-MORE (D12): " + x));
         AikenLeg.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken leg m4]   RAW PROBLEM: " + x));
-        // Both refuse, the Aiken validator earlier (untraced, at a datum D12 lets it decode at entry): traced builds only.
-        AikenLeg.RAW_EARLIER.stream().sorted().forEach(x -> System.out.println("[aiken leg m4]   RAW BOTH REFUSE, AIKEN EARLIER (D12): " + x));
-        System.out.println("[aiken leg m4] rule 8: " + AikenLeg.RAW_EARLIER.size() + " edits both refuse, the Aiken validator untraced at"
+        // Both refuse, the Aiken validator earlier (untraced, at a datum D12 lets it decode at entry): an I8 exception.
+        var earlier = AikenLeg.RAW_I8_EXCEPTIONS.stream().filter(x -> AikenLeg.M4.contains(x.split(" ")[0])).sorted().toList();
+        earlier.forEach(x -> System.out.println("[aiken leg m4]   RAW BOTH REFUSE, AIKEN EARLIER (D12): " + x));
+        System.out.println("[aiken leg m4] rule 8: " + earlier.size() + " edits both refuse, the Aiken validator untraced at"
                 + " entry (D12 class 1/2 or 2)");
-        // #262 V1005: the exact set of both-refuse earlier refusals: none, in either build. (At r1 the traced build had ten,
-        // Armory's SetOpen and Shop's SetTier with the spent state under constructors 1 to 5; C319's fix edits only the spent
-        // input and its datum argument, no longer the equal continuing state, so JuLC, which decodes the spent state lazily,
-        // now accepts them: they are D12 class 2 refuse-more, counted above, in both builds.) Each arm with a datum edit in
-        // a D12 class has its well-typed control: the same context with the continuing state wrong but well typed, refused
-        // by both validators with equal trace lists (at the transition's `continues` check in the traced build).
+        // #262 V1005, r3 (after #253's merge): the exact set of both-refuse earlier refusals. The default build has none. The
+        // traced build has exactly the crossed case of D12 class 2 (#253 r5) on the carried family: the spent state's inner
+        // constructor retagged in the spent input and the equal continuing output (RawContextsExtra.spentAndContinuingRetagged,
+        // "inputs 0: resolved datum inner constructor N"), which Aiken's typed decode refuses at entry, untraced, and JuLC
+        // refuses later at the arm's own `continues` check. The spent-only family ("(the spent input only)", C319) stays
+        // refuse-more in both builds: JuLC decodes the spent state lazily and accepts it. Pinned per arm, with JuLC's check,
+        // for constructors 1 to 5, nothing else.
         boolean traced = Boolean.getBoolean("joust.aiken.leg.traces");
-        assertEquals(List.of(), AikenLeg.RAW_EARLIER.stream().sorted().toList(), "the both-refuse earlier refusals (" + (traced ? "traced" : "default") + " build)");
+        var crossed = new java.util.TreeSet<String>();
+        var outside = new ArrayList<String>();
+        var crossedCase = java.util.regex.Pattern.compile("(\\S+ SPEND #\\d+) \\[inputs: inputs 0: resolved datum inner constructor ([1-5])\\] \\(a crossed case of D12 class 2:"
+                + " the inner constructor of the own state \\(the spent input, carried into the continuing output\\); Aiken null, JuLC (\\S+: continues)\\)");
+        for (String x : earlier) {
+            var m = crossedCase.matcher(x);
+            if (m.matches()) crossed.add(m.group(1) + " | " + m.group(2) + " | " + m.group(3));
+            else outside.add(x);
+        }
+        assertEquals(List.of(), outside, "the both-refuse earlier refusals outside the carried family's crossed case (" + (traced ? "traced" : "default") + " build)");
+        var expectedCrossed = new java.util.TreeSet<String>();
+        if (traced) {
+            java.util.Map.of("Armory SPEND #0", "SetOpen", "Ledger SPEND #2", "SetLimit", "Ledger SPEND #4", "Transfer", "Points SPEND #2", "Give",
+                    "Shelf SPEND #1", "Remove", "Shop SPEND #0", "SetTier", "Token SPEND #1", "Transfer").forEach((arm, check) -> {
+                for (int n = 1; n <= 5; n++) expectedCrossed.add(arm + " | " + n + " | " + check + ": continues");
+            });
+        }
+        assertEquals(expectedCrossed, crossed, "the carried family's crossed cases (" + (traced ? "traced" : "default") + " build)");
+        // #262 V1012 (Fable r3): the crossed case of D12 class 2 evaluated on every arm with a well-typed control: the spent
+        // state under constructor 1 (the spent input alone) with the arm's wrong continuing state (AikenLeg.crossed). Traced:
+        // Aiken refuses untraced, JuLC at a named check of the arm, an I8 exception; default: both refuse untraced. The exact set is
+        // pinned per build in aiken-m4-crossed.tsv.
+        String leg = AikenLeg.unpairedLeg("m4");
+        var crossedActual = new TreeSet<String>();
+        var crossedBad = new ArrayList<String>();
+        AikenLeg.RAW_CROSSED.forEach((what, outcome) -> {
+            if (!AikenLeg.M4.contains(what.split(" ")[0])) return;
+            crossedActual.add(leg + "\t" + what + "\t" + outcome);
+            boolean ok = traced ? outcome.matches("I8_EXCEPTION; JuLC refuses \\[.+\\]; Aiken refuses \\[\\]")
+                    : outcome.equals("AGREE; JuLC refuses []; Aiken refuses []");
+            if (!ok) crossedBad.add(what + ": " + outcome);
+        });
+        crossedActual.forEach(x -> System.out.println("[aiken leg m4]   CROSSED PIN\t" + x));
+        System.out.println("[aiken leg m4] rule 8 crossed class 2 (V1012): " + crossedActual.size() + " evaluations over "
+                + crossedActual.stream().map(x -> x.split("\t")[1].replaceAll(" \\[.*", "")).distinct().count() + " arms");
+        assertEquals(List.of(), crossedBad, "the crossed class 2 cases: " + (traced ? "an I8 exception each (Aiken untraced, JuLC at a named check of the arm)" : "refused by both untraced"));
+        var crossedPinned = new TreeSet<String>();
+        try (var in = AikenLegM4FourWayTest.class.getResourceAsStream("/aiken-m4-crossed.tsv")) {
+            if (in != null) {
+                for (String line : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+                    if (!line.isBlank() && !line.startsWith("#") && line.startsWith(leg + "\t")) crossedPinned.add(line);
+                }
+            }
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+        assertFalse(crossedActual.isEmpty(), "the crossed class 2 cases are evaluated");
+        assertEquals(crossedPinned, crossedActual, "the crossed class 2 cases (aiken-m4-crossed.tsv, leg " + leg + ")");
         AikenLeg.RAW_EARLIER_CONTROL.forEach((arm, r) -> System.out.println("[aiken leg m4] rule 8 D12 datum control: " + arm + ": " + r));
         assertTrue(AikenLeg.RAW_EARLIER_CONTROL.keySet().containsAll(Set.of("Armory SPEND #0", "Shop SPEND #0")), AikenLeg.RAW_EARLIER_CONTROL.keySet().toString());
         var badControls = new ArrayList<String>();
@@ -207,9 +258,20 @@ class AikenLegM4FourWayTest {
             assertEquals(List.of("false", traced ? "[" + check + "]" : "[]", "false", traced ? "[" + check + "]" : "[]"),
                     AikenLeg.RAW_EARLIER_CONTROL.get(arm), arm + ": the well-typed control");
         }
-        System.out.println("[aiken leg m4] rule 8 commute (V1007): " + AikenLeg.RAW_COMMUTE[0].get() + " edits on a pure renaming equal to the"
-                + " renamed JuLC edit, " + AikenLeg.RAW_COMMUTE[1].get() + " on a re-sorted translation; every edit changes both contexts or neither");
-        assertTrue(AikenLeg.RAW_COMMUTE[0].get() > 0, "edits checked on a pure renaming");
+        System.out.println("[aiken leg m4] rule 8 pairs (V1007, C325): " + AikenLeg.RAW_COMMUTE[0].get() + " paired edits on a pure renaming, "
+                + AikenLeg.RAW_COMMUTE[1].get() + " on a re-sorted translation; each a structural translation of the other (RawTranslation)");
+        assertTrue(AikenLeg.RAW_COMMUTE[0].get() > 0, "edits paired on a pure renaming");
+        // #262 r3 (ADR r34 F54-F59 over M4): every base, the unpaired set pinned, nothing untranslated, the vacuous edits counted.
+        System.out.println("[aiken leg m4] " + AikenLeg.unpairedSummary());
+        AikenLeg.unpairedPinLines(AikenLeg.unpairedLeg("m4")).forEach(x -> System.out.println("[aiken leg m4]   UNPAIRED PIN\t" + x));
+        AikenLeg.VACUOUS.forEach((k, n) -> System.out.println("[aiken leg m4]   VACUOUS " + k.replace("\t", " | ") + ": " + n[0]));
+        AikenLeg.TWINS.forEach((k, n) -> System.out.println("[aiken leg m4]   RULING B TWIN " + k + ": " + n[0] + " refused alike (" + n[1] + " with equal budgets)"));
+        System.out.println("[aiken leg m4] " + AikenLeg.basesSummary(a -> AikenLeg.M4.contains(a.split(" ")[0])));
+        System.out.println("[aiken leg m4] " + AikenLeg.legSummary("m4"));
+        var unpaired = AikenLeg.unpairedProblems(AikenLeg.unpairedLeg("m4"));
+        unpaired.forEach(x -> System.out.println("[aiken leg m4]   UNPAIRED PROBLEM: " + x));
+        assertEquals(List.of(), unpaired, "rule 8 over M4: the unpaired set (aiken-unpaired.tsv, leg " + AikenLeg.unpairedLeg("m4") + ")");
+        assertEquals(List.of(), List.copyOf(AikenLeg.RAW_UNTRANSLATED), "rule 8 over M4: no edit left untranslated");
         int edits = perContract.values().stream().mapToInt(t -> t[0]).sum(), claims = perContract.values().stream().mapToInt(t -> t[1]).sum();
         System.out.println("[aiken leg m4] rule 8: " + edits + " edited contexts over " + AikenLeg.RAW_DONE.size() + " arms, " + claims
                 + " of them inside MapClaims; " + AikenLeg.RAW_REFUSE_MORE.size() + " in a D12 refuse-more class; " + AikenLeg.RAW_PROBLEMS.size()

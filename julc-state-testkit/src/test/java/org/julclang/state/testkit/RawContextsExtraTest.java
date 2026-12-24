@@ -95,15 +95,21 @@ class RawContextsExtraTest {
         return ((ConstrData) ((ConstrData) ((ConstrData) sc).fields().get(2)).fields().get(1)).fields().get(0);
     }
 
-    /** A continuing state equal to the spent one (Armory's first setOpen vector): only the spent datum is retagged. */
+    /**
+     * A continuing state equal to the spent one (Armory's first setOpen vector): the spent-only family retags the spent
+     * datum alone; the other (#253 ruling B) carries the retag into the resolved continuing output, and no further.
+     */
     @Test
     void theSpentDatumEdit_leavesAnEqualContinuingDatumAlone() {
         var state = c(0, n(1), new BytesData(fill(4, 9)));
         PlutusData sc = spend(JULC, state, state, JULC);
-        PlutusData edited = variant(sc, "inputs 0: resolved datum inner constructor 1").edit().apply(sc, k -> k);
+        PlutusData edited = variant(sc, "inputs 0: resolved datum inner constructor 1 (the spent input only)").edit().apply(sc, k -> k);
         assertEquals(c(1, n(1), new BytesData(fill(4, 9))), inlineDatum(spentOut(edited)));
         assertEquals(c(1, n(1), new BytesData(fill(4, 9))), datumArgument(edited));
         assertEquals(state, inlineDatum(nextOut(edited)), "the continuing output's equal datum is not the spent input's");
+        PlutusData carried = variant(sc, "inputs 0: resolved datum inner constructor 1").edit().apply(sc, k -> k);
+        assertEquals(c(1, n(1), new BytesData(fill(4, 9))), inlineDatum(spentOut(carried)));
+        assertEquals(c(1, n(1), new BytesData(fill(4, 9))), inlineDatum(nextOut(carried)), "ruling B: the continuing output's equal datum");
     }
 
     /**
@@ -114,7 +120,7 @@ class RawContextsExtraTest {
     void theSpentDatumEdit_retagsTheTranslatedDatum() {
         PlutusData listed = spend(JULC, c(0, new BytesData(JULC)), c(0, new BytesData(JULC)), JULC);
         PlutusData translated = spend(AIKEN, c(0, new BytesData(AIKEN)), c(0, new BytesData(AIKEN)), AIKEN);
-        PlutusData edited = variant(listed, "inputs 0: resolved datum inner constructor 3").edit()
+        PlutusData edited = variant(listed, "inputs 0: resolved datum inner constructor 3 (the spent input only)").edit()
                 .apply(translated, RawContexts.renaming(JULC, AIKEN));
         assertEquals(c(3, new BytesData(AIKEN)), inlineDatum(spentOut(edited)));
         assertEquals(c(3, new BytesData(AIKEN)), datumArgument(edited));

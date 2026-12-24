@@ -165,10 +165,27 @@ final class AikenRawContextGate {
         int edits = 0, equal = 0, refuseMore = 0, aikenAccepts = 0, unclassified = 0;   // #265 C191: both directions counted
         var variants = new ArrayList<>(RawContexts.variants(ctx));
         variants.addAll(RawContextsExtra.variants(ctx));   // the families #244's review r3 found unreached (C14, C15)
-        // #262 V1006: the evaluated arm, from the Aiken build's description (else the JuLC build's; with neither, an arm
-        // without reads or policies: only the own input's datum and the purpose's argument have a position).
+        // #262 V1006: the evaluated arm, from the Aiken build's description (else the JuLC build's). #262 C323 (fail closed):
+        // with neither, an arm without a word, which has no position.
         JsonNode description = DESCRIPTIONS.getOrDefault(aiken, DESCRIPTIONS.get(julc));
         RawArm armFacts = RawArm.of(description, params, ctx, null);
+        boolean fungible = org.julclang.state.testkit.RawContextsD12.fungibleKind(description);
+        // #262 r3 (the coordinator's ruling (a)): a rule 8 base is ledger-shaped (offLedger): a base the ledger never writes
+        // (a script info with a field more, a spend whose datum argument is not the spent input's) has no D12 position. Its
+        // edits are still evaluated on both validators and an acceptance by Aiken alone fails (I2); an Aiken-only refusal
+        // there is counted apart (OFF_LEDGER), never a refuse-more.
+        String offLedger = offLedger(ctx);
+        if (offLedger != null && !OFF_LEDGER_PINNED.containsKey(test.replaceAll(".*\\.", ""))) {
+            // A class with no reviewed off-ledger base fails at its first one (whether or not it runs Ran's check).
+            throw new AssertionError("ADR-0026 D10 rule 8 (raw contexts): " + test + " [" + arm + "]: an off-ledger base (" + offLedger
+                    + "), not pinned in AikenRawContextGate.OFF_LEDGER_PINNED");
+        }
+        if (offLedger != null) {
+            int[] o = OFF_LEDGER.computeIfAbsent(test + " [" + arm + "] " + offLedger, k -> new int[3]);
+            synchronized (o) {
+                o[0]++;
+            }
+        }
         for (RawContexts.Variant v : variants) {
             PlutusData e = v.edit().apply(ctx, k -> k);
             EvalResult jr = params == null ? ValidatorTest.evaluate(julc, e) : ValidatorTest.evaluate(julc, params, e);
@@ -185,7 +202,12 @@ final class AikenRawContextGate {
                 aikenAccepts++;
                 problems.add(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (I2; JuLC: "
                         + (jr instanceof EvalResult.Failure f ? f.error() + ", traces " + f.traces() : jr) + ")");
-            } else if (refuseMoreClass(v, ctx, armFacts) != null) {
+            } else if (offLedger != null) {
+                int[] o = OFF_LEDGER.get(test + " [" + arm + "] " + offLedger);
+                synchronized (o) {
+                    o[1]++;
+                }
+            } else if (org.julclang.state.testkit.RawContextsD12.position(v, ctx, armFacts, fungible) != null) {
                 refuseMore++;
             } else {
                 unclassified++;
@@ -203,6 +225,49 @@ final class AikenRawContextGate {
         }
         if (!problems.isEmpty()) throw new AssertionError("ADR-0026 D10 rule 8 (raw contexts): " + problems.size() + " problems\n  "
                 + String.join("\n  ", problems));
+    }
+
+    /**
+     * #262 r3 (ruling (a)): per test, arm and reason, the off-ledger bases the gate edited ({@link #offLedger}): {bases,
+     * edits Aiken alone refused}. Printed after the suite by {@link Ran}.
+     */
+    static final Map<String, int[]> OFF_LEDGER = new java.util.concurrent.ConcurrentSkipListMap<>();
+
+    /**
+     * The off-ledger bases each class edits, and the edits Aiken alone refuses on them, reviewed: Governors' widened script
+     * infos (one per governed purpose; the vote's field more is the voter's typed decode), Boundary's spends whose datum
+     * argument is not the spent input's (the boundary checks on the datum argument). Every other class: none.
+     */
+    static final Map<String, int[]> OFF_LEDGER_PINNED = Map.of(
+            "AikenPurposeGovernorsEvaluationTest", new int[] {3, 1},
+            "AikenSpendBoundaryM3Test", new int[] {21, 66});
+
+    /** The script info's arity the ledger writes, by purpose (Minting, Spending, Rewarding, Certifying, Voting, Proposing). */
+    private static final int[] LEDGER_ARITY = {1, 2, 1, 2, 1, 2};
+
+    /**
+     * Why {@code ctx} is not a context the ledger writes, or null: the script info at another arity than its purpose's, or
+     * a spend whose datum argument is not the spent input's inline datum (Some(d) for an inline datum d).
+     */
+    static String offLedger(PlutusData ctx) {
+        var sc = (PlutusData.ConstrData) ctx;
+        if (!(sc.fields().get(2) instanceof PlutusData.ConstrData si)) return "the script info is not a constructor";
+        int tag = si.tag();
+        if (tag >= LEDGER_ARITY.length || si.fields().size() != LEDGER_ARITY[tag]) {
+            return "the script info (purpose " + tag + ") has " + si.fields().size() + " fields";
+        }
+        if (tag != 1) return null;
+        var info = (PlutusData.ConstrData) sc.fields().get(0);
+        for (PlutusData in : ((PlutusData.ListData) info.fields().get(0)).items()) {
+            if (!(in instanceof PlutusData.ConstrData i) || !i.fields().get(0).equals(si.fields().get(0))) continue;
+            if (!(i.fields().get(1) instanceof PlutusData.ConstrData o) || o.fields().size() != 4) return "the spent output is not a TxOut";
+            if (o.fields().get(2) instanceof PlutusData.ConstrData od && od.tag() == 2 && od.fields().size() == 1) {
+                PlutusData some = new PlutusData.ConstrData(0, List.of(od.fields().get(0)));
+                return some.equals(si.fields().get(1)) ? null : "the spend's datum argument is not the spent input's inline datum";
+            }
+            return null;   // a datum hash or none: the argument is the witness's (not checked here)
+        }
+        return "the spent input is not among the inputs";
     }
 
     /**
@@ -239,6 +304,21 @@ final class AikenRawContextGate {
             System.out.println("[aiken raw] " + name.replaceAll(".*\\.", "") + ": " + t[1] + " edited contexts over " + t[0]
                     + " arms; " + t[2] + " equal, " + t[3] + " refused by Aiken alone in a D12 refuse-more class, " + t[5]
                     + " refused by it alone outside them, " + t[4] + " accepted by it alone");
+            int[] off = new int[2];
+            OFF_LEDGER.forEach((k, o) -> {
+                if (!k.startsWith(name + " ")) return;
+                off[0] += o[0];
+                off[1] += o[1];
+                System.out.println("[aiken raw]   off-ledger base (no D12 position, I2 still checked): "
+                        + k.substring(name.lastIndexOf('.') + 1) + ": " + o[0] + " bases, " + o[1] + " edits refused by Aiken alone");
+            });
+            // #262 r3 (the coordinator's ruling on (a)): pinned exactly per class, so that a new off-ledger base, or a new
+            // Aiken-only refusal on one, fails until reviewed.
+            int[] pinned = OFF_LEDGER_PINNED.getOrDefault(name.replaceAll(".*\\.", ""), new int[2]);
+            if (off[0] != pinned[0] || off[1] != pinned[1]) {
+                throw new AssertionError(name + ": off-ledger bases " + off[0] + ", edits refused by Aiken alone on them " + off[1]
+                        + "; pinned " + pinned[0] + " and " + pinned[1] + " (AikenRawContextGate.OFF_LEDGER_PINNED)");
+            }
         }
     }
 }

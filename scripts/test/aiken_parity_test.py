@@ -20,6 +20,10 @@ MUTANTS = '[aiken mutants] 300 mutants, 260 killed, 40 survived (40 equivalent),
           '[aiken mutants] baseline untranslated: 0 contexts skipped in the unmutated run (retarget refuses them)\n' \
           '[aiken mutants] untranslated: 0 contexts skipped in the baseline and mutant runs (retarget refuses them)\n' \
           '[aiken mutants] D10: 200 killed by a verdict, 60 by a trace class alone (I8), 4 by a support-library unit test alone (F21 boundary); 3 group mutants, 3 killed by a verdict\n'
+# #253 r5 C198: a pinned list, and the two deferred survivor lines a summary with 2 deferred needs.
+PINS = (('instance.f: a == b', 'reached only by M3 contracts'), ('instance.g: c', 'reached only by M3 stakeSelf contracts'),
+        ('instance.h: d', 'r3'), ('instance.k: e', 'r4'))
+DEFERRED = ''.join(f'[aiken mutants]   SURVIVED: {i} (deferred: pinned M3-only, {r})\n' for i, r in PINS[:2])
 LISTS = ('inputs', 'reference inputs', 'outputs', 'signatories', 'mint', 'withdrawals', 'certificates', 'redeemers', 'votes',
          'proposal procedures', 'datums')
 
@@ -28,7 +32,7 @@ def raw(who):
     return (f'[aiken {who}] raw: 1100 edited contexts over 40 arms of 7 contracts; 0 accepted by the Aiken validator alone; 2 refused by it'
             ' alone in a D12 refuse-more class; 0 problems\n'
             + ''.join(f'[aiken {who}]   raw list {l}: 100 edits, 99 equal, 0 accepted by Aiken alone, 1 refused by Aiken alone\n' for l in LISTS)
-            + f'[aiken {who}] raw coverage: 40 expected arms of 7 contracts (from their descriptions), 40 covered, 0 missing\n'
+            + f'[aiken {who}] raw coverage: 40 expected arms of 7 contracts (from their descriptions), 40 covered, 0 excluded, 0 missing\n'
             + ''.join(f'[aiken {who}]   raw arm kind {k} list {l}: 50 edits\n' for k in ('MINT', 'SPEND') for l in LISTS)
             + (NESTED if who == 'leg' else ''))
 
@@ -72,6 +76,9 @@ class ParityTest(unittest.TestCase):
                     continue
                 text = out if name == 'AikenParityTest' else rule9 if name == 'AikenReaderAllowListTest' else ''
                 suite(d, name, out=text, **kw)
+            pins = Path(root) / check.PINNED_M3
+            pins.parent.mkdir(parents=True)
+            pins.write_text('# pins\n' + ''.join(f'{i}\t{r}\n' for i, r in PINS))
             return check.check_parity(root, traced=traced, mutants=mutants, m2=m2)[0]
 
     def test_aCompleteRun_passes(self):
@@ -104,12 +111,37 @@ class ParityTest(unittest.TestCase):
     def test_theSplitSummary_passesOnlyWithNoUnexplainedSurvivor(self):
         # #253: the m3c line splits the survivors (equivalent, deferred to aikenLegM3NativeTest, unexplained).
         ok = '1251 mutants, 1124 killed, 127 survived (125 equivalent, 2 deferred to aikenLegM3NativeTest as pinned M3-only, 0 unexplained), 0 did not compile, 0 broken runs'
-        split = lambda line: LEGS + MUTANTS.replace(MUTANTS.splitlines()[0], '[aiken mutants] ' + line) + SITES
+        split = lambda line, extra=DEFERRED: LEGS + MUTANTS.replace(MUTANTS.splitlines()[0], '[aiken mutants] ' + line) + extra + SITES
         self.assertEqual([], self.run_with(out=split(ok)), ok)
         for bad in ('1251 mutants, 1124 killed, 127 survived (125 equivalent, 1 deferred to aikenLegM3NativeTest as pinned M3-only, 1 unexplained), 0 did not compile, 0 broken runs',
                     '1251 mutants, 1124 killed, 127 survived (124 equivalent, 2 deferred to aikenLegM3NativeTest as pinned M3-only, 0 unexplained), 0 did not compile, 0 broken runs'):
             problems = self.run_with(out=split(bad))
             self.assertTrue(any('not listed as equivalent or deferred' in p for p in problems), (bad, problems))
+
+    def test_exactlyOneSummary_isRead(self):
+        # #253 r5 C198 (Codex's in-memory cases): a good summary followed by a truncated one, or by a complete one reporting
+        # an unexplained survivor, fails; so does a bad one before a good one.
+        good = MUTANTS.splitlines()[0]
+        for extra in ('[aiken mutants] 300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile\n',
+                      '[aiken mutants] 300 mutants, 260 killed, 40 survived (39 equivalent, 0 deferred to aikenLegM3NativeTest as pinned M3-only,'
+                      ' 1 unexplained), 0 did not compile, 0 broken runs\n'):
+            for out in (LEGS + MUTANTS + extra + SITES, LEGS + extra + MUTANTS + SITES):
+                problems = self.run_with(out=out)
+                self.assertTrue(any('summar' in p for p in problems), (extra, problems))
+        self.assertIn(good, MUTANTS)
+
+    def test_deferredSurvivors_areReconciledWithThePins(self):
+        # #253 r5 C198: 120 deferred against four pins, a count without its survivor lines, a line naming no pin, a pin
+        # listed twice, and a reason other than the pin's, all fail.
+        split = lambda line, extra: LEGS + MUTANTS.replace(MUTANTS.splitlines()[0], '[aiken mutants] ' + line) + extra + SITES
+        line = lambda n: (f'1251 mutants, 1124 killed, 127 survived ({127 - n} equivalent, {n} deferred to aikenLegM3NativeTest as pinned'
+                          ' M3-only, 0 unexplained), 0 did not compile, 0 broken runs')
+        surv = lambda i, r=None: f'[aiken mutants]   SURVIVED: {PINS[i][0]} (deferred: pinned M3-only, {r or PINS[i][1]})\n'
+        self.assertEqual([], self.run_with(out=split(line(2), surv(0) + surv(1))))
+        for n, extra in ((120, surv(0) + surv(1)), (2, ''), (2, surv(0)), (2, surv(0) + surv(0)), (2, surv(0) + surv(1, 'another reason')),
+                         (2, surv(0) + '[aiken mutants]   SURVIVED: x.y: z (deferred: pinned M3-only, r)\n')):
+            problems = self.run_with(out=split(line(n), extra))
+            self.assertTrue(any('deferred' in p for p in problems), (n, extra, problems))
 
     def test_summariesTruncatedOrMalformed_fail(self):
         for bad in ('300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile',
@@ -189,9 +221,11 @@ class ParityTest(unittest.TestCase):
                      + ''.join(f'[aiken parity]   raw list {l}: 1 edits, 1 equal, 0 accepted by Aiken alone, 0 refused by Aiken alone\n' for l in LISTS))
         problems, _ = check.check_raw(synthetic, 'parity')
         self.assertTrue(any('coverage line is missing' in p for p in problems), problems)
-        line = '[aiken parity] raw coverage: 40 expected arms of 7 contracts (from their descriptions), 40 covered, 0 missing\n'
+        line = '[aiken parity] raw coverage: 40 expected arms of 7 contracts (from their descriptions), 40 covered, 0 excluded, 0 missing\n'
         # A missing arm, edited arms or contracts that are not the inventory's, an empty inventory.
-        for bad, why in [(line.replace('40 covered, 0 missing', '39 covered, 1 missing'), 'expected arms covered'),
+        for bad, why in [(line.replace('40 covered, 0 excluded, 0 missing', '39 covered, 0 excluded, 1 missing'), 'expected arms covered'),
+                         (line.replace('40 covered, 0 excluded', '39 covered, 1 excluded'), 'excluded from coverage'),
+                         (line.replace(', 0 excluded', ''), 'coverage line is missing'),
                          (line.replace('40 expected arms', '41 expected arms'), 'edited arms'),
                          (line.replace('of 7 contracts', 'of 8 contracts'), 'contracts'),
                          (line.replace('40 expected arms of 7 contracts', '0 expected arms of 0 contracts'), 'empty arm inventory')]:
@@ -360,6 +394,8 @@ class FiveWayTest(unittest.TestCase):
 
     REGRESSION = {'aSavedPlanWithARefusedContext_fails_evenWithAnotherCompared()': 'ran', 'writeAControlPlan()': 'skipped',
                   'savedReplays_neverCountAsGeneratedSeedCoverage()': 'ran',
+                  'overlappingRunsOfOneProgram_countOnlyTheirOwnContexts()': 'ran',
+                  'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()': 'ran',
                   '[1] plan=control-seed-11.plan': 'ran'}
 
     def five(self, line=LINE, corpus=CORPUS, drop=(), untr=UNTR, regression=REGRESSION, **kw):
@@ -440,6 +476,11 @@ class FiveWayTest(unittest.TestCase):
         self.assertTrue(any('did not run' in p for p in self.five(regression=missing)))
         c171 = dict(self.REGRESSION, **{'savedReplays_neverCountAsGeneratedSeedCoverage()': 'skipped'})
         self.assertTrue(any('savedReplays_neverCountAsGeneratedSeedCoverage() did not run' in p for p in self.five(regression=c171)))
+        # #242 r13: the C200 and C202 regressions must have run too (skipped or missing fails).
+        for must in ('overlappingRunsOfOneProgram_countOnlyTheirOwnContexts()', 'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()'):
+            self.assertTrue(any(must + ' did not run' in p for p in self.five(regression=dict(self.REGRESSION, **{must: 'skipped'}))), must)
+            gone = {k: v for k, v in self.REGRESSION.items() if k != must}
+            self.assertTrue(any(must + ' did not run' in p for p in self.five(regression=gone)), must)
         failed = dict(self.REGRESSION, **{'[1] plan=control-seed-11.plan': 'failed'})
         self.assertTrue(any('1 failed' in p for p in self.five(regression=failed)))
         replay_skipped = dict(self.REGRESSION, **{'[1] plan=control-seed-11.plan': 'skipped'})
@@ -448,6 +489,112 @@ class FiveWayTest(unittest.TestCase):
     def test_bothCorpusTraceLevels_areRequired(self):
         self.assertTrue(any('trace levels' in p for p in self.five(corpus=self.CORPUS.splitlines(True)[0])))
         self.assertTrue(any('trace levels' in p for p in self.five(corpus=self.CORPUS.replace('24 contracts', '8 contracts'))))
+
+
+class MilestoneLegTest(unittest.TestCase):
+    """#262 V1011: --m3 and --m4 read the legs' result XML (no skip, no failure) and their summary lines."""
+
+    @staticmethod
+    def leg_out(m, traced=False):
+        build = 'traced (-Pjoust.traces)' if traced else 'default'
+        t = f'[aiken leg {m}]'
+        totals = (f'{t} rule 8: 900 edited contexts of 12 contracts, 0 accepted by Aiken alone, 40 refused by it alone in a refuse-more class\n'
+                  if m == 'm3' else
+                  f'{t} rule 8: 19948 edited contexts over 61 arms, 1200 of them inside MapClaims; 229 in a D12 refuse-more class; 0 problems\n')
+        return (f'{t} build: {build}; 59 four-way tests passed, 0 failed, 0 aborted, 0 skipped\n'
+                f'{t}   Armory: 132 contexts on both validators (40 accepted, 92 refused; 0 out of ledger order as observed, evaluated as observed);'
+                f' refusals with equal whole trace lists 92 of 92 (untraced on both 13), mismatches 0\n'
+                f'{t}   Ledger: 251 contexts on both validators (81 accepted, 170 refused; 0 out of ledger order as observed, evaluated as observed);'
+                f' refusals with equal whole trace lists 170 of 170 (untraced on both 39; D12 refuse-more 0, I8 exceptions 0), mismatches 0\n'
+                f'{t} RULE 8 {m}: 434 bases (434 distinct jointly accepted contexts, 61 arms; the mutation runs 1 per arm), 145232 edits:'
+                f' 145147 paired, 37 vacuous, 48 unpaired, 0 untranslated; refuse-more 3289 by class {{}}\n' + totals)
+
+    @staticmethod
+    def native_out(m, traced=False):
+        build = 'traced (-Pjoust.traces)' if traced else 'default'
+        t = f'[aiken native {m}]'
+        return (f"{t} build: {build}; 59 tests passed on the Aiken builds, 0 failed, 0 aborted, 0 skipped; 16 tests' evaluations paired with the JuLC run\n"
+                f'{t} total: 5023 evaluations paired (838 accepted, 4185 refused; 3594 malformed values); refusals with equal whole trace lists'
+                f' 4185 of 4185 (D12 refuse-more 0, I8 exceptions 0); mismatches 0\n')
+
+    def run_m(self, m, traced=False, leg=None, native=None, drop=(), **kw):
+        spec = check.MILESTONE_LEGS[m]
+        with tempfile.TemporaryDirectory() as root:
+            for part in ('leg', 'native'):
+                task, classes = spec[part]
+                d = Path(root) / 'julc-state-toolchain/build/test-results' / task
+                d.mkdir(parents=True)
+                for c in classes:
+                    if c in drop:
+                        continue
+                    out = ''
+                    if c == spec['leg'][1][0]:
+                        out = self.leg_out(m, traced) if leg is None else leg
+                    elif c == spec['native'][1][0]:
+                        out = self.native_out(m, traced) if native is None else native
+                    suite(d, 'state.toolchain.' + c, out=out, **({'tests': 3} | (kw.get(c) or {})))
+            return check.check_milestone(root, m, traced)[0]
+
+    def test_aRun_passes_inEitherBuild(self):
+        for m in ('m3', 'm4'):
+            for traced in (False, True):
+                self.assertEqual([], self.run_m(m, traced), (m, traced))
+
+    def test_aSkippedOrFailedOrMissingClass_fails(self):
+        # An assumeTrue that fails is a skip: Gradle passes, the check must not.
+        for m in ('m3', 'm4'):
+            for part in ('leg', 'native'):
+                for c in check.MILESTONE_LEGS[m][part][1]:
+                    self.assertTrue(any('skipped' in p for p in self.run_m(m, **{c: {'skipped': 1}})), (m, c))
+                    self.assertTrue(any('failed' in p for p in self.run_m(m, **{c: {'failures': 1}})), (m, c))
+                    self.assertTrue(any('did not run' in p for p in self.run_m(m, drop=(c,))), (m, c))
+                    self.assertTrue(any(c in p for p in self.run_m(m, **{c: {'tests': 0}})), (m, c))
+
+    def test_aMissingSummary_fails(self):
+        for m in ('m3', 'm4'):
+            leg, native = self.leg_out(m), self.native_out(m)
+            for line in leg.splitlines():
+                if 'contexts on both validators' in line:
+                    continue   # the rows: any one is enough, none is checked below
+                self.assertTrue(self.run_m(m, leg=leg.replace(line + '\n', '')), (m, line))
+            self.assertTrue(any('no context' in p for p in self.run_m(m, leg=''.join(x + '\n' for x in leg.splitlines() if 'contexts on both' not in x))))
+            for line in native.splitlines():
+                self.assertTrue(self.run_m(m, native=native.replace(line + '\n', '')), (m, line))
+            # The other build's summary is no evidence for this one.
+            self.assertTrue(any('traced build' in p for p in self.run_m(m, traced=True, leg=self.leg_out(m, False), native=self.native_out(m, True))))
+            self.assertTrue(any('traced build' in p for p in self.run_m(m, traced=True, leg=self.leg_out(m, True), native=self.native_out(m, False))))
+
+    def test_aMalformedOrFailingSummary_fails(self):
+        for m in ('m3', 'm4'):
+            leg, native = self.leg_out(m), self.native_out(m)
+            bad_leg = [leg.replace('59 four-way tests passed, 0 failed, 0 aborted, 0 skipped', '59 four-way tests passed, 0 failed, 1 aborted, 0 skipped'),
+                       leg.replace('59 four-way tests passed', '0 four-way tests passed'),
+                       leg.replace('59 four-way tests passed, 0 failed', '59 four-way tests passed, 0 fail'),   # malformed
+                       leg.replace('(untraced on both 13), mismatches 0', '(untraced on both 13), mismatches 2'),
+                       leg.replace('Armory: 132 contexts', 'Armory: 0 contexts'),
+                       leg.replace('0 untranslated', '3 untranslated'),
+                       leg.replace('145232 edits:', '0 edits:'),
+                       leg.replace('434 bases', '0 bases'),
+                       leg.replace('145232 edits: 145147 paired', '145232 edits, 145147 paired'),   # malformed
+                       leg + leg.splitlines()[0] + '\n',   # printed twice
+                       leg + f'[aiken leg {m}]   RULE 8 GATE: something\n',
+                       leg + f'[aiken leg {m}]   UNPAIRED PROBLEM: something\n',
+                       leg + f'[aiken leg {m}]   MISMATCH something\n']
+            bad_leg.append(leg.replace('0 accepted by Aiken alone', '1 accepted by Aiken alone') if m == 'm3' else leg.replace('; 0 problems', '; 1 problems'))
+            bad_leg.append(leg.replace('900 edited contexts', '0 edited contexts') if m == 'm3' else leg.replace('1200 of them inside MapClaims', '0 of them inside MapClaims'))
+            for b in bad_leg:
+                self.assertNotEqual(b, leg)
+                self.assertTrue(self.run_m(m, leg=b), (m, b))
+            bad_native = [native.replace('0 failed, 0 aborted, 0 skipped;', '0 failed, 0 aborted, 2 skipped;'),
+                          native.replace('59 tests passed', '0 tests passed'),
+                          native.replace("16 tests' evaluations", "0 tests' evaluations"),
+                          native.replace('5023 evaluations paired', '0 evaluations paired'),
+                          native.replace('; mismatches 0', '; mismatches 1'),
+                          native.replace('; mismatches 0', ', mismatches 0'),   # malformed
+                          native + f'[aiken native {m}]   FAILED something\n']
+            for b in bad_native:
+                self.assertNotEqual(b, native)
+                self.assertTrue(self.run_m(m, native=b), (m, b))
 
 
 if __name__ == '__main__':

@@ -527,6 +527,8 @@ class AikenParityTest {
             perList.forEach((l, t) -> System.out.println("[aiken parity]   raw list " + l + ": " + t[0] + " edits, " + t[1] + " equal, " + t[2]
                     + " accepted by Aiken alone, " + t[3] + " refused by Aiken alone"));
             perContract.forEach((c, t) -> System.out.println("[aiken parity]   raw contract " + c + ": " + t[0] + " edits, " + t[1] + " equal"));
+            AikenLegs.RAW_VACUOUS.forEach((k, n) -> System.out.println("[aiken parity]   raw vacuous " + k.replace("\t", " | ") + ": " + n[0]));
+            System.out.println("[aiken parity] " + AikenLegs.basesSummary());
             AikenLegs.RAW_REFUSE_MORE.stream().sorted().forEach(x -> System.out.println("[aiken parity]   raw refuse-more: " + x));
             System.out.println("[aiken parity] raw I8 (#245 C86): " + AikenLegs.RAW_SAME_REFUSAL.get() + " edits both refuse naming the same check, "
                     + AikenLegs.RAW_I8_EXCEPTIONS.size() + " a D12 I8 exception");

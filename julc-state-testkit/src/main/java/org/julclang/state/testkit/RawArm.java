@@ -24,8 +24,8 @@ import java.util.List;
  *   <li>{@code outputVerifier}: the output registry's credential (Script of its hash), or null; {@code sends},
  *   {@code depositsOut}, {@code receives}: whether the arm reads the registry's send claims, the deposits its own input makes,
  *   the deposits into its continuing output;</li>
- *   <li>{@code ownRef} (a spend's out-ref) and {@code continuing} (the index of the output holding the instance token at the
- *   own address, -1 when none);</li>
+ *   <li>{@code ownRef} (a spend's out-ref) and {@code continuing} (effects.index_with's: the unique output holding the
+ *   spent input's own instance token, by its exact name, at the own address; -1 when none, #245 r5 C124);</li>
  *   <li>{@code shared}, {@code into}: the description's policies (an owned call reading the instance's shared state; a
  *   move, its destination at the redeemer's field 0), for D12 class 2's M3 positions;</li>
  *   <li>{@code creation}: an owned or keyed creation ({@code ownedInit}, {@code keyedInit}) that reads the instance
@@ -34,15 +34,29 @@ import java.util.List;
  *   <li>{@code migrated}: a migrate's prior instance (kind {@code migrate}): the redeemer's {@code seed} out-ref, when the
  *   input it names is a state UTxO of the previous version as JuLC's {@code adopt} reads it: at the script address of the
  *   policy the migrate's read names ({@code recipe.reads[0].params}, a policy's bytes), holding exactly one token of that
- *   policy, of 32 bytes and quantity 1; null otherwise.</li>
+ *   policy, of 32 bytes and quantity 1; null otherwise. {@code migratedAt}: that input's index, the last input under the
+ *   seed's out-ref as {@code spentOutput} and Aiken's {@code purposes.spent_output} take it (#253 r5 C192); -1 with none;</li>
+ *   <li>{@code sharedAt}: the reference input the arm's shared state is read from, as JuLC's {@code sharedState} and
+ *   Aiken's {@code objects.shared_state} select it (#253 r5 C196): the first holding exactly one token of the instance
+ *   (a shared owned call: the spent object's {@code Holding} field 0; a creation: the redeemer's {@code instance}) under
+ *   the own policy, at the state address ({@code x-joust.stakeSelf}: staked to the own script, else no stake credential);
+ *   -1 with none.</li>
  * </ul>
  * {@link #NONE}: an arm with no read, governor or registry (nothing classifies on it).
  */
 public record RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
                      boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into,
-                     boolean creation, boolean batch, int instanceField, PlutusData migrated) {
+                     boolean creation, boolean batch, int instanceField, PlutusData migrated, int migratedAt, int sharedAt) {
 
     public static final RawArm NONE = new RawArm(null, List.of(), List.of(), null, false, false, false, null, -1, false, false, false, false, -1, null);
+
+    /** An arm with no selected prior input or shared state (the positions {@code migratedAt}, {@code sharedAt}: none). */
+    public RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
+                  boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into,
+                  boolean creation, boolean batch, int instanceField, PlutusData migrated) {
+        this(word, reads, governors, outputVerifier, sends, depositsOut, receives, ownRef, continuing, shared, into, creation, batch,
+                instanceField, migrated, -1, -1);
+    }
 
     /** An arm that adopts no prior instance. */
     public RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
@@ -96,6 +110,21 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         String pw = purpose < WORDS.size() ? WORDS.get(purpose) : "purpose" + purpose;
         BigInteger index = sc.fields().get(1) instanceof ConstrData r ? r.constructorTag() : null;
         String word = index == null ? null : pw + index;
+        // #253 r5 (the coordinator's ruling): a purpose handler's Unit redeemer is never decoded, so a context with any
+        // redeemer runs it: its arm is the purpose's handler when the description has exactly one for the purpose, Unit.
+        if (index == null && purpose >= 2 && description != null) {
+            String dp = purpose == 3 ? "publish" : pw;
+            JsonNode only = null;
+            int handlers = 0;
+            for (JsonNode h : description.path("x-joust").path("purposes")) {
+                if (!h.path("redeemer").path("purpose").asText().equals(dp)) continue;
+                handlers++;
+                only = h;
+            }
+            if (handlers == 1 && "Unit".equals(only.path("redeemer").path("constructor").asText())) {
+                word = pw + only.path("redeemer").path("index").asInt();
+            }
+        }
         PlutusData ownRef = purpose == 1 ? si.fields().get(0) : null;
         JsonNode x = description == null ? null : description.path("x-joust");
         JsonNode call = null;
@@ -111,18 +140,24 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         if (call == null) {
             JsonNode b = x == null ? null : x.path("intents").path("batch");
             boolean batch = b != null && !b.isMissingNode() && purpose == 1 && b.path("index").asText().equals(String.valueOf(index));
-            return new RawArm(word, List.of(), List.of(), ov, false, false, false, ownRef, -1, false, false, false, batch, -1);
+            // #262 C323 (fail closed): without a description, or on a redeemer constructor the description lists for no arm,
+            // the arm has no word (no datum, registry or read position: RawContextsD12 gives it class 4's only). An arm the
+            // description lists outside its calls keeps its word: a purpose handler matched above, the intents' lifecycle
+            // arms and a keyed type's link and removals (as RawI8.Inventory resolves them).
+            boolean listed = index == null ? word != null : listedOutsideCalls(x, pw, index.toString());
+            return new RawArm(listed ? word : null, List.of(), List.of(), ov, false, false, false, ownRef, -1, false, false, false, batch, -1);
         }
         List<PlutusData> ins = ((ListData) info.fields().get(0)).items(), refs = ((ListData) info.fields().get(1)).items();
         // The own state: the own input's inline datum (a spend), for an authorizedBy naming a state field.
         PlutusData own = null;
-        byte[] ownHash = null;
+        byte[] ownHash = null, ownName = null;
         for (PlutusData in : ins) {
             var c = (ConstrData) in;
             if (c.fields().get(0).equals(ownRef)) {
                 var o = (ConstrData) c.fields().get(1);
                 own = inline(o);
                 ownHash = scriptHash(o);
+                ownName = ownHash == null ? null : instanceName(o, ownHash);
             }
         }
         var reads = new ArrayList<PlutusData>();
@@ -137,12 +172,11 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
                     : field(own, fieldIndex(description, x.path("state"), name));
             if (cred != null) governors.add(cred);
         }
-        int continuing = -1;
+        // #245 r5 C124: the continuing output as effects.index_with resolves it: the unique output holding the spent input's
+        // own instance token (its exact name under the own policy), at that script's address (one held elsewhere counts as
+        // two); -1 when there is none or more than one.
         List<PlutusData> outs = ((ListData) info.fields().get(2)).items();
-        for (int i = 0; i < outs.size() && ownHash != null; i++) {
-            var o = (ConstrData) outs.get(i);
-            if (Arrays.equals(scriptHash(o), ownHash) && holdsInstance(o, ownHash)) continuing = i;
-        }
+        int continuing = ownHash == null || ownName == null ? -1 : indexWith(outs, ownHash, ownName);
         JsonNode ret = call.path("returns");
         JsonNode pol = call.path("policies");
         // Review F48: a creation's instance position only when it reads the instance (recipe.shared), by the redeemer's field.
@@ -153,9 +187,107 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         }
         boolean creation = purpose == 0 && List.of("ownedInit", "keyedInit").contains(call.path("kind").asText())
                 && call.path("recipe").path("shared").asBoolean() && instanceField >= 0;
+        boolean shared = pol.path("shared").asBoolean();
+        // #253 r5 C196: the shared state's reference input, as both validators select it: the instance the held object names
+        // (a shared spend: the own input's Holding, field 0) or the creation's redeemer names, under the own policy.
+        boolean staked = x.path("stakeSelf").asBoolean();
+        int sharedAt = -1;
+        if (shared && purpose == 1 && ownHash != null && field(own, 0) instanceof BytesData held) {
+            sharedAt = sharedStateAt(refs, ownHash, held.value(), staked);
+        } else if (creation && si.fields().get(0) instanceof BytesData mintPolicy
+                && field(sc.fields().get(1), instanceField) instanceof BytesData named) {
+            sharedAt = sharedStateAt(refs, mintPolicy.value(), named.value(), staked);
+        }
+        int migratedAt = migratedAt(description, x, call, params, ins, sc.fields().get(1));
+        PlutusData migrated = migratedAt < 0 ? null : ((ConstrData) ins.get(migratedAt)).fields().get(0);
         return new RawArm(word, reads, governors, ov, ret.path("sends").asBoolean(), ret.path("deposits").asBoolean(),
-                pol.path("receives").asBoolean(), ownRef, continuing, pol.path("shared").asBoolean(), pol.path("into").asBoolean(),
-                creation, false, creation ? instanceField : -1, migrated(description, x, call, params, ins, sc.fields().get(1)));
+                pol.path("receives").asBoolean(), ownRef, continuing, shared, pol.path("into").asBoolean(),
+                creation, false, creation ? instanceField : -1, migrated, migratedAt, sharedAt);
+    }
+
+    /**
+     * Whether the description's {@code x-joust} lists the arm {@code purpose}/{@code index} outside its calls: a purpose
+     * handler, an intents' lifecycle arm (batch, inBatch, cancel: spends; create, burn: mints) or a keyed type's link or
+     * removal.
+     */
+    static boolean listedOutsideCalls(JsonNode x, String purpose, String index) {
+        if (x == null) return false;
+        for (JsonNode h : x.path("purposes")) {
+            if (h.path("redeemer").path("purpose").asText().equals(purpose.equals("certify") ? "publish" : purpose)
+                    && h.path("redeemer").path("index").asText().equals(index)) return true;
+        }
+        for (String e : List.of("batch", "inBatch", "cancel", "create", "burn")) {
+            JsonNode n = x.path("intents").path(e);
+            String p = e.equals("create") || e.equals("burn") ? "mint" : "spend";
+            if (n.isObject() && p.equals(purpose) && n.path("index").asText().equals(index)) return true;
+        }
+        for (JsonNode t : x.path("keyed")) {
+            for (String e : List.of("link", "remove")) {
+                JsonNode n = t.path(e);
+                if (n.isObject() && n.path("purpose").asText().equals(purpose) && n.path("index").asText().equals(index)) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * #253 r5 C196: the index of the reference input JuLC's {@code sharedState(tx, policy, instance)} (and Aiken's
+     * {@code objects.shared_state}) reads: the first holding exactly one {@code instance} token of {@code policy}
+     * ({@code ValuesLib.assetOf}: the first entry of the policy, the first of the name) at the state address; -1 when the
+     * instance is not 32 bytes or no reference input holds it.
+     */
+    static int sharedStateAt(List<PlutusData> refs, byte[] policy, byte[] instance, boolean staked) {
+        if (instance.length != 32) return -1;
+        for (int i = 0; i < refs.size(); i++) {
+            var o = (ConstrData) ((ConstrData) refs.get(i)).fields().get(1);
+            if (quantity(o, policy, instance).equals(BigInteger.ONE) && isStateAddress(o, policy, staked)) return i;
+        }
+        return -1;
+    }
+
+    /**
+     * ValidatorGenerator's {@code isStateAddress}: the payment credential is the script {@code policy}; staked (stakeSelf),
+     * the stake credential is {@code Some(StakingHash(ScriptCredential(policy)))}, else none.
+     */
+    static boolean isStateAddress(ConstrData txOut, byte[] policy, boolean staked) {
+        if (!Arrays.equals(scriptHash(txOut), policy) || !(txOut.fields().get(0) instanceof ConstrData a) || a.fields().size() != 2) return false;
+        PlutusData expected = staked ? PlutusData.constr(0, PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(policy))))
+                : PlutusData.constr(1);
+        return a.fields().get(1).equals(expected);
+    }
+
+    /**
+     * #245 r5 C124: effects.index_with (ValidatorGenerator's indexWith): the index of the unique output holding a positive
+     * quantity of {@code token} under {@code policy} at that script's address, an output holding it elsewhere counting as
+     * two; -1 otherwise (where both validators fail).
+     */
+    static int indexWith(List<PlutusData> outs, byte[] policy, byte[] token) {
+        int at = -1, count = 0;
+        for (int i = 0; i < outs.size(); i++) {
+            var o = (ConstrData) outs.get(i);
+            if (quantity(o, policy, token).signum() > 0) {
+                at = i;
+                count += Arrays.equals(scriptHash(o), policy) ? 1 : 2;
+            }
+        }
+        return count == 1 ? at : -1;
+    }
+
+    /** The quantity of {@code token} under {@code policy} a TxOut holds (the first entry of each key), zero for none. */
+    static BigInteger quantity(ConstrData txOut, byte[] policy, byte[] token) {
+        if (txOut.fields().size() < 2 || !(txOut.fields().get(1) instanceof MapData v)) return BigInteger.ZERO;
+        for (var p : v.entries()) {
+            if (p.key() instanceof BytesData k && Arrays.equals(k.value(), policy)) {
+                if (!(p.value() instanceof MapData ts)) return BigInteger.ZERO;
+                for (var t : ts.entries()) {
+                    if (t.key() instanceof BytesData n && Arrays.equals(n.value(), token)) {
+                        return t.value() instanceof PlutusData.IntData q ? q.value() : BigInteger.ZERO;
+                    }
+                }
+                return BigInteger.ZERO;
+            }
+        }
+        return BigInteger.ZERO;
     }
 
     /** The index of the field titled {@code name} in the record a schema ({@code {"$ref": ...}}) names, or -1. */
@@ -218,24 +350,24 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
      * the params field the read names is the previous version's policy ({@code byte[] previous}); the seed's input is at
      * that script's address and holds exactly one token of it, 32 bytes, quantity 1 ({@code instanceIdOf}).
      */
-    static PlutusData migrated(JsonNode description, JsonNode x, JsonNode call, PlutusData params, List<PlutusData> ins, PlutusData redeemer) {
-        if (!call.path("kind").asText().equals("migrate") || call.path("recipe").path("reads").size() != 1) return null;
+    static int migratedAt(JsonNode description, JsonNode x, JsonNode call, PlutusData params, List<PlutusData> ins, PlutusData redeemer) {
+        if (!call.path("kind").asText().equals("migrate") || call.path("recipe").path("reads").size() != 1) return -1;
         if (!(field(params, fieldIndex(description, x.path("params"), call.path("recipe").path("reads").get(0).path("params").asText()))
-                instanceof BytesData previous)) return null;
+                instanceof BytesData previous)) return -1;
         int seed = -1, k = 0;
         for (JsonNode f : call.path("recipe").path("redeemerFields")) {
             if (f.asText().equals("seed")) seed = k;
             k++;
         }
-        if (seed < 0 || !(redeemer instanceof ConstrData r) || r.fields().size() <= seed) return null;
+        if (seed < 0 || !(redeemer instanceof ConstrData r) || r.fields().size() <= seed) return -1;
         PlutusData ref = r.fields().get(seed);
-        for (PlutusData in : ins) {
-            var c = (ConstrData) in;
-            if (!c.fields().get(0).equals(ref)) continue;
-            var o = (ConstrData) c.fields().get(1);
-            return Arrays.equals(scriptHash(o), previous.value()) && holdsOnlyInstance(o, previous.value()) ? ref : null;   // the first, as spentOutput
-        }
-        return null;
+        // #253 r5 C192: the last input under the seed's out-ref, as spentOutput's loop (each match overwrites hit) and
+        // Aiken's spent_output take it; that input alone is validated and is the position.
+        int last = -1;
+        for (int i = 0; i < ins.size(); i++) if (((ConstrData) ins.get(i)).fields().get(0).equals(ref)) last = i;
+        if (last < 0) return -1;
+        var o = (ConstrData) ((ConstrData) ins.get(last)).fields().get(1);
+        return Arrays.equals(scriptHash(o), previous.value()) && holdsOnlyInstance(o, previous.value()) ? last : -1;
     }
 
     /** Whether a TxOut's value holds exactly one token of {@code policy} (its first entry for it), 32 bytes, quantity 1. */
@@ -250,18 +382,29 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         return false;
     }
 
-    /** The out-ref of the reference input at the instance's script address holding its token ({@code Constr 0 [policy, id]}). */
+    /**
+     * The out-ref of the reference input a foreign read selects for the instance {@code Constr 0 [policy, id]}, as
+     * reads.ak's {@code foreign_state} and ValidatorGenerator's {@code foreignState} select it (#262 C322): the first
+     * reference input at {@code policy}'s script (any stake credential) whose token map under {@code policy} (its first
+     * entry for it, {@code ledger_tokens_data}) is exactly {@code {id: 1}}, compared as data; null with none. A reference
+     * input holding the token beside another under the policy, or more than once, is passed over, as both validators pass it.
+     */
     static PlutusData readInput(List<PlutusData> refs, PlutusData instance) {
         if (!(instance instanceof ConstrData fi) || fi.fields().size() != 2 || !(fi.fields().get(0) instanceof BytesData pol)
                 || !(fi.fields().get(1) instanceof BytesData id)) return null;
+        PlutusData one = new MapData(List.of(new PlutusData.Pair(new BytesData(id.value()), PlutusData.integer(1))));
         for (PlutusData r : refs) {
             var c = (ConstrData) r;
             var o = (ConstrData) c.fields().get(1);
             if (!Arrays.equals(scriptHash(o), pol.value()) || !(o.fields().get(1) instanceof MapData v)) continue;
+            PlutusData tokens = null;
             for (var p : v.entries()) {
-                if (!(p.key() instanceof BytesData k) || !Arrays.equals(k.value(), pol.value()) || !(p.value() instanceof MapData ts)) continue;
-                for (var t : ts.entries()) if (t.key() instanceof BytesData n && Arrays.equals(n.value(), id.value())) return c.fields().get(0);
+                if (p.key() instanceof BytesData k && Arrays.equals(k.value(), pol.value())) {
+                    tokens = p.value();
+                    break;
+                }
             }
+            if (tokens != null && RawTranslation.same(tokens, one)) return c.fields().get(0);
         }
         return null;
     }

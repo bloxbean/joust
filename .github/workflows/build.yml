@@ -190,6 +190,17 @@ jobs:
         if: always()
         run: mkdir -p "$RUNNER_TEMP/dsl-aiken" && cp -r examples/dsl-aiken/build/test-results/test "$RUNNER_TEMP/dsl-aiken/untraced" || true
 
+      # #253 r5 V618: the M1 mutants alone, the configuration `./gradlew build` runs (no -Pjoust.aiken.mutantsM2): its
+      # unreached adapter functions must have their dispositions too (UNREACHED_WHY, UNREACHED_IN_M1). It went unchecked
+      # from #245 r2 (e4a7d803) until #253 r5.
+      - name: Check examples:dsl-aiken with the M1 mutants only (the plain build's configuration)
+        timeout-minutes: 120
+        run: ./gradlew --no-watch-fs :examples:dsl-aiken:check -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+
+      - name: Keep the M1-mutants results
+        if: always()
+        run: mkdir -p "$RUNNER_TEMP/dsl-aiken" && cp -r examples/dsl-aiken/build/test-results/test "$RUNNER_TEMP/dsl-aiken/m1-mutants" || true
+
       # I8 (#234 review D7): both modules traced, so that every refusal is compared by its check or require key.
       - name: Test the M1 and M2 contracts traced, with their mutants (refusals compared by trace class)
         timeout-minutes: 240
@@ -219,12 +230,16 @@ jobs:
       # whole trace lists in the traced build; budgets), their size table on both backends, and the toolchain's two phases
       # against examples:dsl-aiken-m3's Gradle build, untraced and traced, with the compiler required. #253 V601: then the
       # native pass (the same classes on the Aiken builds' own transactions, each evaluation paired with the JuLC run's).
+      # #262 V1011: after each Gradle call, the check that both tasks ran their classes (no skip: a failed assumption is
+      # one) and printed their summaries for that build (contexts, rule 8 edits, native evaluations; no problem or mismatch).
       - name: M3 four-way vectors on the Aiken validators, the native pass, and the toolchain's M3 parity
         run: |
           ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM3Test :julc-state-toolchain:aikenLegM3NativeTest -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 .github/ci/check-aiken-parity.py --m3
           mkdir -p "$RUNNER_TEMP/aiken-leg-m3" && cp -r julc-state-toolchain/build/test-results/aikenLegM3Test "$RUNNER_TEMP/aiken-leg-m3/untraced"
           cp -r julc-state-toolchain/build/test-results/aikenLegM3NativeTest "$RUNNER_TEMP/aiken-leg-m3/untraced-native"
           ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM3Test :julc-state-toolchain:aikenLegM3NativeTest -Pjoust.traces -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 .github/ci/check-aiken-parity.py --m3 --traced
 
       # ADR-0026 M4b: the same over the M4 contracts (BigMap state, the .jsc library Shop imports): the four-way tests with
       # the Aiken leg (the MapVerifier's claims renamed to the Aiken policy), the size table on both backends, the
@@ -232,9 +247,11 @@ jobs:
       - name: M4 four-way vectors on the Aiken validators, the native pass, and the toolchain's M4 parity
         run: |
           ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM4Test :julc-state-toolchain:aikenLegM4NativeTest -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 .github/ci/check-aiken-parity.py --m4
           mkdir -p "$RUNNER_TEMP/aiken-leg-m4" && cp -r julc-state-toolchain/build/test-results/aikenLegM4Test "$RUNNER_TEMP/aiken-leg-m4/untraced"
           cp -r julc-state-toolchain/build/test-results/aikenLegM4NativeTest "$RUNNER_TEMP/aiken-leg-m4/untraced-native"
           ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM4Test :julc-state-toolchain:aikenLegM4NativeTest -Pjoust.traces -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 .github/ci/check-aiken-parity.py --m4 --traced
 
       # #262 C310: the suites that each removed a refusal of the Aiken backend (reserved type names, generated constructor
       # names, two contracts of one name, a library fn named like a method, actionless contracts, indexOf over a Value, and
@@ -270,6 +287,7 @@ jobs:
           path: |
             julc-state-aiken/build/test-results/test/*.xml
             ${{ runner.temp }}/dsl-aiken/untraced/*.xml
+            ${{ runner.temp }}/dsl-aiken/m1-mutants/*.xml
             examples/dsl-aiken/build/test-results/test/*.xml
             julc-state-toolchain/build/test-results/aikenLegTest/*.xml
             ${{ runner.temp }}/aiken-leg-m3/untraced/*.xml

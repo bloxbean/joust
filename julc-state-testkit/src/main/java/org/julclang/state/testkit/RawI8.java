@@ -1,6 +1,12 @@
 package org.julclang.state.testkit;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import org.julclang.core.PlutusData;
+
+import java.util.ArrayDeque;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * #245 r3 C108: the I8 gate of a raw edit both validators refuse (ADR-0026 D10 rule 8, D12), shared by the two Aiken legs
@@ -18,7 +24,10 @@ import java.util.List;
  * </ul>
  * Anything else (an unrelated prefix, a trace among others, JuLC untraced, an edit at no refuse-more position) is no
  * exception: an I8 problem. #245 r4 C118: the position is established on the evaluated arm ({@link Position}, from
- * {@link RawArm}), and JuLC's later refusal must be attributable to that arm.
+ * {@link RawArm}), and JuLC's later refusal must be attributable to that arm. #245 r5 C123: by the arm's actual check and
+ * message inventory ({@link Inventory}): every trace of JuLC's complete list is one of the arm's checks (its validator
+ * conjuncts, its code's requires, its message keys, a read's only up to the arm's read count), and the last is later than
+ * the position's entry.
  */
 public final class RawI8 {
     private RawI8() {
@@ -66,22 +75,186 @@ public final class RawI8 {
      * validator fails at the position's entry: untraced (classes 2 and 3), or untraced or with the read's own entry key
      * alone (class 1/2); and JuLC refuses later, by a check attributable to that arm: its last trace is a check's message
      * (no {@code #} key), or a key of the same arm ({@code #<kind>:<word>.<n>}; for a read, only a later read's,
-     * {@code n > readNo}). A key of another arm (a {@code #params:mint0.0} on a spend), an unrelated prefix, JuLC untraced, or
-     * no position is no exception.
+     * {@code n > readNo}). Class 4 (D12's crossed case for a malformed ledger-built purpose value, r12/r29): Aiken untraced and
+     * every JuLC trace a conjunct of the arm's purpose ({@link #purposeConjuncts}). A key of another arm (a
+     * {@code #params:mint0.0} on a spend), an unrelated prefix, JuLC untraced, or no position is no exception.
      */
-    public static String exception(Position p, List<String> aikenTraces, List<String> julcTraces) {
-        if (p == null) return null;
+    public static String exception(Position p, Inventory arm, List<String> aikenTraces, List<String> julcTraces) {
+        if (p == null || arm == null) return null;
         List<String> a = classes(aikenTraces), j = classes(julcTraces);
         if (a.equals(j) || j.isEmpty()) return null;   // no difference; or JuLC names no later check
+        // #245 r5 C123: the complete sequence is the arm's: each trace one of its checks (another arm's message, a read the
+        // arm does not make, a check no build of the arm has: no exception).
+        if (!arm.checks().containsAll(j)) return null;
+        // A Unit-redeemer purpose arm's inventory serves class 4's crossed case alone (the coordinator's ruling, #253 r5).
+        if (arm.unitPurpose() && !"4".equals(p.klass())) return null;
         boolean entry = switch (p.klass()) {
             case "2", "3" -> a.isEmpty();
+            // ADR-0026 D12's class-4 crossed case (r12, r29): "a malformed ledger-built purpose value on a transaction JuLC
+            // refuses later with a key (e.g. certify: allowed); Aiken's typed decode refuses first, untraced". Aiken untraced,
+            // and every JuLC trace a conjunct of the arm's own purpose (its inventory holds them, from the generated code).
+            case "4" -> a.isEmpty() && purposeConjuncts(p, j);
             case "1/2" -> (a.isEmpty() || a.equals(List.of(p.entryKey()))) && !j.contains(p.entryKey());   // JuLC passed that read
             default -> false;
         };
         return entry && laterOnArm(p, j.get(j.size() - 1)) ? "a crossed case of " + p.description() : null;
     }
 
+    /**
+     * #245 r5 C123: the checks an arm's refusal can name, from the contract's description (the arm: its purpose and
+     * redeemer constructor, the call's method), its message map ({@code messages}: the lowering's {@code .jscmap.json}
+     * {@code messages}, each with the methods it is in) and the strings the JuLC program holds ({@code programStrings},
+     * {@link #strings}: what it can trace). A check is one of the program's strings and: a message of the call's method
+     * (a require's, or a message key {@code #<kind>:<word>.<n>} of this arm's word: a read's only for a read the arm makes,
+     * n up to its read count), or a validator conjunct of the arm ({@code <where>: <conjunct>}, {@code where} the arm's
+     * redeemer constructor, {@code create} for an instance's creation, {@code create<Variant>}, a purpose's word, the
+     * migration's {@code adopt}), or a conjunct of a validator helper one of those calls ({@code <helper>: <conjunct>}, as
+ * {@code settle: valueOk} for {@code Tip: settle(...)}; transitively). {@link #NONE}: no check (no exception on the arm).
+     */
+    public record Inventory(Set<String> checks, boolean unitPurpose) {
+        public static final Inventory NONE = new Inventory(Set.of());
+
+        public Inventory {
+            checks = Set.copyOf(checks);
+        }
+
+        /** An arm's checks (a decoded redeemer's arm). */
+        public Inventory(Set<String> checks) {
+            this(checks, false);
+        }
+
+        public static Inventory of(JsonNode description, PlutusData context, JsonNode messages, Set<String> programStrings) {
+            if (description == null || programStrings == null) return NONE;
+            var sc = (PlutusData.ConstrData) context;
+            var si = (PlutusData.ConstrData) sc.fields().get(2);
+            int purpose = si.constructorTag().intValueExact();
+            String pw = purpose < RawArm.WORDS.size() ? RawArm.WORDS.get(purpose) : "purpose" + purpose;
+            if (!(sc.fields().get(1) instanceof PlutusData.ConstrData r)) {
+                // #253 r5 (D12 class 4's crossed case): a Unit-redeemer purpose arm, the description's one handler for the
+                // purpose (as RawArm resolves it): its checks are its purpose's conjuncts only (the program's strings
+                // "<purpose>: ..."), no method message and no helper's. Anything else: no check.
+                if (purpose < 2) return NONE;
+                String dp = purpose == 3 ? "publish" : pw;
+                JsonNode only = null;
+                int handlers = 0;
+                for (JsonNode h : description.path("x-joust").path("purposes")) {
+                    if (!h.path("redeemer").path("purpose").asText().equals(dp)) continue;
+                    handlers++;
+                    only = h;
+                }
+                if (handlers != 1 || !"Unit".equals(only.path("redeemer").path("constructor").asText())) return NONE;
+                var own = new LinkedHashSet<String>();
+                for (String s0 : programStrings) if (s0.startsWith(pw + ": ")) own.add(s0);
+                return new Inventory(own, true);   // for class 4's crossed case only (exception)
+            }
+            String index = r.constructorTag().toString(), word = pw + index;
+            JsonNode x = description.path("x-joust");
+            JsonNode call = null;
+            for (String group : List.of("creations", "actions", "views", "purposes")) {
+                for (JsonNode a : x.path(group)) {
+                    JsonNode rd = a.path("redeemer");
+                    if (rd.path("purpose").asText().equals(pw) && rd.path("index").asText().equals(index)) call = a;
+                }
+            }
+            String method = call == null ? null : call.path("name").asText(null);
+            String constructor = call != null ? call.path("redeemer").path("constructor").asText(null) : null;
+            // An arm no call names: the intents' lifecycle arms (batch, inBatch, cancel: spends; create, burn: mints) and a
+            // keyed contract's link and removals, by their purpose and index.
+            if (call == null) {
+                for (String e : List.of("batch", "inBatch", "cancel", "create", "burn")) {
+                    JsonNode n = x.path("intents").path(e);
+                    String p = e.equals("create") || e.equals("burn") ? "mint" : "spend";
+                    if (n.isObject() && p.equals(pw) && n.path("index").asText().equals(index)) constructor = n.path("constructor").asText(null);
+                }
+                for (JsonNode t : x.path("keyed")) {
+                    for (String e : List.of("link", "remove")) {
+                        JsonNode n = t.path(e);
+                        if (n.isObject() && n.path("purpose").asText().equals(pw) && n.path("index").asText().equals(index)) constructor = n.path("constructor").asText(null);
+                    }
+                }
+            }
+            var where = new LinkedHashSet<String>();
+            if (constructor != null) {
+                where.add(constructor);
+                where.add("create" + constructor);
+                where.add(Character.toLowerCase(constructor.charAt(0)) + constructor.substring(1));   // Adopt: adopt
+                if (constructor.equals("CreateInstance")) where.add("create");
+            }
+            if (!pw.equals("spend") && !pw.equals("mint")) where.add(pw);   // withdraw, certify, vote, propose
+            var out = new LinkedHashSet<String>();
+            for (String s : programStrings) {
+                for (String w : where) if (s.startsWith(w + ": ")) out.add(s);
+            }
+            // A conjunct of the arm that calls a validator helper (`Tip: settle(tx, ...)`) reaches the helper's own conjuncts
+            // (`settle: valueOk`, traced before the caller's): the helper's, and transitively its helpers', are the arm's too.
+            var helper = java.util.regex.Pattern.compile("^[A-Za-z_]\\w*: ([A-Za-z_]\\w*)\\(");
+            for (boolean grew = true; grew; ) {
+                grew = false;
+                var callees = new LinkedHashSet<String>();
+                for (String c : out) {
+                    var m = helper.matcher(c);
+                    if (m.find()) callees.add(m.group(1));
+                }
+                for (String s : programStrings) {
+                    for (String h : callees) if (s.startsWith(h + ": ") && out.add(s)) grew = true;
+                }
+            }
+            if (method != null && messages != null) {
+                var keys = messages.fieldNames();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    if (!programStrings.contains(k)) continue;
+                    boolean in = false;
+                    for (JsonNode site : messages.path(k)) in |= method.equals(site.path("in").asText());
+                    if (!in) continue;
+                    var m = KEY.matcher(k);
+                    if (m.matches() && !m.group(2).equals(word)) continue;   // another arm's key
+                    if (m.matches() && m.group(1).equals("read") && Integer.parseInt(m.group(3)) > call.path("recipe").path("reads").size()) continue;
+                    out.add(k);
+                }
+            }
+            return new Inventory(out);
+        }
+    }
+
+    /** Every string constant {@code program} holds: what it can trace (an iterative walk over its term). */
+    public static Set<String> strings(org.julclang.core.Program program) {
+        var out = new java.util.TreeSet<String>();
+        var work = new ArrayDeque<org.julclang.core.Term>();
+        work.push(program.term());
+        while (!work.isEmpty()) {
+            switch (work.pop()) {
+                case org.julclang.core.Term.Apply a -> {
+                    work.push(a.function());
+                    work.push(a.argument());
+                }
+                case org.julclang.core.Term.Lam l -> work.push(l.body());
+                case org.julclang.core.Term.Delay d -> work.push(d.term());
+                case org.julclang.core.Term.Force f -> work.push(f.term());
+                case org.julclang.core.Term.Case c -> {
+                    work.push(c.scrutinee());
+                    c.branches().forEach(work::push);
+                }
+                case org.julclang.core.Term.Constr c -> c.fields().forEach(work::push);
+                case org.julclang.core.Term.Const k -> {
+                    if (k.value() instanceof org.julclang.core.Constant.StringConst sc) out.add(sc.value());
+                }
+                default -> {
+                }
+            }
+        }
+        return out;
+    }
+
     /** Whether JuLC's last refusal {@code key} is a check of {@code p}'s arm after the position's entry. */
+    /** Whether every trace of {@code j} is a conjunct of {@code p}'s purpose ({@code <purpose word>: ...}; never spend or mint). */
+    static boolean purposeConjuncts(Position p, List<String> j) {
+        String pw = p.word().replaceAll("\\d+$", "");
+        if (pw.isEmpty() || pw.equals("spend") || pw.equals("mint")) return false;
+        for (String k : j) if (k == null || !k.startsWith(pw + ": ")) return false;
+        return true;
+    }
+
     static boolean laterOnArm(Position p, String key) {
         var m = KEY.matcher(key);
         if (!m.matches()) return !key.startsWith("#");   // a check's message (a require of the arm's code)

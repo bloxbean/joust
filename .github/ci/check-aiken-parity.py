@@ -29,12 +29,20 @@ final pass D44) has every arm of the inventory (read from the contracts' descrip
 contracts equal to the inventory's, and edits on every list under each arm kind (MINT, SPEND); with --leg, the same for
 the four-way leg's lines. Rule 9 (the static reader allow-list): its line is there with no problem.
 
+With --m3 or --m4 [--traced] (#262 V1011): the M3 or M4 leg's two Gradle tasks (aikenLegM3Test and aikenLegM3NativeTest,
+or the M4 pair) ran their classes with no failure or skip (an assumption that fails is a skip: no evidence), and their
+summary lines are there, once each, for the build asked for: the four-way tests passed with none failed, aborted or
+skipped; every contract row has contexts and no mismatch; rule 8's line (RULE 8 mX) has bases, edits and pairs and no
+untranslated edit, its totals line no acceptance by Aiken alone (M3) or no problem (M4), and no problem line is printed;
+the native pass's tests passed with none failed, aborted or skipped, and its total line has evaluations and no mismatch.
+
 With --milestone-exit (F22): no pending list (`d10-pending*.txt`, anywhere but build and node_modules) has an entry.
 
     check-aiken-parity.py [--traced] [--no-mutants] [--m2] [--root DIR]
     check-aiken-parity.py --milestone-exit [--root DIR]
     check-aiken-parity.py --leg [--root DIR]
     check-aiken-parity.py --five-way [--root DIR]
+    check-aiken-parity.py --m3 | --m4 [--traced] [--root DIR]
 
 Its tests: scripts/test/aiken_parity_test.py.
 """
@@ -54,6 +62,48 @@ MUTATION = re.compile(r'^\s*\[aiken mutants\] (\d+) mutants, (\d+) killed, (\d+)
                       r'(?:, (\d+) deferred to aikenLegM3NativeTest as pinned M3-only, (\d+) unexplained)?\), (\d+) did not compile,'
                       r' (\d+) broken runs\s*$', re.M)
 MUTATION_START = re.compile(r'\[aiken mutants\] \d+ mutants, ')
+# #253 r5 C198: a deferred survivor's line (AikenMutationTest: "(deferred: pinned M3-only, <reason>)"), reconciled against the
+# pinned list, the one file both runs read.
+DEFERRED_SURVIVOR = re.compile(r'^\s*\[aiken mutants\]   SURVIVED: (.*) \(deferred: pinned M3-only, (.*)\)\s*$', re.M)
+PINNED_M3 = 'examples/dsl-aiken/src/test/resources/pinned-m3-only-mutants.tsv'
+
+
+def pinned_m3(root):
+    """The pinned M3-only mutants (id -> reason) of the tree at root, or None without the file."""
+    try:
+        with open(os.path.join(root, PINNED_M3)) as f:
+            rows = [l.rstrip('\n').split('\t') for l in f if l.strip() and not l.startswith('#')]
+    except FileNotFoundError:
+        return None
+    return {r[0]: r[1] if len(r) > 1 else '' for r in rows}
+
+
+def check_deferred(root, out, deferred):
+    """#253 r5 C198: the deferred survivors, each a SURVIVED line naming a pinned M3-only mutant with its pinned reason,
+    as many as the summary's count, none twice, never more than the pins."""
+    problems = []
+    lines = DEFERRED_SURVIVOR.findall(out)
+    if len(lines) != deferred:
+        problems.append(f"mutants: {deferred} deferred in the summary, {len(lines)} deferred survivor lines")
+    if not deferred and not lines:
+        return problems
+    pins = pinned_m3(root)
+    if pins is None:
+        return problems + [f"mutants: {deferred} deferred, and no pinned list ({PINNED_M3})"]
+    if deferred > len(pins):
+        problems.append(f"mutants: {deferred} deferred, more than the {len(pins)} pinned M3-only mutants")
+    seen = set()
+    for rest, reason in lines:
+        ids = [p for p in pins if rest == p or rest.startswith(p + ' [')]
+        if len(ids) != 1:
+            problems.append(f"mutants: a deferred survivor that is not one pinned M3-only mutant: {rest}")
+            continue
+        if ids[0] in seen:
+            problems.append(f"mutants: a deferred survivor listed twice: {ids[0]}")
+        seen.add(ids[0])
+        if reason != pins[ids[0]]:
+            problems.append(f"mutants: a deferred survivor's reason is not its pin's: {ids[0]} ({reason})")
+    return problems
 # The contracts the four-way Aiken leg must reach, each with accepted and refused contexts and no mismatch (C21).
 LEG_CONTRACTS = {'Branches', 'Counter2', 'Escrow', 'Oracle', 'Pledges', 'Vault', 'Vectors'}
 # ADR-0026 M2: the contracts whose mutants run on the toolchain's four-way tests (-Pjoust.aiken.mutantsM2), each reached.
@@ -75,7 +125,7 @@ RAW_LIST = re.compile(r'\[aiken (parity|leg)\]\s+raw list ([a-z ]+): (\d+) edits
 RAW_PROBLEM = re.compile(r'\[aiken (parity|leg)\]\s+RAW PROBLEM: (.*)')
 # #234 final pass D44: the arm inventory (from the contracts' descriptions, not the run) and edits per arm kind and list.
 RAW_COVERAGE = re.compile(r'\[aiken (parity|leg)\] raw coverage: (\d+) expected arms of (\d+) contracts \(from their descriptions\),'
-                          r' (\d+) covered, (\d+) missing')
+                          r' (\d+) covered, (\d+) excluded, (\d+) missing')
 RAW_KIND = re.compile(r'\[aiken (parity|leg)\]\s+raw arm kind ([A-Z]+) list ([a-z ]+): (\d+) edits')
 RAW_KINDS = ('MINT', 'SPEND')
 # #245 r2 C97: the leg's nested redeemer lists (approvals and registry claims), each with malformed elements after the first.
@@ -143,9 +193,12 @@ def check_raw(out, who):
     if not cov:
         problems.append(f"rule 8: the coverage line is missing ([aiken {who}] raw coverage:)")
     else:
-        expected, inventory, covered, missing = (int(cov.group(i)) for i in range(2, 6))
+        expected, inventory, covered, excluded, missing = (int(cov.group(i)) for i in range(2, 7))
         if expected == 0 or inventory == 0:
             problems.append(f"rule 8: an empty arm inventory ({expected} arms of {inventory} contracts)")
+        # #253 r5 (C197): only the M3 leg may pin an arm without an edit (RAW_EXCLUDED, gated there); these runs have none.
+        if excluded:
+            problems.append(f"rule 8: {excluded} arms excluded from coverage (no exclusion is allowed here)")
         if missing or covered != expected:
             problems.append(f"rule 8: {covered} of {expected} expected arms covered ({missing} missing)")
         if arms != expected:
@@ -253,8 +306,12 @@ def check_parity(root, traced=False, mutants=True, m2=False):
             problems.append(f"rule 9: {r9.group(1)} reader sites, {r9.group(3)} problems")
     if mutants:
         m = MUTATION.search(out)
+        # #253 r5 C198: exactly one summary, complete (a second line, good or bad, is refused, as the five-way's is).
+        starts, whole = len(MUTATION_START.findall(out)), len(MUTATION.findall(out))
         if not m:
             problems.append("the mutation summary is malformed or truncated" if MUTATION_START.search(out) else "the mutation summary is missing")
+        elif starts != 1 or whole != 1:
+            problems.append(f"mutants: {starts} mutation summaries ({whole} complete), not one")
         else:
             n, killed, survived, equivalent = (int(m.group(i)) for i in range(1, 5))
             deferred, unexplained = int(m.group(5) or 0), int(m.group(6) or 0)
@@ -268,6 +325,7 @@ def check_parity(root, traced=False, mutants=True, m2=False):
             if survived != equivalent + deferred or unexplained:
                 problems.append(f"mutants: {survived - equivalent - deferred} survivors not listed as equivalent or deferred"
                                 + (f" ({unexplained} unexplained)" if unexplained else ""))
+            problems += check_deferred(root, out, deferred)
             if stillborn:
                 problems.append(f"mutants: {stillborn} did not compile")
             if broken:
@@ -320,9 +378,12 @@ FIVE_WAY_NEED = {'FiveWayFuzzTest', 'AikenToolchainCorpusParityTest', 'AikenTool
 # maintenance step, on only with JOUST_WRITE_CONTROL_PLAN) may skip, and the C167 regression must have run.
 FIVE_WAY_REGRESSION = 'FiveWayRegressionTest'
 FIVE_WAY_REGRESSION_MAY_SKIP = {'writeAControlPlan()'}
-# The C167 regression, and (#242 r12 C171) the check that saved replays never count as generated-seed coverage.
+# The C167 regression, (#242 r12 C171) the check that saved replays never count as generated-seed coverage, and (r13)
+# the overlapping-runs regression (C200) and the seed gate's overflow and sign check (C202).
 FIVE_WAY_REGRESSION_MUST_RUN = ('aSavedPlanWithARefusedContext_fails_evenWithAnotherCompared()',
-                                'savedReplays_neverCountAsGeneratedSeedCoverage()')
+                                'savedReplays_neverCountAsGeneratedSeedCoverage()',
+                                'overlappingRunsOfOneProgram_countOnlyTheirOwnContexts()',
+                                'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()')
 CORPUS_ROW = re.compile(r'\[M2c toolchain corpus traces=(true|false)\] (\d+) contracts')
 
 
@@ -473,6 +534,97 @@ def check_leg(root):
                       + raw_summary)
 
 
+# #262 V1011: the M3 and M4 legs' tasks, the classes each must run, and their summary lines (AikenLegM3FourWayTest,
+# AikenLegM4FourWayTest, AikenLegM3NativeTest, AikenLegM4NativeTest and AikenLeg.legSummary print them).
+MILESTONE_LEGS = {
+    'm3': {'leg': ('aikenLegM3Test', ('AikenLegM3FourWayTest', 'AikenToolchainM3ParityTest')),
+           'native': ('aikenLegM3NativeTest', ('AikenLegM3NativeTest',))},
+    'm4': {'leg': ('aikenLegM4Test', ('AikenLegM4FourWayTest', 'AikenToolchainM4ParityTest')),
+           'native': ('aikenLegM4NativeTest', ('AikenLegM4NativeTest',))},
+}
+PROBLEM_LINE = re.compile(r'^\s*\[aiken (?:leg|native) m\d\]\s+(?:RULE 8 GATE|RAW PROBLEM|RULE 8 PROBLEM|UNPAIRED PROBLEM|MISMATCH|FAILED|BROKEN)\b.*$', re.M)
+
+
+def milestone_line(out, pattern, what, problems):
+    """The one line of `out` matching `pattern` (a summary printed once), else a problem and None."""
+    found = list(re.finditer(pattern, out, re.M))
+    if len(found) != 1:
+        problems.append(f"{what}: {'missing' if not found else f'printed {len(found)} times'}")
+        return None
+    return found[0]
+
+
+def check_milestone(root, m, traced):
+    """#262 V1011: the problems of one M3 or M4 leg run (its two tasks' results and summary lines), and a summary."""
+    spec, problems, outs = MILESTONE_LEGS[m], [], {}
+    for part in ('leg', 'native'):
+        task, classes = spec[part]
+        try:
+            s = suites(os.path.join(root, 'julc-state-toolchain/build/test-results', task))
+        except ValueError as e:
+            return [str(e)], f"{task}: ambiguous reports"
+        for c in classes:
+            t = s.get('org.julclang.state.toolchain.' + c)
+            if t is None:
+                problems.append(f"{task}: {c} did not run (no results)")
+                continue
+            tests, failed, skipped, out = t
+            if tests == 0 or failed or skipped:
+                problems.append(f"{task}: {c}: {tests} tests, {failed} failed, {len(skipped)} skipped {skipped}")
+            outs[c] = out
+    leg_out = outs.get(spec['leg'][1][0], '')
+    native_out = outs.get(spec['native'][1][0], '')
+    build = r'traced \(-Pjoust\.traces\)' if traced else r'default'
+    tag = re.escape(f'[aiken leg {m}]')
+    ran = milestone_line(leg_out, rf'^\s*{tag} build: {build}; (\d+) four-way tests passed, (\d+) failed, (\d+) aborted, (\d+) skipped\s*$',
+                         f"the {m} four-way summary ({'traced' if traced else 'default'} build)", problems)
+    if ran:
+        passed, f, aborted, sk = (int(ran.group(i)) for i in range(1, 5))
+        if passed == 0 or f or aborted or sk:
+            problems.append(f"{m} four-way tests: {passed} passed, {f} failed, {aborted} aborted, {sk} skipped")
+    rows = re.findall(rf'^\s*{tag}\s+(\w+): (\d+) contexts on both validators \((\d+) accepted, (\d+) refused;.*, mismatches (\d+)\s*$', leg_out, re.M)
+    contexts = sum(int(r[1]) for r in rows)
+    if not rows or contexts == 0:
+        problems.append(f"no context reached the {m} Aiken leg (no contract row)")
+    for c, n, _a, _r, mm in rows:
+        if int(n) == 0 or int(mm):
+            problems.append(f"{m} {c}: {n} contexts, {mm} mismatches on the Aiken leg")
+    rule8 = milestone_line(leg_out, rf'^\s*{tag} RULE 8 {m}: (\d+) bases \(.*\), (\d+) edits: (\d+) paired, (\d+) vacuous, (\d+) unpaired, (\d+) untranslated;.*$',
+                           f"the {m} rule 8 line (RULE 8 {m})", problems)
+    edits = 0
+    if rule8:
+        bases, edits, paired, untranslated = int(rule8.group(1)), int(rule8.group(2)), int(rule8.group(3)), int(rule8.group(6))
+        if bases == 0 or edits == 0 or paired == 0 or untranslated:
+            problems.append(f"{m} rule 8: {bases} bases, {edits} edits, {paired} paired, {untranslated} untranslated")
+    if m == 'm3':
+        totals = milestone_line(leg_out, rf'^\s*{tag} rule 8: (\d+) edited contexts of (\d+) contracts, (\d+) accepted by Aiken alone, (\d+) refused by it alone in a refuse-more class\s*$',
+                                "the m3 rule 8 totals line", problems)
+        if totals and (int(totals.group(1)) == 0 or int(totals.group(3))):
+            problems.append(f"m3 rule 8: {totals.group(1)} edited contexts, {totals.group(3)} accepted by Aiken alone")
+    else:
+        totals = milestone_line(leg_out, rf'^\s*{tag} rule 8: (\d+) edited contexts over (\d+) arms, (\d+) of them inside MapClaims; (\d+) in a D12 refuse-more class; (\d+) problems\s*$',
+                                "the m4 rule 8 totals line", problems)
+        if totals and (int(totals.group(1)) == 0 or int(totals.group(3)) == 0 or int(totals.group(5))):
+            problems.append(f"m4 rule 8: {totals.group(1)} edited contexts, {totals.group(3)} inside MapClaims, {totals.group(5)} problems")
+    ntag = re.escape(f'[aiken native {m}]')
+    native = milestone_line(native_out, rf'^\s*{ntag} build: {build}; (\d+) tests passed on the Aiken builds, (\d+) failed, (\d+) aborted, (\d+) skipped; (\d+) tests\' evaluations paired with the JuLC run\s*$',
+                            f"the {m} native summary ({'traced' if traced else 'default'} build)", problems)
+    if native:
+        passed, f, aborted, sk, paired_tests = (int(native.group(i)) for i in range(1, 6))
+        if passed == 0 or f or aborted or sk or paired_tests == 0:
+            problems.append(f"{m} native: {passed} passed, {f} failed, {aborted} aborted, {sk} skipped, {paired_tests} tests paired")
+    total = milestone_line(native_out, rf'^\s*{ntag} total: (\d+) evaluations paired \(.*\); mismatches (\d+)\s*$', f"the {m} native total line", problems)
+    evaluations = 0
+    if total:
+        evaluations = int(total.group(1))
+        if evaluations == 0 or int(total.group(2)):
+            problems.append(f"{m} native: {evaluations} evaluations paired, {total.group(2)} mismatches")
+    for line in PROBLEM_LINE.findall(leg_out + '\n' + native_out):
+        problems.append(f"{m}: a problem line: {line.strip()[:300]}")
+    return problems, (f"{m} leg ({'traced' if traced else 'default'} build): {contexts} contexts, {edits} rule 8 edits,"
+                      f" {evaluations} native evaluations")
+
+
 def check_milestone_exit(root):
     """#226 F22: at a milestone's exit every pending list is empty."""
     problems, lists = [], 0
@@ -495,6 +647,8 @@ def main(argv):
         problems, summary = check_leg(root)
     elif '--five-way' in argv:
         problems, summary = check_five_way(root)
+    elif '--m3' in argv or '--m4' in argv:
+        problems, summary = check_milestone(root, 'm3' if '--m3' in argv else 'm4', traced='--traced' in argv)
     else:
         problems, summary = check_parity(root, traced='--traced' in argv, mutants='--no-mutants' not in argv, m2='--m2' in argv)
     print(summary)

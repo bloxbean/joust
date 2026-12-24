@@ -433,6 +433,14 @@ public final class RawContexts {
                 if (i >= 0) es.add(es.get(i));
                 return es;
             }))));
+            // #253 r5 (the coordinator's (b)): the policy repeated next to itself, so its neighbours keep their order and the
+            // edit has a translation wherever the renamed policy sorts (repeated last, it has none where the script's policy
+            // sorts on the other side of another one in the other build: that edit is order-dependent, never a pair).
+            out.add(new Variant(list, name + " repeated next to itself", (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
+                int i = indexOf(es, k.apply(key));
+                if (i >= 0) es.add(i + 1, es.get(i));
+                return es;
+            }))));
             out.add(new Variant(list, name + " key replaced by " + describe(J_INT), (c, k) -> at.apply(c, x -> mapEdit(x, es -> {
                 int i = indexOf(es, k.apply(key));
                 if (i >= 0) es.set(i, new Pair(J_INT, es.get(i).value()));

@@ -182,32 +182,35 @@ public final class RawContextsExtra {
     record Located(List<Step> path, MapData map) {}
 
     private static void locateMaps(PlutusData d, List<Step> path, List<Located> out) {
-        switch (d) {
-            case MapData m -> {
-                out.add(new Located(List.copyOf(path), m));
-                for (var e : m.entries()) {
-                    path.add(new Step('k', -1, e.key()));
-                    locateMaps(e.key(), path, out);
-                    path.set(path.size() - 1, new Step('v', -1, e.key()));
-                    locateMaps(e.value(), path, out);
-                    path.remove(path.size() - 1);
+        // Stack-safe (#253 F56: every base, a 100,000-level datum among them): an explicit pre-order walk in the order the
+        // recursion took (each entry's key, then its value; fields and items in order), so the maps keep their numbers.
+        record Frame(PlutusData d, Frame parent, Step step) {}
+        var work = new java.util.ArrayDeque<Frame>();
+        work.push(new Frame(d, null, null));
+        while (!work.isEmpty()) {
+            Frame f = work.pop();
+            switch (f.d()) {
+                case MapData m -> {
+                    var at = new ArrayList<Step>(path);
+                    var steps = new ArrayList<Step>();
+                    for (Frame x = f; x.step() != null; x = x.parent()) steps.add(x.step());
+                    java.util.Collections.reverse(steps);
+                    at.addAll(steps);
+                    out.add(new Located(List.copyOf(at), m));
+                    for (int i = m.entries().size() - 1; i >= 0; i--) {
+                        var e = m.entries().get(i);
+                        work.push(new Frame(e.value(), f, new Step('v', -1, e.key())));
+                        work.push(new Frame(e.key(), f, new Step('k', -1, e.key())));
+                    }
                 }
-            }
-            case ConstrData c -> {
-                for (int i = 0; i < c.fields().size(); i++) {
-                    path.add(new Step('f', i, null));
-                    locateMaps(c.fields().get(i), path, out);
-                    path.remove(path.size() - 1);
+                case ConstrData c -> {
+                    for (int i = c.fields().size() - 1; i >= 0; i--) work.push(new Frame(c.fields().get(i), f, new Step('f', i, null)));
                 }
-            }
-            case ListData l -> {
-                for (int i = 0; i < l.items().size(); i++) {
-                    path.add(new Step('i', i, null));
-                    locateMaps(l.items().get(i), path, out);
-                    path.remove(path.size() - 1);
+                case ListData l -> {
+                    for (int i = l.items().size() - 1; i >= 0; i--) work.push(new Frame(l.items().get(i), f, new Step('i', i, null)));
                 }
+                default -> { }
             }
-            default -> { }
         }
     }
 
@@ -300,13 +303,13 @@ public final class RawContextsExtra {
      * #244 r4 C42 (D10: every kind guard and tag check on every arm): on a spend, the own token (each token of the own policy
      * in the spent output) as a token of each other kind, every byte string equal to its name replaced (values, mints,
      * datums, redeemers); and the spent output's inline datum under each other constructor 0..5, in the spent input and the
-     * script info's datum argument only.
+     * script info's datum argument, with and without the resolved continuing output's equal datum (ruling B).
      *
      * <p>#262 C319: only positions are taken here (the spent input's index, the own token's index among the own policy's
      * tokens, the datum's tag); the edit resolves the token name and the datum in the context it edits ({@link Spent#of}),
      * so a translated context (another policy, a datum holding the other script's hash) is edited as itself, and an
-     * output or datum elsewhere that happens to equal the spent datum (a continuing state equal to the spent one) is left
-     * alone.
+     * output or datum elsewhere that happens to equal the spent datum is left alone (only the resolved continuing output's,
+     * in the family that carries the retag, ruling B).
      */
     private static void ownTokenAndDatum(List<RawContexts.Variant> out, ConstrData sc, ConstrData info) {
         Spent at = Spent.of(sc);
@@ -327,8 +330,14 @@ public final class RawContextsExtra {
         if (at.datum() != null) {
             for (int t = 0; t <= 5; t++) {
                 if (t == at.datum().tag()) continue;
-                final int tag = t;
-                add(out, "inputs", "inputs " + at.input() + ": resolved datum inner constructor " + t, c -> retagSpentDatum((ConstrData) c, tag));
+                // #253 r5 (the coordinator's ruling on Guild SPEND #1): the spent datum retagged (and the script info's
+                // datum argument), and the resolved continuing output's datum where it equals the spent one (the own state
+                // carried through), read from the context the edit is applied to (#265 C190). No longer every equal datum:
+                // which other datums equal the spent one is the fixture's coincidence, not a position.
+                final int input = at.input(), tag = t;
+                add(out, "inputs", "inputs " + input + ": resolved datum inner constructor " + t, c -> spentAndContinuingRetagged(c, input, tag));
+                // The same retag of the spent input's datum (and the script info's datum argument) only.
+                add(out, "inputs", "inputs " + input + ": resolved datum inner constructor " + t + " (the spent input only)", c -> spentRetagged(c, input, tag));
             }
         }
     }
@@ -366,43 +375,140 @@ public final class RawContextsExtra {
     }
 
     /**
-     * {@code sc} with the spent input's inline datum under constructor {@code tag} (its fields kept), in the spent input
-     * and in the script info's datum argument ({@code Some(datum)}) when that is the same datum; nothing else changed.
+     * {@code c} with input {@code at}'s inline datum under constructor {@code tag} (its fields kept), and the spending script
+     * info's datum argument with it; {@code c} itself when that input or datum is not there.
      */
-    static PlutusData retagSpentDatum(ConstrData sc, int tag) {
-        Spent at = Spent.of(sc);
-        if (at == null || at.datum() == null) throw new IllegalStateException("the edited context spends no inline datum");
-        ConstrData d = at.datum(), retagged = new ConstrData(tag, d.fields());
-        var info = (ConstrData) sc.fields().get(0);
-        var ins = new java.util.ArrayList<>(((ListData) info.fields().get(0)).items());
-        var in = (ConstrData) ins.get(at.input());
-        var o = (ConstrData) in.fields().get(1);
-        var of = new java.util.ArrayList<>(o.fields());
-        of.set(2, new ConstrData(2, List.of(retagged)));
-        ins.set(at.input(), new ConstrData(in.tag(), List.of(in.fields().get(0), new ConstrData(o.tag(), of))));
-        var infoFields = new java.util.ArrayList<>(info.fields());
-        infoFields.set(0, new ListData(ins));
-        var si = (ConstrData) sc.fields().get(2);
-        var siFields = new java.util.ArrayList<>(si.fields());
-        if (siFields.size() > 1 && siFields.get(1) instanceof ConstrData opt && opt.tag() == 0 && opt.fields().size() == 1
-                && opt.fields().get(0).equals(d)) {
-            siFields.set(1, new ConstrData(0, List.of(retagged)));
+    static PlutusData spentRetagged(PlutusData c, int at, int tag) {
+        if (!(c instanceof ConstrData sc) || sc.fields().size() != 3 || !(sc.fields().get(0) instanceof ConstrData info)
+                || info.fields().isEmpty() || !(info.fields().get(0) instanceof ListData ins) || at >= ins.items().size()
+                || !(ins.items().get(at) instanceof ConstrData in) || in.fields().size() != 2 || !(in.fields().get(1) instanceof ConstrData o)
+                || o.fields().size() != 4 || !(o.fields().get(2) instanceof ConstrData od) || od.tag() != 2 || od.fields().size() != 1
+                || !(od.fields().get(0) instanceof ConstrData d)) return c;
+        PlutusData r = new ConstrData(tag, d.fields());
+        var ofs = new java.util.ArrayList<>(o.fields());
+        ofs.set(2, new ConstrData(2, List.of(r)));
+        var items = new java.util.ArrayList<>(ins.items());
+        items.set(at, new ConstrData(in.tag(), List.of(in.fields().get(0), new ConstrData(o.tag(), ofs))));
+        var infs = new java.util.ArrayList<>(info.fields());
+        infs.set(0, new ListData(items));
+        PlutusData purpose = sc.fields().get(2);
+        if (purpose instanceof ConstrData p && p.tag() == 1 && p.fields().size() == 2 && p.fields().get(1) instanceof ConstrData sd
+                && sd.tag() == 0 && sd.fields().size() == 1 && RawTranslation.same(sd.fields().get(0), d)) {
+            purpose = new ConstrData(1, List.of(p.fields().get(0), new ConstrData(0, List.of(r))));
         }
-        var scFields = new java.util.ArrayList<>(sc.fields());
-        scFields.set(0, new ConstrData(info.tag(), infoFields));
-        scFields.set(2, new ConstrData(si.tag(), siFields));
-        return new ConstrData(sc.tag(), scFields);
+        return new ConstrData(sc.tag(), List.of(new ConstrData(info.tag(), infs), sc.fields().get(1), purpose));
+    }
+
+    /**
+     * {@link #spentRetagged}, and the resolved continuing output's inline datum retagged too where it equals the spent
+     * input's: the output {@link RawArm#indexWith} resolves (the unique output holding the spent input's instance token,
+     * its exact name, at the own script; ValidatorGenerator's indexWith), read from {@code c}.
+     */
+    static PlutusData spentAndContinuingRetagged(PlutusData c, int at, int tag) {
+        PlutusData spent = spentRetagged(c, at, tag);
+        if (spent == c) return c;
+        var info = (ConstrData) ((ConstrData) c).fields().get(0);
+        var o = (ConstrData) ((ConstrData) ((ListData) info.fields().get(0)).items().get(at)).fields().get(1);
+        byte[] hash = RawArm.scriptHash(o);
+        byte[] name = hash == null ? null : RawArm.instanceName(o, hash);
+        if (name == null || info.fields().size() < 3 || !(info.fields().get(2) instanceof ListData outs)) return spent;
+        int k = RawArm.indexWith(outs.items(), hash, name);
+        if (k < 0 || !(outs.items().get(k) instanceof ConstrData co) || co.fields().size() != 4
+                || !(co.fields().get(2) instanceof ConstrData cd) || cd.tag() != 2 || cd.fields().size() != 1
+                || !RawTranslation.same(cd.fields().get(0), ((ConstrData) o.fields().get(2)).fields().get(0))) return spent;
+        var d = (ConstrData) cd.fields().get(0);
+        var cfs = new java.util.ArrayList<>(co.fields());
+        cfs.set(2, new ConstrData(2, List.of(new ConstrData(tag, d.fields()))));
+        var items = new java.util.ArrayList<>(outs.items());
+        items.set(k, new ConstrData(co.tag(), cfs));
+        var sc = (ConstrData) spent;
+        var sinfo = (ConstrData) sc.fields().get(0);
+        var fs = new java.util.ArrayList<>(sinfo.fields());
+        fs.set(2, new ListData(items));
+        return new ConstrData(sc.tag(), List.of(new ConstrData(sinfo.tag(), fs), sc.fields().get(1), sc.fields().get(2)));
+    }
+
+    /** The retired family's edit (#253 r5): every datum equal to input {@code at}'s retagged, for the coverage report only. */
+    public static PlutusData everyEqualRetagged(PlutusData c, int at, int tag) {
+        if (!(c instanceof ConstrData sc) || !(sc.fields().get(0) instanceof ConstrData info) || !(info.fields().get(0) instanceof ListData ins)
+                || at >= ins.items().size() || !(ins.items().get(at) instanceof ConstrData in) || !(in.fields().get(1) instanceof ConstrData o)
+                || o.fields().size() != 4 || !(o.fields().get(2) instanceof ConstrData od) || od.tag() != 2 || !(od.fields().get(0) instanceof ConstrData d)) return c;
+        return replace(c, d, new ConstrData(tag, d.fields()));
     }
 
     /** {@code d} with every byte string equal to {@code from} replaced by {@code to}. */
     static PlutusData swap(PlutusData d, byte[] from, byte[] to) {
-        return switch (d) {
-            case BytesData x -> java.util.Arrays.equals(x.value(), from) ? new BytesData(to) : x;
-            case ConstrData c -> new ConstrData(c.tag(), c.fields().stream().map(f -> swap(f, from, to)).toList());
-            case ListData l -> new ListData(l.items().stream().map(f -> swap(f, from, to)).toList());
-            case MapData m -> new MapData(m.entries().stream().map(e -> new PlutusData.Pair(swap(e.key(), from, to), swap(e.value(), from, to))).toList());
-            default -> d;
-        };
+        return rebuilt(d, n -> n instanceof BytesData x && java.util.Arrays.equals(x.value(), from) ? new BytesData(to) : null);
+    }
+
+    /** {@code d} with every node equal to {@code from} replaced by {@code to}. */
+    static PlutusData replace(PlutusData d, PlutusData from, PlutusData to) {
+        DataKey key = DataKey.of(from);
+        return rebuilt(d, n -> sameShape(n, from) && DataKey.of(n).equals(key) ? to : null);
+    }
+
+    /** A cheap test before the exact one: the same kind, and for a constructor the same tag and arity. */
+    private static boolean sameShape(PlutusData n, PlutusData from) {
+        if (n.getClass() != from.getClass()) return false;
+        return !(n instanceof ConstrData a) || a.tag() == ((ConstrData) from).tag() && a.fields().size() == ((ConstrData) from).fields().size();
+    }
+
+    /**
+     * {@code d} rebuilt, each node {@code at} answers for (non-null) replaced by the answer and not descended (stack-safe: an
+     * explicit post-order walk).
+     */
+    private static PlutusData rebuilt(PlutusData d, java.util.function.Function<PlutusData, PlutusData> at) {
+        var work = new java.util.ArrayDeque<Object[]>();
+        var done = new java.util.ArrayDeque<PlutusData>();
+        work.push(new Object[]{d, false});
+        while (!work.isEmpty()) {
+            Object[] top = work.pop();
+            PlutusData n = (PlutusData) top[0];
+            if (!(Boolean) top[1]) {
+                PlutusData r = at.apply(n);
+                if (r != null) {
+                    done.push(r);
+                    continue;
+                }
+                switch (n) {
+                    case ConstrData c -> {
+                        work.push(new Object[]{n, true});
+                        for (int i = c.fields().size() - 1; i >= 0; i--) work.push(new Object[]{c.fields().get(i), false});
+                    }
+                    case ListData l -> {
+                        work.push(new Object[]{n, true});
+                        for (int i = l.items().size() - 1; i >= 0; i--) work.push(new Object[]{l.items().get(i), false});
+                    }
+                    case MapData m -> {
+                        work.push(new Object[]{n, true});
+                        for (int i = m.entries().size() - 1; i >= 0; i--) {
+                            work.push(new Object[]{m.entries().get(i).value(), false});
+                            work.push(new Object[]{m.entries().get(i).key(), false});
+                        }
+                    }
+                    default -> done.push(n);
+                }
+                continue;
+            }
+            switch (n) {
+                case ConstrData c -> done.push(new ConstrData(c.tag(), popped(done, c.fields().size())));
+                case ListData l -> done.push(new ListData(popped(done, l.items().size())));
+                case MapData m -> {
+                    List<PlutusData> kv = popped(done, 2 * m.entries().size());
+                    var es = new ArrayList<PlutusData.Pair>(m.entries().size());
+                    for (int i = 0; i < m.entries().size(); i++) es.add(new PlutusData.Pair(kv.get(2 * i), kv.get(2 * i + 1)));
+                    done.push(new MapData(es));
+                }
+                default -> throw new IllegalStateException("unreachable");
+            }
+        }
+        return done.pop();
+    }
+
+    private static List<PlutusData> popped(java.util.ArrayDeque<PlutusData> done, int n) {
+        var out = new ArrayList<PlutusData>(java.util.Collections.nCopies(n, (PlutusData) null));
+        for (int i = n - 1; i >= 0; i--) out.set(i, done.pop());
+        return out;
     }
 
     /**

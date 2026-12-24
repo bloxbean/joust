@@ -219,16 +219,21 @@ class AikenReaderAllowListTest {
         allow("lib/joust/reads.ak|at|cardano/assets.add", FIXTURE + "a reference input's value for the foreign-state tests");
         allow("lib/joust/reads.ak|reading|cardano/transaction.placeholder", FIXTURE + "a Transaction for the foreign-state tests");
         // generated validators
-        allow("validators|spend|aiken/collection/list.foldl", VG + "493 ContextsLib.findOwnInput (julc-stdlib ContextsLib.java:145): every input read, the last match kept, as the fold");
+        allow("validators|spend|aiken/collection/list.foldl(self.inputs, None, fn…)", VG + "493 ContextsLib.findOwnInput (julc-stdlib ContextsLib.java:145): every input read, the last match kept, as the fold");
         allow("validators|mint|[]:let ok__N = instance.inline_datum(output) == initial_data && instance.datum_fits(initial, max_datum_bytes)",
                 VG + "467 Builtins.equalsData(OutputLib.getInlineDatum(out), initial): no empty-list test but the init's whole datum"
                 + " compared, as JuLC compares it; the scan counts initial_data as a possible empty list only because funds, an"
                 + " argument of the init, has deposits: [] (#234 V211: a name whose right side holds an empty list is one)");
         // #262 C309: the M4 project's generated validators (examples:dsl-aiken-m4).
-        allow("validators|vote|aiken/collection/pairs.get_first", VG + "1136 a vote handler's `tx.votes().get(voter)`: MapType.get returns the"
+        // #262 C326: each keyed by its call (the receiver and the arguments): the vote-map lookup, the per-action lookup and the
+        // loop over this voter's ballot, never another reader of the handler.
+        allow("validators|vote|aiken/collection/pairs.get_first(self.votes, voter)", VG + "1136 a vote handler's `tx.votes().get(voter)`: MapType.get returns the"
                 + " first entry with an equal key, as pairs.get_first; the ledger's votes map has one entry per voter");
+        allow("validators|vote|aiken/collection/pairs.get_first(mine, p.1st)", VG + "1140 `mine.get(id)` for each action id of this voter's"
+                + " ballot: MapType.get returns the first entry with an equal key, as pairs.get_first; p.1st is that entry's own key, so"
+                + " the first entry with it is found in both");
         allow("validators|vote|[]:let ok__N = mine != []", VG + "1137 `!mine.isEmpty()`: this voter's votes, one at least");
-        allow("validators|vote|aiken/collection/list.all", VG + "1139 the loop `all = all && decide(...)` over this voter's votes: after the first"
+        allow("validators|vote|aiken/collection/list.all(mine, fn…)", VG + "1139 the loop `all = all && decide(...)` over this voter's votes: after the first"
                 + " false neither build evaluates a later vote's decide (JuLC's && skips it, list.all stops), and the keys of a map's pairs"
                 + " are read alike");
         allow("validators|j__settle|[]:let paid = payouts == [] || payout.paid(self.outputs, own.output_reference, payouts)", VG + "1896 `payouts.isEmpty()"
@@ -338,10 +343,36 @@ class AikenReaderAllowListTest {
                 }
                 """);
         var problems = audit(List.of(m1), List.of(bad));
-        assertTrue(problems.stream().anyMatch(x -> x.startsWith("not on the allow-list: validators|mint|aiken/collection/list.all ")), problems.toString());
-        assertTrue(problems.stream().anyMatch(x -> x.startsWith("not on the allow-list: validators|count|aiken/collection/list.foldl ")), problems.toString());
+        assertTrue(problems.stream().anyMatch(x -> x.startsWith("not on the allow-list: validators|mint|aiken/collection/list.all(self.inputs, fn…) ")), problems.toString());
+        assertTrue(problems.stream().anyMatch(x -> x.startsWith("not on the allow-list: validators|count|aiken/collection/list.foldl(self.inputs, 0, fn…) ")), problems.toString());
         // The control: the same projects without the unrelated validator pass.
         assertEquals(List.of(), audit(List.of(m1), List.of(m4)));
+    }
+
+    /**
+     * #262 C326 (Codex r3): a cited reader is keyed by its call, its receiver and arguments, so an unrelated reader in the
+     * cited handler itself fails the audit: MapVotes' vote handler with {@code list.all} over the transaction's inputs, and
+     * {@code pairs.get_first} over the redeemers, beside the cited {@code list.all(mine, …)} and
+     * {@code pairs.get_first(self.votes, voter)}. The control: the unchanged project passes.
+     */
+    @Test
+    void anUnrelatedReaderInTheCitedVoteHandler_failsTheAudit() throws IOException {
+        var m1 = sources(AikenLegs.keptProject());
+        var m4 = sources(m4Project());
+        String file = m4.keySet().stream().filter(k -> k.endsWith("/map_votes/script.ak")).findFirst().orElseThrow();
+        String votes = m4.get(file);
+        String cited = "    expect j__bool(ok__3)\n";
+        assertTrue(votes.contains(cited), "MapVotes' vote handler has its loop over this voter's ballot");
+        var bad = new TreeMap<>(m4);
+        bad.put(file, votes.replace(cited, cited
+                + "    let unrelated = list.all(self.inputs, fn(i) { i.output.datum != NoDatum })\n"
+                + "    expect Some(_r) = pairs.get_first(self.redeemers, Voting(voter))\n"
+                + "    expect unrelated\n"));
+        var problems = audit(List.of(m1), List.of(bad));
+        assertTrue(problems.stream().anyMatch(x -> x.startsWith("not on the allow-list: validators|vote|aiken/collection/list.all(self.inputs, fn…) ")), problems.toString());
+        assertTrue(problems.stream().anyMatch(x -> x.startsWith("not on the allow-list: validators|vote|aiken/collection/pairs.get_first(self.redeemers, Voting(voter)) ")),
+                problems.toString());
+        assertEquals(List.of(), audit(List.of(m1), List.of(m4)), "the control: the cited calls alone");
     }
 
     static Path m4Project() {
@@ -440,6 +471,39 @@ class AikenReaderAllowListTest {
     }
 
     /** A token of an Aiken source: an identifier, a number, a string, or an operator or punctuation. */
+    /**
+     * #262 C326: the call at {@code open} (its opening parenthesis), as its arguments in order, each its tokens' text
+     * ({@code self.votes}, {@code p.1st}; an anonymous function {@code fn…}): {@code (self.votes, voter)}; {@code "(?)"}
+     * when no call follows (a reader passed as a value: keyed apart from every call).
+     */
+    static String callSite(List<Tok> t, int open) {
+        if (open >= t.size() || !t.get(open).is("(")) return "(?)";
+        var args = new java.util.ArrayList<String>();
+        var cur = new StringBuilder();
+        boolean fn = false;
+        int d = 0;
+        for (int j = open + 1; j < t.size(); j++) {
+            Tok x = t.get(j);
+            if (x.kind() == 'p' && "([{".contains(x.text())) d++;
+            if (x.kind() == 'p' && ")]}".contains(x.text())) {
+                if (d == 0) {
+                    if (cur.length() > 0 || fn) args.add(fn ? "fn…" : cur.toString());
+                    return "(" + String.join(", ", args) + ")";
+                }
+                d--;
+            }
+            if (d == 0 && x.is(",")) {
+                args.add(fn ? "fn…" : cur.toString());
+                cur.setLength(0);
+                fn = false;
+                continue;
+            }
+            if (cur.length() == 0 && !fn && x.is("fn")) fn = true;
+            if (!fn) cur.append(x.kind() == 's' ? "\"" + x.text() + "\"" : x.text());
+        }
+        return "(?)";
+    }
+
     record Tok(String text, int line, char kind) {   // kind: 'i' identifier, 'n' number, 's' string, 'p' punctuation
         boolean is(String t) {
             return kind != 's' && text.equals(t);
@@ -648,13 +712,17 @@ class AikenReaderAllowListTest {
                 String mod = modules.get(k.text());
                 String member = t.get(i + 2).text();
                 if (mod != null && reads(mod) && Character.isLowerCase(member.charAt(0)) || mod != null && reads(mod) && member.charAt(0) == '_') {
-                    found.computeIfAbsent(file + "|" + owner + "|" + mod + "." + member, x -> new TreeSet<>()).add(where);
+                    // #262 C326: a generated validator's reader is keyed by its call too (its receiver and arguments,
+                    // callSite), so a citation covers that operation only, never another reader in the same handler.
+                    String call = file.equals("validators") ? callSite(t, i + 3) : "";
+                    found.computeIfAbsent(file + "|" + owner + "|" + mod + "." + member + call, x -> new TreeSet<>()).add(where);
                 }
             }
             if (k.kind() == 'i' && !afterDot && values.containsKey(k.text()) && !(i + 1 < t.size() && t.get(i + 1).is(":"))) {
                 String canonical = values.get(k.text());
                 if (reads(canonical.substring(0, canonical.lastIndexOf('.')))) {
-                    found.computeIfAbsent(file + "|" + owner + "|" + canonical, x -> new TreeSet<>()).add(where);
+                    String call = file.equals("validators") ? callSite(t, i + 1) : "";
+                    found.computeIfAbsent(file + "|" + owner + "|" + canonical + call, x -> new TreeSet<>()).add(where);
                 }
             }
             boolean cmp = k.is("==") || k.is("!=");

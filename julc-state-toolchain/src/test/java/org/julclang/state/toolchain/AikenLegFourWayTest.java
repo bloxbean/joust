@@ -214,7 +214,6 @@ class AikenLegFourWayTest {
                 + AikenLeg.RAW_I8_EXCEPTIONS.size() + " a D12 I8 exception");
         AikenLeg.RAW_I8_EXCEPTIONS.stream().sorted().forEach(x -> System.out.println("[aiken leg]   raw I8 exception: " + x));
         AikenLeg.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken leg]   RAW PROBLEM: " + x));
-        AikenLeg.RAW_EARLIER.stream().sorted().forEach(x -> System.out.println("[aiken leg]   raw both refuse, Aiken earlier (D12): " + x));
         for (String l : RAW_REQUIRED) {
             int[] t = perList.get(l);
             assertTrue(t != null && t[0] > 0, "rule 8: no edited context for " + l);
@@ -247,7 +246,18 @@ class AikenLegFourWayTest {
         assertEquals(List.of(), coverage, "ADR-0026 D10 rule 8 (coverage per arm and arm kind)");
         assertEquals(AikenLeg.RAW_COVERAGE.expectedArms(), (int) arms, "rule 8: the edited arms are the inventory's");
         AikenLeg.RAW_UNTRANSLATED.forEach(x -> System.out.println("[aiken leg]   RAW UNTRANSLATED: " + x));
-        assertEquals(List.of(), List.copyOf(AikenLeg.RAW_UNTRANSLATED), "#245 r4: a raw edit carried the other build's script hash (untranslated)");
+        new java.util.TreeSet<>(AikenLeg.LEARNED).forEach(x -> System.out.println("[aiken leg]   RAW LEARNED RENAMING: " + x));
+        // #253 r5: the order-dependent edits, on their own line, never rule-8 pairs (one way, pinned per contract and family).
+        System.out.println("[aiken leg] " + AikenLeg.unpairedSummary());
+        AikenLeg.unpairedPinLines(AikenLeg.unpairedLeg("m1m2")).forEach(x -> System.out.println("[aiken leg]   UNPAIRED PIN\t" + x));
+        AikenLeg.VACUOUS.forEach((k, n) -> System.out.println("[aiken leg]   VACUOUS " + k.replace("\t", " | ") + ": " + n[0]));
+        System.out.println("[aiken leg] " + AikenLeg.basesSummary(a -> true));
+        System.out.println("[aiken leg] " + AikenLeg.legSummary("m1m2"));
+        AikenLeg.VALUE_FAMILIES.forEach((k, n) -> System.out.println("[aiken leg]   VALUE FAMILY " + k.replace("\t", " | ") + ": " + n[0] + " paired, " + n[1] + " order-dependent"));
+        var unpaired = AikenLeg.unpairedProblems(AikenLeg.unpairedLeg("m1m2"));
+        unpaired.forEach(x -> System.out.println("[aiken leg]   UNPAIRED PROBLEM: " + x));
+        assertEquals(List.of(), unpaired, "#253 r5: the order-dependent edits (one way, pinned)");
+        assertEquals(List.of(), List.copyOf(AikenLeg.RAW_UNTRANSLATED), "#245 r4, #253 r5: a raw edit left untranslated (a leaked hash, or edited contexts that are no translation of each other)");
         assertEquals(List.of(), AikenLeg.RAW_PROBLEMS.stream().sorted().toList(), "ADR-0026 D10 rule 8 (raw-context differential)");
     }
 

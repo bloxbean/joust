@@ -2,6 +2,7 @@ package org.julclang.state.toolchain;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.engine.support.descriptor.MethodSource;
 import org.junit.platform.launcher.TestExecutionListener;
@@ -19,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -57,7 +59,7 @@ class AikenLegM3FourWayTest {
     static final List<Class<?>> CLASSES = List.of(JscV2M3a1FourWayTest.class, JscV2M3a2FourWayTest.class, JscV2M3a3FourWayTest.class,
             JscV2M3bFourWayTest.class, JscV2M3cFourWayTest.class, JscV2M3MatrixTest.class, JscV2M1cFourWayTest.class,
             JscV2M3a1AttackTest.class, JscV2M3a2AttackTest.class, JscV2M3a3AttackTest.class, JscV2M3bAttackTest.class,
-            JscV2M3cAttackTest.class, JscV2M3JarLegTest.class);
+            JscV2M3cAttackTest.class, JscV2M3JarLegTest.class, JscV2M3IntentLegTest.class);
     /**
      * #253 C126: in the traced build, the JuLC scripts (examples/dsl's traced build) over the reference-script bound, which the
      * harness then applies for evaluation only ({@link FourWay#harnessFor}): each must be refused by the deploy path with the
@@ -66,6 +68,7 @@ class AikenLegM3FourWayTest {
     static final Set<String> TRACED_OVER_BOUND = Set.of("Mix");
 
     @Test
+    @Timeout(value = 60, unit = TimeUnit.MINUTES) // matches #253's method-scoped timeout (the root build's 10m default stays)
     void theFourWayVectorsOfTheM3ContractsAgreeWithTheAikenValidators() {
         if (Boolean.getBoolean("joust.aiken.required")) assertTrue(AikenLeg.onM3(), "-Pjoust.aiken.required: the M3 Aiken leg must run");
         assumeTrue(AikenLeg.onM3(), "the M3 Aiken leg runs in aikenLegM3Test (joust.aiken.leg.m3classes)");
@@ -179,9 +182,38 @@ class AikenLegM3FourWayTest {
         new TreeSet<>(FourWay.JVM_KEY_BEFORE).forEach(x -> System.out.println("[aiken leg m3]   refused before the require: " + x));
         assertEquals(EXPECTED_BEFORE_REQUIRE, new TreeSet<>(FourWay.JVM_KEY_BEFORE_IDS), "I8: the M3 calls refused before any require");
         assertTrue(FourWay.JVM_KEY_CHECKS_AIKEN.get() > 0, "I8: no JVM require key checked on the M3 Aiken validators");
+        // #253 r5 C195, C197, V616: rule 8's gate over M3 (rawGate): no problem, no untranslated edit, no acceptance by
+        // Aiken alone, every contract edited, and every arm of the descriptions' inventory edited or pinned as excluded.
+        if (AikenLeg.RAW) {
+            for (String c : AikenLeg.M3) {
+                try {
+                    AikenLeg.RAW_COVERAGE.inventoryAll(c, java.nio.file.Files.readString(AikenLeg.descriptionFile(c)));
+                } catch (java.io.IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+            }
+            RAW_EXCLUDED.forEach(AikenLeg.RAW_COVERAGE::exclude);
+            AikenLeg.RAW_COVERAGE.report("[aiken leg m3]", System.out::println);
+            AikenLeg.RAW_UNTRANSLATED.forEach(x -> System.out.println("[aiken leg m3]   RAW UNTRANSLATED: " + x));
+            new java.util.TreeSet<>(AikenLeg.LEARNED).forEach(x -> System.out.println("[aiken leg m3]   RAW LEARNED RENAMING: " + x));
+            var gate = new java.util.ArrayList<>(rawGate(AikenLeg.RAW_COVERAGE, List.copyOf(AikenLeg.RAW_UNTRANSLATED), AikenLeg.RAW_PROBLEMS.stream().sorted().toList(),
+                    all[2], AikenLeg.M3_RAW_CONTRACTS, AikenLeg.M3));
+            // #253 r5: the order-dependent edits, on their own line, never rule-8 pairs (one way, pinned per contract and family).
+            System.out.println("[aiken leg m3] " + AikenLeg.unpairedSummary());
+            AikenLeg.unpairedPinLines(AikenLeg.unpairedLeg("m3")).forEach(x -> System.out.println("[aiken leg m3]   UNPAIRED PIN\t" + x));
+            AikenLeg.VACUOUS.forEach((k, n) -> System.out.println("[aiken leg m3]   VACUOUS " + k.replace("\t", " | ") + ": " + n[0]));
+            AikenLeg.TWINS.forEach((k, n) -> System.out.println("[aiken leg m3]   RULING B TWIN " + k + ": " + n[0] + " refused alike (" + n[1] + " with equal budgets)"));
+            System.out.println("[aiken leg m3] " + AikenLeg.basesSummary(a -> true));
+            System.out.println("[aiken leg m3] " + AikenLeg.legSummary("m3"));
+            AikenLeg.SPENT_ONLY.forEach((k, n) -> System.out.println("[aiken leg m3]   INNER CONSTRUCTOR " + k.replace("\t", " | ") + ": " + n[0]));
+            AikenLeg.RETIRED.forEach((k, n) -> System.out.println("[aiken leg m3]   INNER RETIRED " + k + ": " + n[0] + " alike, " + n[1] + " retagged more"));
+            AikenLeg.VALUE_FAMILIES.forEach((k, n) -> System.out.println("[aiken leg m3]   VALUE FAMILY " + k.replace("\t", " | ") + ": " + n[0] + " paired, " + n[1] + " order-dependent"));
+            gate.addAll(AikenLeg.unpairedProblems(AikenLeg.unpairedLeg("m3")));
+            gate.forEach(x -> System.out.println("[aiken leg m3]   RULE 8 GATE: " + x));
+            assertEquals(List.of(), gate, "rule 8 over M3");
+        }
         assertEquals(List.of(), AikenLeg.RAW_PROBLEMS.stream().sorted().toList(), "rule 8 over M3");
         assertEquals(0, all[2], "rule 8 over M3: the Aiken validator accepts an edit the JuLC validator refuses");
-        if (AikenLeg.RAW) assertEquals(new TreeSet<>(AikenLeg.M3), new TreeSet<>(AikenLeg.M3_RAW_CONTRACTS), "rule 8 over M3: the contracts edited");
         assertEquals(List.of(), failures, "four-way tests with the M3 Aiken leg on");
         assertTrue(s.getTestsSucceededCount() > 0, "no four-way test ran");
         assertEquals(0, s.getTestsAbortedCount(), "four-way tests aborted (an assumption failed): " + perClass.keySet());
@@ -219,6 +251,35 @@ class AikenLegM3FourWayTest {
             assertTrue(export.written(), "the JuLC run's records not exported: " + export.problems());
         }
     }
+
+    /**
+     * #253 r5 C195, C197, V616: rule 8's gate over M3, every problem: a raw problem; an edit left untranslated (skipped
+     * before either validator evaluated it: its comparison is lost from the totals); an edit only the Aiken validator
+     * accepts; a contract not edited; and the arm inventory's ({@link org.julclang.state.testkit.RawCoverage#problems}:
+     * every arm of the descriptions edited or pinned in {@link #RAW_EXCLUDED}, no stale exclusion, every required list
+     * edited under every arm kind).
+     */
+    static List<String> rawGate(org.julclang.state.testkit.RawCoverage coverage, List<org.julclang.state.testkit.Untranslated.Skip> untranslated,
+                                List<String> problems, int acceptedAlone, Set<String> edited, Set<String> contracts) {
+        var out = new java.util.ArrayList<String>(problems);
+        untranslated.forEach(x -> out.add("a raw edit left untranslated (never evaluated): " + x));
+        if (acceptedAlone != 0) out.add(acceptedAlone + " edits accepted by the Aiken validator alone");
+        var missing = new TreeSet<>(contracts);
+        missing.removeAll(edited);
+        missing.forEach(c -> out.add("no edited context for the contract " + c));
+        out.addAll(coverage.problems());
+        if (coverage.expectedArms() == 0) out.add("no arm in the inventory");
+        return out;
+    }
+
+    /**
+     * #253 r5 C197, V616: the arms of the M3 descriptions no accepted context can exist for, each with why. Every other arm
+     * of {@link org.julclang.state.testkit.RawCoverage#allArms} must be edited; an exclusion that is edited fails as stale.
+     */
+    // #253 r5 (ruling C, withdrawn): BurnInstance on the contracts with no destroy (Registry, StakedDesk, StakedMint) is
+    // edited, not excluded: rule 8 edits per script evaluation, and the MINT script accepts a burn of the instance
+    // (JscV2M3IntentLegTest#burnTheInstance).
+    static final java.util.Map<String, String> RAW_EXCLUDED = java.util.Map.ofEntries();
 
     /**
      * Bytes of a deployed script as the runtime measures it (#262 C320): the hand-off file's {@code cborHex} decoded, the

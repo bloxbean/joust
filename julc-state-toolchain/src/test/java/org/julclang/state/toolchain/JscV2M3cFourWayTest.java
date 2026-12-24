@@ -567,6 +567,13 @@ class JscV2M3cFourWayTest {
         Rec fresh = rec("State", Bytes.of(ADMIN), none, n(0));
         ok(v1.check("setSuccessor", fresh, List.of(Bytes.of(p2)), null, ADMIN));
         v1.mutants("setSuccessor", fresh, List.of(Bytes.of(p2)), null, ADMIN);
+        // #253 r5 V616: StakedCounterV1's increment and its handlers (withdraw and certify by the council's quorum).
+        ok(v1.check("increment", fresh, List.of(), null, ADMIN));
+        var p1Legs = new PurposeLegs(v1);
+        CredV self1 = scriptCred(p1);
+        ok(p1Legs.as(List.of(A, B), List.of()).check("collect", List.of(ada(5)), null));
+        ok(p1Legs.as(List.of(A, C), List.of()).check("certificate", List.of(cert("RegStaking", self1, Opt.NONE)), null));
+        ok(p1Legs.as(List.of(A, C), List.of()).check("certificate", List.of(cert("DelegStaking", self1, gov("Delegatee", "Stake", Bytes.of(POOL)))), null));
         BigInteger funds = ada(10);
         BigInteger lovelace = BigInteger.valueOf(v1.harness.minAda()).add(funds);
         Rec named = rec("State", Bytes.of(ADMIN), Bytes.of(p2), n(41));
@@ -650,6 +657,7 @@ class JscV2M3cFourWayTest {
         var v2 = legs("StakedCounterV2", rec("Config", Bytes.of(p1), keys(A, B, C), n(2), Bytes.of(PAYEE)));
         byte[] p2 = v2.harness.policy();
         assertTrue(v2.interp.stakeSelf() && v2.harness.stateAddress().stakingCredential().isPresent());
+        ok(v2.check("init", null, List.of(), at(ADMIN, 0, 0), ADMIN));   // #253 r5 V616: StakedCounterV2's own creation
         BigInteger funds = ada(10);
         BigInteger lovelace = BigInteger.valueOf(v1.harness.minAda()).add(funds);
         Rec named = rec("State", Bytes.of(ADMIN), Bytes.of(p2), n(41));
@@ -685,6 +693,7 @@ class JscV2M3cFourWayTest {
         p.as(List.of(A), List.of()).refused("modifier:quorum params.council params.quorum", "decide",
                 List.of(voter("DRepVoter", self), List.of(pair(actionId(fill(0x61), 0), vote("VoteNo")))), null);
         ok(p.as(List.of(), List.of()).check("guard", List.of(proposal(n(1), keyCred(A), action("InfoAction"))), null));
+        ok(p.as(List.of(A, B), List.of()).check("certificate", List.of(cert("RegStaking", self, Opt.NONE)), null));   // #253 r5 V616
         JsLeg.check(v1);
         JsLeg.check(v2);
         report(v2, p);
