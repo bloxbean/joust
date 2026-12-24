@@ -501,7 +501,8 @@ class MilestoneLegTest(unittest.TestCase):
         totals = (f'{t} rule 8: 900 edited contexts of 12 contracts, 0 accepted by Aiken alone, 40 refused by it alone in a refuse-more class\n'
                   if m == 'm3' else
                   f'{t} rule 8: 19948 edited contexts over 61 arms, 1200 of them inside MapClaims; 229 in a D12 refuse-more class; 0 problems\n')
-        return (f'{t} build: {build}; 59 four-way tests passed, 0 failed, 0 aborted, 0 skipped\n'
+        skipped = ''.join(f'{t}     UNTRANSLATED {x}\n' for x in check.EXPECTED_MILESTONE_UNTRANSLATED[m])
+        return skipped + (f'{t} build: {build}; 59 four-way tests passed, 0 failed, 0 aborted, 0 skipped\n'
                 f'{t}   Armory: 132 contexts on both validators (40 accepted, 92 refused; 0 out of ledger order as observed, evaluated as observed);'
                 f' refusals with equal whole trace lists 92 of 92 (untraced on both 13), mismatches 0\n'
                 f'{t}   Ledger: 251 contexts on both validators (81 accepted, 170 refused; 0 out of ledger order as observed, evaluated as observed);'
@@ -621,8 +622,8 @@ class MilestoneLegTest(unittest.TestCase):
         for m in ('m3', 'm4'):
             leg, native = self.leg_out(m), self.native_out(m)
             for line in leg.splitlines():
-                if 'contexts on both validators' in line:
-                    continue
+                if 'contexts on both validators' in line or ' UNTRANSLATED ' in line:
+                    continue   # the rows; the skipped contexts (a duplicate is not expected: below)
                 self.assertTrue(any('printed 2 times' in p for p in self.run_m(m, leg=leg + line + '\n')), (m, line))
             for line in native.splitlines():
                 self.assertTrue(any('printed 2 times' in p for p in self.run_m(m, native=native + line + '\n')), (m, line))
@@ -635,10 +636,20 @@ class MilestoneLegTest(unittest.TestCase):
                       f'[aiken leg {m}]   RAW COVERAGE: rule 8: no edited context for the arm Bounds MINT #1\n',
                       f'[aiken leg {m}]   raw arm MISSING: Bounds MINT #1\n'):
                 self.assertTrue(any('a problem line' in p for p in self.run_m(m, leg=leg + d)), (m, d))
-        # M4 expects no skipped context; M3 pins its expected ones (gated by its Java test), so only M4's fails here.
-        line = '[aiken leg m4]     UNTRANSLATED Shop [engine:junit-jupiter]/x: reason\n'
-        self.assertTrue(any('a problem line' in p for p in self.run_m('m4', leg=self.leg_out('m4') + line)))
-        self.assertEqual([], self.run_m('m3', leg=self.leg_out('m3') + line.replace('m4', 'm3')))
+        # The four-way contexts a leg skipped: exactly the pinned ones (M3's five certificates past Conway, none on M4).
+        line = '[aiken leg {}]     UNTRANSLATED Shop [engine:junit-jupiter]/x: reason\n'
+        for m in ('m3', 'm4'):
+            self.assertTrue(any('not expected' in p for p in self.run_m(m, leg=self.leg_out(m) + line.format(m))), m)
+        m3 = self.leg_out('m3')
+        expected = check.EXPECTED_MILESTONE_UNTRANSLATED['m3']
+        self.assertEqual(5, len(expected))
+        for x in expected:   # each pinned one, missing
+            self.assertTrue(any('not reported' in p for p in self.run_m('m3', leg=m3.replace(f'[aiken leg m3]     UNTRANSLATED {x}\n', ''))), x)
+        # the same context with another reason (or tag) is not the pinned one
+        self.assertTrue(any('not expected' in p for p in self.run_m('m3', leg=m3.replace('Constr 255 [', 'Constr 254 ['))))
+        self.assertTrue(any('not expected' in p for p in self.run_m('m3', leg=m3 + f'[aiken leg m3]     UNTRANSLATED {expected[0]}\n')), 'twice')
+        self.assertTrue(any('not expected' in p for p in self.run_m('m4', leg=self.leg_out('m4') + ''.join(
+            f'[aiken leg m4]     UNTRANSLATED {x}\n' for x in check.EXPECTED_MILESTONE_UNTRANSLATED['m3']))))
         # The coverage report's own lines are no failure.
         ok = '[aiken leg m4] raw coverage: 64 expected arms of 11 contracts (from their descriptions), 64 covered, 0 excluded, 0 missing\n'
         self.assertEqual([], self.run_m('m4', leg=self.leg_out('m4') + ok + '[aiken leg m4]   raw arm Bounds MINT #1: 40 edits\n'))

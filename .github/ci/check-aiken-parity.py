@@ -543,10 +543,21 @@ MILESTONE_LEGS = {
            'native': ('aikenLegM4NativeTest', ('AikenLegM4NativeTest',))},
 }
 # #262 C331: RAW UNTRANSLATED (an edit no validator evaluated), RAW COVERAGE (rule 8's arm inventory) and a raw arm
-# MISSING from the coverage report are failures too; on M4, whose leg expects no skipped context, so is an UNTRANSLATED one.
+# MISSING from the coverage report are failures too.
 PROBLEM_LINE = re.compile(r'^\s*\[aiken (?:leg|native) m\d\]\s+(?:RULE 8 GATE|RAW PROBLEM|RULE 8 PROBLEM|UNPAIRED PROBLEM|MISMATCH|FAILED|BROKEN'
                           r'|RAW UNTRANSLATED|RAW COVERAGE|raw arm MISSING)\b.*$', re.M)
-M4_PROBLEM_LINE = re.compile(r'^\s*\[aiken (?:leg|native) m4\]\s+UNTRANSLATED\b.*$', re.M)
+# #262 C331: the four-way contexts a leg skipped (not raw edits; AikenLeg.M3_UNTRANSLATED, one UNTRANSLATED line each), as
+# AikenLeg.M3_EXPECTED_UNTRANSLATED pins them: on M3 exactly the five certificates past Conway's tags in JscV2M3cAttackTest,
+# which the leg cannot retarget (malformed) and the native pass compares; on M4 none. Any other, or one missing, fails.
+UNTRANSLATED_LINE = re.compile(r'^\s*\[aiken (?:leg|native) m\d\]\s+UNTRANSLATED (.*?)\s*$', re.M)
+_PAST_CONWAY = ('[engine:junit-jupiter]/[class:org.julclang.state.toolchain.JscV2M3cAttackTest]/'
+                '[method:aCertificatePastConway_isRefused_notTakenByTheLastArm()] #{} CERTIFY (certifying): not retargeted: malformed:'
+                ' a TxCert of another shape: Constr {} [Constr 1 [#<hash>]{}]')
+EXPECTED_MILESTONE_UNTRANSLATED = {
+    'm3': [f'StakedVault {_PAST_CONWAY.format(i, tag, ", Constr 1 []")}' for i, tag in ((1, 11), (2, 12), (3, 255))]
+          + [f'Steward {_PAST_CONWAY.format(i, tag, "")}' for i, tag in ((6, 11), (7, 12))],
+    'm4': [],
+}
 
 
 def milestone_line(out, prefix, pattern, what, problems):
@@ -628,8 +639,16 @@ def check_milestone(root, m, traced):
         evaluations = int(total.group(1))
         if evaluations == 0 or int(total.group(2)):
             problems.append(f"{m} native: {evaluations} evaluations paired, {total.group(2)} mismatches")
-    for line in PROBLEM_LINE.findall(leg_out + '\n' + native_out) + (M4_PROBLEM_LINE.findall(leg_out + '\n' + native_out) if m == 'm4' else []):
+    for line in PROBLEM_LINE.findall(leg_out + '\n' + native_out):
         problems.append(f"{m}: a problem line: {line.strip()[:300]}")
+    left = list(EXPECTED_MILESTONE_UNTRANSLATED[m])
+    for x in UNTRANSLATED_LINE.findall(leg_out + '\n' + native_out):
+        if x in left:
+            left.remove(x)
+        else:
+            problems.append(f"{m}: a problem line: a skipped context not expected: UNTRANSLATED {x[:300]}")
+    for x in left:
+        problems.append(f"{m}: an expected skipped context not reported: UNTRANSLATED {x[:300]}")
     return problems, (f"{m} leg ({'traced' if traced else 'default'} build): {contexts} contexts, {edits} rule 8 edits,"
                       f" {evaluations} native evaluations")
 
