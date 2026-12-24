@@ -33,7 +33,10 @@ public final class RawI8 {
     private RawI8() {
     }
 
-    /** A trace's class: its first line, stripped (the check it names). */
+    /**
+     * A trace's class: its first line, stripped (the check it names), for attribution and mutation classification only
+     * (a key, a site). Parity never compares classes: it compares the complete trace strings ({@link #same}).
+     */
     public static String traceClass(String trace) {
         String t = trace.strip();
         int nl = t.indexOf('\n');
@@ -45,9 +48,30 @@ public final class RawI8 {
         return traces == null ? List.of() : traces.stream().map(RawI8::traceClass).toList();
     }
 
-    /** Whether two refusals name the same checks in the same order (the complete lists). */
+    /**
+     * The refuse-more decision (Aiken refuses, JuLC accepts), shared by every leg (#262 r3 V1010/V1011, C324): admitted
+     * only at a D12 position ({@code p}, null: none) and only when the Aiken refusal is at the position's entry: untraced
+     * (Aiken's typed decode refuses there, D12), or for a read state (class 1/2) with the read's own entry key alone. A
+     * traced Aiken refusal names a later check, downstream of the entry: never refuse-more, whatever the position.
+     */
+    public static Position refuseMore(Position p, List<String> aikenTraces) {
+        if (p == null) return null;
+        List<String> a = complete(aikenTraces);
+        boolean entry = a.isEmpty() || "1/2".equals(p.klass()) && p.entryKey() != null && a.equals(List.of(p.entryKey()));
+        return entry ? p : null;
+    }
+
+    /** A trace list exactly as the evaluation left it; null is empty. */
+    public static List<String> complete(List<String> traces) {
+        return traces == null ? List.of() : List.copyOf(traces);
+    }
+
+    /**
+     * Whether two evaluations left the same traces: the complete ordered lists of complete trace strings (ADR-0026 I8, D10
+     * "equal complete trace lists"; #262 r3 C324, #253 r6 C217: never a trace's first line alone).
+     */
     public static boolean same(List<String> aikenTraces, List<String> julcTraces) {
-        return classes(aikenTraces).equals(classes(julcTraces));
+        return complete(aikenTraces).equals(complete(julcTraces));
     }
 
     /**
@@ -80,7 +104,8 @@ public final class RawI8 {
      */
     public static String exception(Position p, Inventory arm, List<String> aikenTraces, List<String> julcTraces) {
         if (p == null || arm == null) return null;
-        List<String> a = classes(aikenTraces), j = classes(julcTraces);
+        // The complete trace strings (C217): the inventory holds exact strings, and a trace with more after its check is not it.
+        List<String> a = complete(aikenTraces), j = complete(julcTraces);
         if (a.equals(j) || j.isEmpty()) return null;   // no difference; or JuLC names no later check
         // #245 r5 C123: the complete sequence is the arm's: each trace one of its checks (another arm's message, a read the
         // arm does not make, a check no build of the arm has: no exception).

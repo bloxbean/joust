@@ -532,7 +532,7 @@ class AikenParityTest {
                 String name = "META-INF/joust/org.julclang.state.examples.dsl." + c + ".json";
                 try (var in = getClass().getClassLoader().getResourceAsStream(name)) {
                     assertNotNull(in, "no description " + name);
-                    AikenLegs.RAW_COVERAGE.inventory(c, new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                    AikenLegs.RAW_COVERAGE.inventoryAll(c, new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
                 }
             }
             AikenLegs.RAW_COVERAGE.report("[aiken parity]", System.out::println);

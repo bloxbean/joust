@@ -22,8 +22,35 @@ class RawI8Test {
     void theCompleteOrderedLists_areCompared_neverTheLastTraceAlone() {
         assertFalse(RawI8.same(List.of("settle: sent", "Close: settle"), List.of("settle: paid", "Close: settle")));
         assertFalse(RawI8.same(List.of("Close: settle"), List.of("settle: paid", "Close: settle")));
-        assertTrue(RawI8.same(List.of("Close: settle\nat line 3"), List.of("Close: settle")), "a trace's class is its first line");
+        // #253 r6 C217 (#262 r3 C324): complete trace strings, never a trace's first line alone.
+        assertFalse(RawI8.same(List.of("Close: settle\nat line 3"), List.of("Close: settle")));
+        assertFalse(RawI8.same(List.of("same\nfirst"), List.of("same\nsecond")));
+        assertFalse(RawI8.same(List.of("Close: settle "), List.of("Close: settle")), "not even stripped");
+        assertTrue(RawI8.same(List.of("same\nfirst"), List.of("same\nfirst")));
         assertTrue(RawI8.same(null, List.of()));
+        assertEquals("Close: settle", RawI8.traceClass("Close: settle\nat line 3"), "a key (attribution) is still the first line");
+    }
+
+    @Test
+    void refuseMore_needsAnUntracedAikenRefusalAtTheEntry() {
+        // #262 r3 V1010/V1011 (C324): an otherwise eligible position, Aiken refusing traced downstream: not admitted.
+        assertNotNull(RawI8.refuseMore(OWN, List.of()));
+        assertNotNull(RawI8.refuseMore(OWN, null));
+        assertNull(RawI8.refuseMore(OWN, List.of("Stamp: continues")), "a traced Aiken refusal downstream");
+        assertNotNull(RawI8.refuseMore(READ, List.of("#read:spend0.1")), "a read's own entry key alone");
+        assertNull(RawI8.refuseMore(READ, List.of("#read:spend0.1", "Buy: fresh")));
+        assertNull(RawI8.refuseMore(READ, List.of("Buy: fresh")));
+        assertNull(RawI8.refuseMore(OWN, List.of("#read:spend0.1")), "an entry key at a class-2 position");
+        assertNull(RawI8.refuseMore(null, List.of()), "no position");
+    }
+
+    @Test
+    void aCrossedCase_needsTheExactTraceString_inTheInventory() {
+        // C217: a JuLC trace with more after the check's name is not the check: no exception.
+        assertNotNull(RawI8.exception(OWN, ALL, List.of(), List.of("Stamp: continues")));
+        assertNull(RawI8.exception(OWN, ALL, List.of(), List.of("Stamp: continues\nother")));
+        assertNull(RawI8.exception(READ, ALL, List.of("#read:spend0.1\nother"), List.of("Buy: fresh")), "the entry key exactly");
+        assertNull(RawI8.exception(OWN, ALL, List.of("Stamp: continues"), List.of("Stamp: continues\nother")), "a difference past the first line");
     }
 
     @Test

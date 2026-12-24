@@ -345,11 +345,11 @@ final class AikenLeg {
         }
 
         /**
-         * Both refuse with the same ordered trace list (each trace by its first line; both untraced included): the baseline a
+         * Both refuse with the same ordered trace list (complete strings, #253 r6 C217; both untraced included): the baseline a
          * mutant's refusal is compared with (#245 C86; r2 C96: the whole list, never the last trace alone).
          */
         boolean sameRefusal() {
-            return !julc && !aiken && classes(julcTraces).equals(classes(aikenTraces));
+            return !julc && !aiken && org.julclang.state.testkit.RawI8.same(aikenTraces, julcTraces);
         }
     }
 
@@ -361,7 +361,19 @@ final class AikenLeg {
     static final java.util.concurrent.atomic.AtomicInteger RAW_SAME_REFUSAL = new java.util.concurrent.atomic.AtomicInteger();
     static final List<String> RAW_I8_EXCEPTIONS = java.util.Collections.synchronizedList(new ArrayList<>());
 
-    /** A trace list as the checks it names, in order: each trace's first line ({@link #traceClass}); null is empty. */
+    /**
+     * #253 r6 C217 (C199): both accept with the same complete trace lists, or the difference named ({@code what}); null when
+     * equal. Shared by the leg's evaluations and rule 8's raw edits.
+     */
+    static String acceptedTraces(String what, List<String> aikenTraces, List<String> julcTraces) {
+        return org.julclang.state.testkit.RawI8.same(aikenTraces, julcTraces) ? null
+                : what + ": both accept, with different trace lists (Aiken " + aikenTraces + ", JuLC " + julcTraces + ")";
+    }
+
+    /**
+     * A trace list as the checks it names, in order: each trace's first line ({@link #traceClass}); null is empty. For
+     * mutation classification (a kill by another check) only: parity compares complete strings (C217).
+     */
     static List<String> classes(List<String> traces) {
         return traces == null ? List.of() : traces.stream().map(AikenLeg::traceClass).toList();
     }
@@ -805,10 +817,15 @@ final class AikenLeg {
                 }
             }
             String what = arm + " [" + v.list() + ": " + v.name() + "]";
-            if (a.isSuccess() && !j.isSuccess()) {
+            if (a.isSuccess() && j.isSuccess()) {
+                // #253 r6 C217 (C199's rule, here at its origin): both accept with the same complete trace lists.
+                String diff = acceptedTraces(what, a.traces(), j.traces());
+                if (diff != null) rawProblem(diff);
+            } else if (a.isSuccess() && !j.isSuccess()) {
                 rawProblem(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (JuLC traces " + j.traces() + ")");
             } else if (!a.isSuccess() && j.isSuccess()) {
-                var c = refuseMoreClass(v, julcContext, armFacts);
+                // #262 r3 V1010 (C324): a D12 position and an untraced Aiken refusal at its entry (the shared decision).
+                var c = org.julclang.state.testkit.RawI8.refuseMore(refuseMoreClass(v, julcContext, armFacts), a.traces());
                 if (c == null) rawProblem(what + ": the Aiken validator refuses what the JuLC validator accepts (Aiken traces " + a.traces() + ")");
                 else RAW_REFUSE_MORE.add(what + " (" + c + ")");
             } else if (!a.isSuccess()) {
@@ -1655,6 +1672,9 @@ final class AikenLeg {
                     problem = contract + " " + key + ": the Aiken validator " + (a.isSuccess() ? "ACCEPTS" : "refuses")
                             + " what the JuLC validator " + (j.isSuccess() ? "accepts" : "refuses") + " (Aiken traces " + a.traces()
                             + ", JuLC traces " + j.traces() + ")";
+                } else if (a.isSuccess()) {
+                    // #253 r6 C217: an acceptance by both leaves the same complete trace lists (I8 in both builds).
+                    problem = acceptedTraces(contract + " " + key, a.traces(), j.traces());
                 } else if (!a.isSuccess()) {
                     // ADR-0026 I8 in both builds (#245 C85): a refusal names the same check on both validators (the require keys
                     // are kept in every build, D7; the check names only with -Pjoust.traces).
@@ -1666,10 +1686,10 @@ final class AikenLeg {
                         pairs.add(List.copyOf(a.traces()));
                         pairs.add(List.copyOf(j.traces()));
                     }
-                    // #245 r2 C96: the complete ordered trace lists (each trace by its first line), never the last one alone.
+                    // #245 r2 C96: the complete ordered trace lists, never the last one alone; #253 r6 C217: complete strings.
                     if ((at == null) != (jt == null)) {
                         problem = contract + " " + key + ": a one-sided refusal trace (Aiken " + a.traces() + ", JuLC " + j.traces() + ")";
-                    } else if (!classes(a.traces()).equals(classes(j.traces()))) {
+                    } else if (!org.julclang.state.testkit.RawI8.same(a.traces(), j.traces())) {
                         problem = contract + " " + key + ": both refuse, with different trace lists: Aiken " + a.traces() + ", JuLC " + j.traces();
                     } else if (at != null) {
                         int[] c = TRACED.computeIfAbsent(contract, k -> new int[1]);

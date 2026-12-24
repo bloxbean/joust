@@ -98,6 +98,18 @@ class AikenLegRawI8Test {
     }
 
     @Test
+    void parity_comparesCompleteTraceStrings_whetherBothAcceptOrBothRefuse() {
+        // #253 r6 C217 (#262 r3 C324): an acceptance's lists and a refusal's baseline are compared as complete strings.
+        assertNull(AikenLeg.acceptedTraces("x", List.of("a\nb"), List.of("a\nb")));
+        assertNotNull(AikenLeg.acceptedTraces("x", List.of("same\nfirst"), List.of("same\nsecond")));
+        assertNotNull(AikenLeg.acceptedTraces("x", List.of("a"), List.of()));
+        assertNotNull(AikenLeg.acceptedTraces("x", List.of("a", "b"), List.of("b", "a")));
+        var differ = new AikenLeg.RawBase(false, false, "k", List.of("k\nfirst"), List.of("k\nsecond"));
+        assertFalse(differ.sameRefusal(), "a refusal's baseline: the complete strings");
+        assertTrue(new AikenLeg.RawBase(false, false, "k", List.of("k\nfirst"), List.of("k\nfirst")).sameRefusal());
+    }
+
+    @Test
     void approvals_ofTheWithdrawnGovernor_namingThisCall_countAfterTheMatchOnly() {
         var gov = new Credential.ScriptCredential(new ScriptHash(GOV));
         PlutusData approvals = PlutusData.constr(0, PlutusData.list(approval(OTHER_POLICY, ID, 2), approval(OWN, ID, 2)));

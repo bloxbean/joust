@@ -395,6 +395,32 @@ class M1RefusalsAikenTest {
 
     // ------------------------------------------------------------------ Guards and Branches: no destroy
 
+    /**
+     * #253 r6 C219 (V616's all-constructor inventory): BurnInstance (onlyBurns) on a contract with no destroy. The MINT
+     * script accepts a context burning the instance token (-1) while the state input's spend (any redeemer: no arm continues
+     * nothing) is refused; rule 8 edits each script evaluation both validators accept, so the MINT arm is edited. Burning
+     * two under BurnInstance is refused by the MINT script.
+     */
+    static <S> void burnTheInstance(StateHarness<S> h, S state, Object burnInstance) {
+        var live = h.live(state, n(3_000_000));
+        var tx = new org.julclang.state.testkit.TxModel(org.julclang.state.testkit.TxModel.Kind.DESTROY);
+        tx.token = h.instanceId();
+        tx.inputs.add(new org.julclang.ledger.TxInInfo(live.ref(), h.stateOut(state, live.lovelace())));
+        tx.spendRedeemers.put(live.ref(), org.julclang.core.PlutusData.constr(0));
+        var policy = new org.julclang.ledger.PolicyId(h.policy());
+        tx.mint = org.julclang.ledger.Value.singleton(policy, new org.julclang.ledger.TokenName(h.instanceId()), BigInteger.ONE.negate());
+        tx.mintRedeemer = StateHarness.data(burnInstance);
+        tx.outputs.add(new org.julclang.ledger.TxOut(StateHarness.pkhAddress(OWNER), org.julclang.ledger.Value.lovelace(live.lovelace()),
+                new org.julclang.ledger.OutputDatum.NoOutputDatum(), java.util.Optional.empty()));
+        tx.signers.add(OWNER);
+        var v = h.evaluate(tx);
+        assertTrue(v.results().get("MINT").isSuccess(), "the burn alone: " + v);
+        assertFalse(v.spend(live.ref()).isSuccess(), "the spend: " + v);
+        var two = tx.copy();
+        two.mint = org.julclang.ledger.Value.singleton(policy, new org.julclang.ledger.TokenName(h.instanceId()), BigInteger.TWO.negate());
+        assertFalse(h.evaluate(two).results().get("MINT").isSuccess(), "burning two");
+    }
+
     final StateHarness<Guards.State> guards = AikenLegs.of(GuardsClient.SPEC);
 
     @Test
@@ -403,6 +429,7 @@ class M1RefusalsAikenTest {
         var create = guards.create(new GuardsValidator.CreateInstance(guards.seed(), c0), Guards.init(c0), c0);
         guards.assertAccepted(create);
         mintUnderTheBurnRedeemer(guards, create, new GuardsValidator.BurnInstance());
+        burnTheInstance(guards, new Guards.State(OWNER, n(10)), new GuardsValidator.BurnInstance());   // #253 r6 C219
         var s = new Guards.State(OWNER, n(10));
         var live = guards.live(s, BigInteger.ZERO);
         kinds(guards, guards.act(live, new GuardsValidator.Set(n(4)), Guards.set(s, n(4)), null, null), live, Guards.set(s, n(4)), "set");
@@ -417,6 +444,7 @@ class M1RefusalsAikenTest {
         var create = branches.create(new BranchesValidator.CreateInstance(branches.seed(), c0), Branches.init(c0), c0);
         branches.assertAccepted(create);
         mintUnderTheBurnRedeemer(branches, create, new BranchesValidator.BurnInstance());
+        burnTheInstance(branches, new Branches.State(OWNER, n(0)), new BranchesValidator.BurnInstance());   // #253 r6 C219
         var s = new Branches.State(OWNER, n(0));
         var live = branches.live(s, n(20_000_000));
         var o = Branches.settle(s, ANN, n(1));

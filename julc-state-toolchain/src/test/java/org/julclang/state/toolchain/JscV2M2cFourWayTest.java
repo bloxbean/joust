@@ -595,6 +595,8 @@ class JscV2M2cFourWayTest {
         ValueV held = vv(TOKEN_POLICY, N01, n(1), h, N01, n(1));
         Rec made = rec("State", n(7), held);
         ok(f.check("init", null, List.of(), at(fill(0x0A), 0, 0), fill(0x0A)));
+        // #253 r6 C219: BurnInstance (MINT #1: no destroy, so onlyBurns), an arm of the all-constructor inventory.
+        f.burnTheInstance(made, fill(0x0A));
         // stay and read are open and never name the caller: no signer.
         ok(f.check("stay", made, List.of(), at(fill(0x0A), 0, 0), null));
         f.mutants("stay", made, List.of(), at(fill(0x0A), 0, 0), null);
@@ -634,6 +636,8 @@ class JscV2M2cFourWayTest {
         var r = LEGS.get("StashReader");
         Rec reader = rec("State", n(0));
         ok(r.check("init", null, List.of(), at(fill(0x0A), 0, 0), fill(0x0A)));
+        // #253 r6 C219: BurnInstance (MINT #1: no destroy, so onlyBurns), an arm of the all-constructor inventory.
+        r.burnTheInstance(reader, fill(0x0A));
         ok(r.check("peek", reader, List.of(), at(BUYER, 0, 0).withReads(Map.of("stash", rec("Stash.State", n(7), held))), null));
         // ADR-0026 r23 (#245 C83): the vector on which StashReader's read check fails itself (a tag-0 read state of Stash's
         // arity, its Value's policy 1 byte long: check__value's from_data fails, foreign_state passes); without the check the
