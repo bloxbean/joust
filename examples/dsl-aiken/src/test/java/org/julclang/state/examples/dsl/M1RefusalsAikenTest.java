@@ -79,7 +79,11 @@ class M1RefusalsAikenTest {
             h.assertRejected(otherKind(h, tx, live, next), what + ": a token of the policy that is not an instance token");
             return null;
         });
-        ledgerImpossible(h, tx).forEach((how, t) -> h.assertRejected(t, what + ": " + how));
+        // #245 r8: an off-ledger base a ledger-impossible vector yields is attributed to it too.
+        ledgerImpossible(h, tx).forEach((how, t) -> org.julclang.state.testkit.LedgerShape.underAttack("ledgerImpossible (" + how + ")", () -> {
+            h.assertRejected(t, what + ": " + how);
+            return null;
+        }));
     }
 
     /**
@@ -90,7 +94,10 @@ class M1RefusalsAikenTest {
         TxModel t = create.copy();
         t.mintRedeemer = StateHarness.data(burn);
         h.assertRejected(t, "the burn redeemer mints");
-        ledgerImpossible(h, create).forEach((how, x) -> h.assertRejected(x, "the create: " + how));
+        ledgerImpossible(h, create).forEach((how, x) -> org.julclang.state.testkit.LedgerShape.underAttack("ledgerImpossible (" + how + ")", () -> {
+            h.assertRejected(x, "the create: " + how);
+            return null;
+        }));
     }
 
     /**

@@ -130,4 +130,84 @@ class AikenLegsPositionTest {
         assertNull(org.julclang.state.testkit.LedgerShape.unmintable(settle, foreign), "another policy's token");
         assertNull(org.julclang.state.testkit.LedgerShape.unmintable(null, ownHeld), "no description: nothing judged");
     }
+
+    /**
+     * #245 r8 C237 (Codex), by description: a 0x4B name beside the instance token is a fungible name of Coins (a fungible
+     * kind, no keyed type: the own state's datum is class 2), and a keyed object's in a contract with a keyed type (a
+     * reserved kind beside the instance: no own state, no position), fungible or not.
+     */
+    @Test
+    void c237_a0x4BNameBesideTheInstance_byTheContractsKinds() throws Exception {
+        var coins = org.julclang.state.testkit.LedgerShape.Mintable.of(description("Coins"));
+        assertTrue(coins.fungible() && !coins.keyed(), coins.toString());
+        var keyedDescription = new com.fasterxml.jackson.databind.ObjectMapper().readTree("""
+                {"definitions": {"p.V.Lifecycle": {"anyOf": [{"title": "ByAction"}]}},
+                 "x-joust": {"package": "p", "validator": "V", "keyed": {"tags": {"Entry": 0}}}}
+                """);
+        var keyed = org.julclang.state.testkit.LedgerShape.Mintable.of(keyedDescription);
+        assertTrue(keyed.fungible() && keyed.keyed(), keyed.toString());
+        byte[] k = StateHarness.fill(29, 0x5C);
+        k[0] = 0x4B;
+        var ctx = context(token(OWN, ID).merge(Value.singleton(new PolicyId(OWN), new TokenName(k), BigInteger.valueOf(3))), token(READ, READ_ID));
+        var v = variant(ctx, "inputs", PAYLOAD);
+        assertEquals("2", AikenLegs.refuseMoreClass(v, ctx, READER, coins).klass(), "Coins: a fungible 0x4B name");
+        assertNull(AikenLegs.refuseMoreClass(v, ctx, READER, keyed), "a keyed contract: a keyed object's name");
+        assertNull(AikenLegs.refuseMoreClass(v, ctx, READER), "no kinds: no other name");
+        // Off-ledger alike: Coins mints the 0x4B name, the keyed contract mints it as a keyed object, Settle neither.
+        assertNull(org.julclang.state.testkit.LedgerShape.unmintable(description("Coins"), ctx));
+        assertNull(org.julclang.state.testkit.LedgerShape.unmintable(keyedDescription, ctx));
+        assertNotNull(org.julclang.state.testkit.LedgerShape.unmintable(description("Settle"), ctx));
+    }
+
+    /**
+     * #245 r8 C234 (Codex): an off-ledger context excluding two names (Settle's coin and a one-byte 0x4F name, as
+     * AikenProbeFourWayTest's ownHeld bases hold them) has both collected; a second distinct off-ledger context of the
+     * same arm is a base of its own; the same context again is none, and every name is still collected for the proofs.
+     */
+    @Test
+    void c234_everyExcludedName_andEveryDistinctOffLedgerBase() throws Exception {
+        var settle = description("Settle");
+        byte[] coin = "coin".getBytes(java.nio.charset.StandardCharsets.US_ASCII), oh = {0x4F};
+        var one = context(token(OWN, ID).merge(Value.singleton(new PolicyId(OWN), new TokenName(coin), BigInteger.valueOf(5))), token(READ, READ_ID));
+        var two = context(token(OWN, ID).merge(Value.singleton(new PolicyId(OWN), new TokenName(coin), BigInteger.valueOf(5)))
+                .merge(Value.singleton(new PolicyId(OWN), new TokenName(oh), BigInteger.ONE)), token(READ, READ_ID));
+        assertEquals(List.of("636f696e"), org.julclang.state.testkit.LedgerShape.unmintableNames(settle, one));
+        assertEquals(java.util.Set.of("636f696e", "4f"), java.util.Set.copyOf(org.julclang.state.testkit.LedgerShape.unmintableNames(settle, two)));
+        assertTrue(org.julclang.state.testkit.LedgerShape.unmintable(settle, two).endsWith("; and 1 more such name"),
+                org.julclang.state.testkit.LedgerShape.unmintable(settle, two));
+        var bases = new org.julclang.state.testkit.OffLedgerBases();
+        String arm = "Settle SPEND #4";
+        assertTrue(bases.take("Settle", arm, one, org.julclang.state.testkit.LedgerShape.unmintable(settle, one),
+                org.julclang.state.testkit.LedgerShape.unmintableNames(settle, one)), "the arm's first off-ledger base");
+        assertTrue(bases.take("Settle", arm, two, org.julclang.state.testkit.LedgerShape.unmintable(settle, two),
+                org.julclang.state.testkit.LedgerShape.unmintableNames(settle, two)), "a second, distinct one of the same arm");
+        assertFalse(bases.take("Settle", arm, two, "again", List.of("4f")), "the same context again is no new base");
+        assertEquals(2, bases.count(arm));
+        assertEquals(java.util.Map.of("Settle", java.util.Set.of("4f", "636f696e")), bases.names(), "both names, for the proofs");
+        var rows = bases.rows("dsl", "default", java.util.Map.of(arm, 1), a -> true);
+        assertEquals(1, rows.size());
+        assertTrue(rows.get(0).startsWith("dsl\tdefault\tSettle SPEND #4\t2\t1\ta ledger base too\t"), rows.get(0));
+        assertTrue(rows.get(0).contains("; and 1 more such name"), "each distinct reason: " + rows.get(0));
+    }
+
+    /**
+     * #245 r8 C236 (Codex): in a mutation run the ledger shape decides the slot before it is taken. An off-ledger context
+     * (Settle's give(COIN, 3)) and a ledger-shaped one (give(COIN, 0)) of one arm each take their own slot, in either
+     * arrival order: the ledger-shaped base is never displaced.
+     */
+    @Test
+    void c236_anOffLedgerContextNeverTakesTheLedgerBasesSlot_inEitherOrder() {
+        String arm = "Settle SPEND #2", off = "inputs 0 holds the own policy's token 636f696e";
+        for (boolean offFirst : new boolean[]{true, false}) {
+            java.util.Set<String> done = new java.util.HashSet<>();
+            var order = offFirst ? List.of(off, "") : List.of("", off);
+            var taken = new java.util.ArrayList<String>();
+            for (String why : order) {
+                String w = why.isEmpty() ? null : why;
+                if (done.add(org.julclang.state.testkit.LedgerShape.mutationSlot(arm, w))) taken.add(w == null ? "ledger" : "off-ledger");
+            }
+            assertEquals(java.util.Set.of("ledger", "off-ledger"), java.util.Set.copyOf(taken), (offFirst ? "off-ledger first" : "ledger first") + ": both taken");
+            assertTrue(done.contains(arm), "the ledger base keeps the arm's own slot");
+        }
+    }
 }

@@ -97,6 +97,71 @@ class FiveWayRegressionTest {
         assertEquals(reproducers, reproducers(), "the deliberate failure wrote no reproducer under build/fuzz");
     }
 
+    /**
+     * #245 r8 C235 (Codex): the five-way pins no off-ledger base, so one fails a plan's own gate whatever its verdicts, a
+     * saved case replayed alone included. The replay's observed contexts gain a reference input holding a token of the
+     * own policy that its policy cannot mint (29 bytes, 0x4F: the program has no owned type), which both validators
+     * ignore: the plan fails naming the off-ledger base, and no off-ledger base, pin row or excluded name is taken.
+     */
+    @org.junit.jupiter.api.Test
+    void aSavedPlanWithAnOffLedgerBase_failsThePlansGate() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(GeneratedContracts.AIKEN_OFF, "the five-way Aiken leg is off (joust.aiken.fiveway=false)");
+        org.junit.jupiter.api.Assumptions.assumeTrue(AikenTestCompiler.find() != null, "no pinned Aiken compiler (under required, find() fails)");
+        org.junit.jupiter.api.Assumptions.assumeTrue(AikenLeg.RAW, "rule 8 is off");
+        var p = PlanCodec.read(Files.readString(DIR.resolve("open-action-unsigned.plan")));
+        assertNotNull(GeneratedContracts.built(p).aikenProgram(), "the saved plan has the Aiken leg");
+        var tampered = new java.util.concurrent.atomic.AtomicInteger();
+        AikenLeg.TAMPER.set(ctx -> {
+            byte[] own = org.julclang.state.testkit.LedgerShape.ownPolicy(ctx);
+            if (own == null) return ctx;
+            tampered.incrementAndGet();
+            return withReferenceInput(ctx, own, org.julclang.state.testkit.StateHarness.fill(29, 0x4F));
+        });
+        List<String> before = List.copyOf(AikenLeg.RAW_PROBLEMS);
+        List<String> rowsBefore = AikenLeg.offLedgerRows("five-way");
+        var namesBefore = AikenLeg.OFF_LEDGER.names();
+        List<Path> reproducers = reproducers();
+        FiveWayFuzzTest.NO_REPRODUCER.set(true);
+        Throwable thrown;
+        try {
+            thrown = assertThrows(Throwable.class, () -> FiveWayFuzzTest.run(p, new org.julclang.state.testkit.Untranslated()), "the plan's gate fails");
+        } finally {
+            AikenLeg.TAMPER.remove();
+            FiveWayFuzzTest.NO_REPRODUCER.remove();
+            synchronized (AikenLeg.RAW_PROBLEMS) {
+                AikenLeg.RAW_PROBLEMS.clear();
+                AikenLeg.RAW_PROBLEMS.addAll(before);
+            }
+        }
+        assertTrue(tampered.get() > 0, "the replay's contexts were observed");
+        assertTrue(String.valueOf(thrown.getMessage()).contains("an off-ledger base in a generated program"), String.valueOf(thrown.getMessage()));
+        assertEquals(rowsBefore, AikenLeg.offLedgerRows("five-way"), "no off-ledger base taken");
+        assertEquals(namesBefore, AikenLeg.OFF_LEDGER.names(), "no excluded name collected");
+        assertEquals(reproducers, reproducers(), "the deliberate failure wrote no reproducer under build/fuzz");
+    }
+
+    /** {@code ctx} with one more reference input (last): a key-hash address holding 2 ada and {@code name} of {@code policy}. */
+    static org.julclang.core.PlutusData withReferenceInput(org.julclang.core.PlutusData ctx, byte[] policy, byte[] name) {
+        var sc = (org.julclang.core.PlutusData.ConstrData) ctx;
+        var info = (org.julclang.core.PlutusData.ConstrData) sc.fields().get(0);
+        var refs = new java.util.ArrayList<>(((org.julclang.core.PlutusData.ListData) info.fields().get(1)).items());
+        var value = new org.julclang.core.PlutusData.MapData(List.of(
+                new org.julclang.core.PlutusData.Pair(org.julclang.core.PlutusData.bytes(new byte[0]), new org.julclang.core.PlutusData.MapData(List.of(
+                        new org.julclang.core.PlutusData.Pair(org.julclang.core.PlutusData.bytes(new byte[0]), org.julclang.core.PlutusData.integer(2_000_000))))),
+                new org.julclang.core.PlutusData.Pair(org.julclang.core.PlutusData.bytes(policy), new org.julclang.core.PlutusData.MapData(List.of(
+                        new org.julclang.core.PlutusData.Pair(org.julclang.core.PlutusData.bytes(name), org.julclang.core.PlutusData.integer(1)))))));
+        var address = org.julclang.core.PlutusData.constr(0, org.julclang.core.PlutusData.constr(0, org.julclang.core.PlutusData.bytes(
+                org.julclang.state.testkit.StateHarness.fill(28, 0x5A))), org.julclang.core.PlutusData.constr(1));
+        var out = org.julclang.core.PlutusData.constr(0, address, value, org.julclang.core.PlutusData.constr(0), org.julclang.core.PlutusData.constr(1));
+        var ref = org.julclang.core.PlutusData.constr(0, org.julclang.core.PlutusData.bytes(org.julclang.state.testkit.StateHarness.fill(32, 0xEE)),
+                org.julclang.core.PlutusData.integer(7));
+        refs.add(org.julclang.core.PlutusData.constr(0, ref, out));
+        var fs = new java.util.ArrayList<>(info.fields());
+        fs.set(1, new org.julclang.core.PlutusData.ListData(refs));
+        return new org.julclang.core.PlutusData.ConstrData(sc.constructorTag(), List.of(new org.julclang.core.PlutusData.ConstrData(info.constructorTag(), fs),
+                sc.fields().get(1), sc.fields().get(2)));
+    }
+
     /** The five-way target's reproducers under build/fuzz, sorted. */
     static List<Path> reproducers() throws IOException {
         Path dir = Path.of("build/fuzz");
@@ -269,7 +334,7 @@ class FiveWayRegressionTest {
     static String gate(String label, org.julclang.core.PlutusData base, org.julclang.core.PlutusData vector, org.julclang.vm.EvalResult a,
                        org.julclang.vm.EvalResult j) {
         var gate = new java.util.ArrayList<String>();
-        var arm = new AikenLeg.IllTypedArm(SPEND0, () -> ALL, false);
+        var arm = new AikenLeg.IllTypedArm(SPEND0, () -> ALL, org.julclang.state.testkit.LedgerShape.Mintable.NONE);
         try {
             AikenLeg.judge("C", label, base, vector, a, j, arm, gate);
         } catch (AssertionError e) {
