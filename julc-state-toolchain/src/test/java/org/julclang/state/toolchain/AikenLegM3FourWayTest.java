@@ -2,6 +2,7 @@ package org.julclang.state.toolchain;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.engine.support.descriptor.MethodSource;
 import org.junit.platform.launcher.TestExecutionListener;
@@ -19,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -66,8 +68,7 @@ class AikenLegM3FourWayTest {
     static final Set<String> TRACED_OVER_BOUND = Set.of("Mix");
 
     @Test
-    // #253 CI 51538173600: past the module's 10-minute default on CI's runner (410 s here); this method alone gets more.
-    @org.junit.jupiter.api.Timeout(value = 60, unit = java.util.concurrent.TimeUnit.MINUTES)
+    @Timeout(value = 60, unit = TimeUnit.MINUTES)
     void theFourWayVectorsOfTheM3ContractsAgreeWithTheAikenValidators() {
         if (Boolean.getBoolean("joust.aiken.required")) assertTrue(AikenLeg.onM3(), "-Pjoust.aiken.required: the M3 Aiken leg must run");
         assumeTrue(AikenLeg.onM3(), "the M3 Aiken leg runs in aikenLegM3Test (joust.aiken.leg.m3classes)");
