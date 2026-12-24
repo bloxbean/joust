@@ -670,6 +670,28 @@ class AikenLegRawI8Test {
         assertNull(AikenLeg.i8Exception(v, context(), reader(), ALL, List.of(), List.of("Stamp: continues")));
     }
 
+    /**
+     * #253 r7 (the coordinator, on C216): the M3 leg reads a purpose arm's conjuncts from examples/dsl's generated JuLC
+     * validator; a source without a handler the description lists (one removed; the Aiken build's holder class, which
+     * has none) throws instead of giving the arm an empty inventory.
+     */
+    @Test
+    void c216_thePurposeConjuncts_comeFromTheJulcValidator_aMissingListedHandlerThrows() throws Exception {
+        var description = new com.fasterxml.jackson.databind.ObjectMapper().readTree(resource("META-INF/joust/org.julclang.state.examples.dsl.Steward.json"));
+        String src = java.nio.file.Files.readString(AikenLeg.JULC_GENERATED.resolve("StewardValidator.java"));
+        var found = AikenLeg.purposeConjunctsOf("Steward", src, description);
+        assertEquals(java.util.Set.of("certify: authorized_0", "certify: allowed"), found.get("certify"));
+        assertTrue(found.containsKey("withdraw") && found.containsKey("vote"), found.toString());
+        for (String handler : List.of("withdraw", "certify", "vote")) {
+            String removed = src.replace("public static boolean " + handler + "(", "public static boolean " + handler + "Removed(");
+            assertNotEquals(src, removed, handler);
+            var e = assertThrows(IllegalStateException.class, () -> AikenLeg.purposeConjunctsOf("Steward", removed, description), handler);
+            assertTrue(e.getMessage().contains("no " + handler + " handler"), e.getMessage());
+        }
+        String holder = "public class StewardValidator {\n    public record Close(PlutusData ctx) {}\n}\n";
+        assertThrows(IllegalStateException.class, () -> AikenLeg.purposeConjunctsOf("Steward", holder, description), "the Aiken build's holder class");
+    }
+
     /** A resource of examples/dsl's JuLC build (on this module's test class path), as text. */
     static String resource(String path) throws Exception {
         try (var in = AikenLegRawI8Test.class.getClassLoader().getResourceAsStream(path)) {

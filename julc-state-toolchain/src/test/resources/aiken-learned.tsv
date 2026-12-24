@@ -1,0 +1,24 @@
+# #253 r6 V642: what each leg's translation learned besides the script's hash (RawTranslation.learn), pinned per leg:
+# leg, contract and arm, values renamed besides the hash, their places in the JuLC base (paths), bases. AikenLeg's
+# learnedProblems requires this run's set to be exactly the pinned one: a new arm, place or count fails until reviewed.
+# The legs print their lines as "RAW LEARNED PIN<TAB>...".
+m3	StakedCounterV1 WITHDRAW #0	1	/f0/f9/v1/f0/i0/f1/f0	1
+m3	StakedCounterV2 WITHDRAW #0	1	/f0/f9/v1/f0/i0/f1/f0	1
+m3	StakedDesk WITHDRAW #0	1	/f0/f9/v1/f0/i0/f1/f0	1
+m3	StakedMint WITHDRAW #0	1	/f0/f9/v1/f0/i0/f1/f0	1
+m3	StakedQueue WITHDRAW #0	1	/f0/f9/v1/f0/i0/f1/f0	1
+m3	StakedVault WITHDRAW #0	1	/f0/f9/v1/f0/i0/f1/f0	1
+m3	Steward CERTIFY ?	1	/f0/f9/v0/f0/i0/f1	2
+m3	Steward WITHDRAW #0	1	/f0/f9/v1/f0/i0/f1/f0	1
+m3	Steward WITHDRAW #0	1	/f0/f9/v1/f0/i0/f1/f0 /f0/f9/v1/f0/i1/f1/f0	3
+m3	Steward WITHDRAW #0	2	/f0/f9/v1/f0/i0/f1 /f0/f9/v2/f0/i0/f1/f0 /f0/f9/v2/f0/i1/f1/f0	1
+m3-traced	StakedCounterV1 WITHDRAW #0	1	/f0/f9/v1/f0/i0/f1/f0	1
+m3-traced	StakedCounterV2 WITHDRAW #0	1	/f0/f9/v1/f0/i0/f1/f0	1
+m3-traced	StakedDesk WITHDRAW #0	1	/f0/f9/v1/f0/i0/f1/f0	1
+m3-traced	StakedMint WITHDRAW #0	1	/f0/f9/v1/f0/i0/f1/f0	1
+m3-traced	StakedQueue WITHDRAW #0	1	/f0/f9/v1/f0/i0/f1/f0	1
+m3-traced	StakedVault WITHDRAW #0	1	/f0/f9/v1/f0/i0/f1/f0	1
+m3-traced	Steward CERTIFY ?	1	/f0/f9/v0/f0/i0/f1	2
+m3-traced	Steward WITHDRAW #0	1	/f0/f9/v1/f0/i0/f1/f0	1
+m3-traced	Steward WITHDRAW #0	1	/f0/f9/v1/f0/i0/f1/f0 /f0/f9/v1/f0/i1/f1/f0	3
+m3-traced	Steward WITHDRAW #0	2	/f0/f9/v1/f0/i0/f1 /f0/f9/v2/f0/i0/f1/f0 /f0/f9/v2/f0/i1/f1/f0	1

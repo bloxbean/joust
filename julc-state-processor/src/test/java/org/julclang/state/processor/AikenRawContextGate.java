@@ -145,30 +145,13 @@ final class AikenRawContextGate {
             return null;
         }
         if (arm == null || arm.word() == null) return null;
-        org.julclang.state.testkit.RawI8.Position p = null;
-        // #245 r8: the inner constructor of the own state, by the legs' one position (ruling 4 and ruling B: RawInner).
-        var inner = org.julclang.state.testkit.RawInner.INNER.matcher(v.name());
-        if (inner.matches()) {
-            p = org.julclang.state.testkit.RawInner.position(v, ctx, arm, Integer.parseInt(inner.group(1)), kinds(d));
-            return org.julclang.state.testkit.RawI8.exception(p, inventory(julc, ctx), aikenTraces, julcTraces);
-        }
-        var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum .*$").matcher(v.name());
-        // #245 r7 C231: an input's or reference input's position only for an edit inside its inline state payload.
-        boolean payload = m.matches() && org.julclang.state.testkit.RawArm.onlyInlinePayload(ctx, v.edit().apply(ctx, k -> k),
-                m.group(1).equals("reference inputs") ? 1 : 0, Integer.parseInt(m.group(2)));
+        org.julclang.state.testkit.RawI8.Position p;
         if (klass.startsWith("D12 class 4") && !v.name().startsWith("inputs")) {
             p = new org.julclang.state.testkit.RawI8.Position("4", klass, arm.word(), null, 0);
-        } else if (payload && m.group(1).equals("reference inputs") && klass.startsWith("D12 class 1/2")) {
-            // #245 r7 C231: the read's identity (RawArm.readAt: its out-ref, unique, at a script holding its instance token).
-            int n = org.julclang.state.testkit.RawArm.readAt(ctx, Integer.parseInt(m.group(2)), arm);
-            if (n > 0) p = new org.julclang.state.testkit.RawI8.Position("1/2", klass, arm.word(), "#read:" + arm.word() + "." + n, n);
-        } else if (payload && m.group(1).equals("inputs")) {
-            // The toolchain's class-2 positions on an input (AikenLeg.refuseMoreClass): the own state at the resolved spent
-            // input, or a migrate's adopted prior (at the previous version's address, so not this gate's coarse class).
-            int at = Integer.parseInt(m.group(2));
-            boolean own = org.julclang.state.testkit.RawArm.ownStateAt(ctx, at, kinds(d)) != null;
-            boolean prior = arm.migrated() != null && arm.migratedAt() == at;
-            if (own || prior) p = new org.julclang.state.testkit.RawI8.Position("2", klass, arm.word(), null, 0);
+        } else {
+            // #253 r7 (the coordinator's ruling (A)): an input's or reference input's position is the legs' one decision
+            // (RawPositions: C231's payload and identity checks; the inner constructor by RawInner), never a coarser one.
+            p = org.julclang.state.testkit.RawPositions.datum(v, ctx, arm, kinds(d));
         }
         return org.julclang.state.testkit.RawI8.exception(p, inventory(julc, ctx), aikenTraces, julcTraces);
     }
@@ -269,10 +252,10 @@ final class AikenRawContextGate {
         // and maps empty or not.
         String shape = skeleton(((PlutusData.ConstrData) ctx).fields().get(2));
         if (!DONE.add(System.identityHashCode(julc) + "/" + System.identityHashCode(aiken) + " " + Objects.hashCode(params) + " " + arm + " " + shape)) return;
-        int[] t = TALLY.computeIfAbsent(test, k -> new int[6]);
+        int[] t = TALLY.computeIfAbsent(test, k -> new int[7]);
         var problems = new ArrayList<String>();
         int edits = 0, equal = 0, refuseMore = 0, aikenAccepts = 0, unclassified = 0;   // #265 C191: both directions counted
-        int crossedCases = 0;
+        int crossedCases = 0, offLedgerRefusals = 0;
         // #253 r6 (the coordinator's ruling): rule 8's trace comparison needs a ledger-shaped base (the script info at the
         // ledger's arity; a spend's datum argument the spent input's datum). Another base is counted and printed, and its
         // edits keep the verdict comparison only.
@@ -284,6 +267,10 @@ final class AikenRawContextGate {
             if (traces) tt[0]++; else tt[1]++;
         }
         if (offLedger != null) OFF_LEDGER.add(test.replaceAll(".*\\.", "") + " [" + arm + "]: " + offLedger);
+        // The base's identity (its full digest) and build (the pair's trace setting), for the off-ledger refusal pins.
+        String base = org.julclang.state.testkit.DataKey.digest(ctx);
+        Boolean tracedBuild = tracedOf(julc);
+        String build = Boolean.TRUE.equals(tracedBuild) ? "traced" : "default";
         if (traces) {
             EvalResult jb = params == null ? ValidatorTest.evaluate(julc, ctx) : ValidatorTest.evaluate(julc, params, ctx);
             EvalResult ab = params == null ? ValidatorTest.evaluate(aiken, ctx) : ValidatorTest.evaluate(aiken, params, ctx);
@@ -318,8 +305,14 @@ final class AikenRawContextGate {
                 }
             } else if (a) {
                 aikenAccepts++;
-                problems.add(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (I2; JuLC: "
-                        + (jr instanceof EvalResult.Failure f ? f.error() + ", traces " + f.traces() : jr) + ")");
+                problems.add(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (I2" + (offLedger == null ? "" : ", on an off-ledger base")
+                        + "; JuLC: " + (jr instanceof EvalResult.Failure f ? f.error() + ", traces " + f.traces() : jr) + ")");
+            } else if (offLedger != null) {
+                // #253 r7 (the coordinator's ruling (A), as the legs since #245 r7): on a base the ledger could not build, an
+                // Aiken-only refusal is counted and pinned (per test, base and build: every occurrence), never classified
+                // and never admitted.
+                offLedgerRefusals++;
+                OFF_LEDGER_REFUSALS.add(String.join("\t", test.replaceAll(".*\\.", ""), build, arm, base, v.list() + ": " + v.name()));
             } else if (refuseMoreClass(v, ctx, julc, params) != null && refusedAtEntry(v, ctx, julc, params, refuseMoreClass(v, ctx, julc, params), ar.traces())) {
                 refuseMore++;
             } else {
@@ -335,9 +328,16 @@ final class AikenRawContextGate {
             t[3] += refuseMore;
             t[4] += aikenAccepts;
             t[5] += unclassified;
+            t[6] += offLedgerRefusals;
         }
-        if (!problems.isEmpty()) throw new AssertionError("ADR-0026 D10 rule 8 (raw contexts): " + problems.size() + " problems\n  "
-                + String.join("\n  ", problems));
+        if (problems.isEmpty()) return;
+        // #253 r7 (the coordinator's ruling (A), item 4): in a class the gate reports on (Ran), every base is processed and
+        // the class fails after its tests with every problem listed; elsewhere (no report follows) the call fails at once.
+        if (RAN.contains(test)) {
+            PROBLEMS.computeIfAbsent(test, k -> Collections.synchronizedList(new ArrayList<>())).addAll(problems);
+            return;
+        }
+        throw new AssertionError("ADR-0026 D10 rule 8 (raw contexts): " + problems.size() + " problems\n  " + String.join("\n  ", problems));
     }
 
     /**
@@ -358,21 +358,21 @@ final class AikenRawContextGate {
      * description, no arm: no position.
      */
     static String refuseMoreClass(RawContexts.Variant v, PlutusData context, Program julc, PlutusData params) {
-        var inner = org.julclang.state.testkit.RawInner.INNER.matcher(v.name());
-        if (!inner.matches()) return refuseMoreClass(v, context);
+        String purpose = purposePosition(v, context);
+        if (purpose != null) return purpose;
         var d = description(julc);
         if (d == null) return null;
         try {
             var arm = org.julclang.state.testkit.RawArm.of(d, params, context, null);
             if (arm == null || arm.word() == null) return null;
-            var p = org.julclang.state.testkit.RawInner.position(v, context, arm, Integer.parseInt(inner.group(1)), kinds(d));
+            var p = org.julclang.state.testkit.RawPositions.datum(v, context, arm, kinds(d));
             return p == null ? null : p.description();
         } catch (RuntimeException e) {
             return null;   // fail closed: no position
         }
     }
 
-    static String refuseMoreClass(RawContexts.Variant v, PlutusData context) {
+    static String purposePosition(RawContexts.Variant v, PlutusData context) {
         var sc0 = (PlutusData.ConstrData) context;
         // D12 class 4 (#244 r3 V105's positions): what the ledger builds for a Publish, Vote or Propose purpose, decoded by the
         // Aiken handler at entry where JuLC reads only what its method reads: the script info's argument (the certificate,
@@ -395,19 +395,11 @@ final class AikenRawContextGate {
             boolean own = scriptInfo.tag() == 4 && scriptInfo.fields().get(0).equals(voter);
             return own ? "D12 class 4: this voter's action ids and votes, decoded at entry" : null;
         }
-        var m = java.util.regex.Pattern.compile("^(inputs|reference inputs) (\\d+): resolved datum (tag \\d+|inner constructor \\d+(?: \\(the spent input only\\))?|field replaced by .*)$")
-                .matcher(v.name());
-        if (!m.matches()) return null;
-        // #245 r7 C231 (the legs' rule, here too): a datum position is an edit inside the inline state payload only
-        // (RawArm.onlyInlinePayload): the OutputDatum wrapper's edits (its constructor, a datum hash) are never one.
-        if (!org.julclang.state.testkit.RawArm.onlyInlinePayload(context, v.edit().apply(context, k -> k),
-                m.group(1).equals("reference inputs") ? 1 : 0, Integer.parseInt(m.group(2)))) return null;
-        if (m.group(1).equals("reference inputs")) return "D12 class 1/2: a read state decoded at entry";
-        var sc = (PlutusData.ConstrData) context;
-        var info = (PlutusData.ConstrData) sc.fields().get(0);
-        PlutusData in = ((PlutusData.ListData) info.fields().get(0)).items().get(Integer.parseInt(m.group(2)));
-        PlutusData credential = field(field(field(in, 1), 0), 0);
-        return ownScript(sc).equals(credential) ? "D12 class 2: a datum at this script's address, decoded at entry" : null;
+        // #253 r7 (the coordinator's ruling (A)): no datum position here. The coarse class 2 ("a datum at this script's
+        // address", with no token or arm check) and class 1/2 (any reference input's payload) are gone: datum positions
+        // come only from RawPositions on the arm a description names ({@link #refuseMoreClass(RawContexts.Variant,
+        // PlutusData, Program, PlutusData)}).
+        return null;
     }
 
     /**
@@ -437,6 +429,53 @@ final class AikenRawContextGate {
     static final List<String> OFF_LEDGER = Collections.synchronizedList(new ArrayList<>());
 
     /**
+     * #253 r7 (the coordinator's ruling (A)): every Aiken-only refusal on an off-ledger base, one row per occurrence: test,
+     * build, arm, the base's digest ({@code DataKey.digest}), the edit. Pinned exactly (a multiset) in
+     * {@code aiken-gate-offledger.tsv}.
+     */
+    static final List<String> OFF_LEDGER_REFUSALS = Collections.synchronizedList(new ArrayList<>());
+
+    /** #253 r7: the problems of a class the gate reports on (Ran), listed together after its tests. */
+    static final Map<String, List<String>> PROBLEMS = new ConcurrentHashMap<>();
+
+    /** #253 r7: the classes annotated with {@link Ran} (their problems wait for the class's report). */
+    static final Set<String> RAN = ConcurrentHashMap.newKeySet();
+
+    /** The pinned off-ledger refusal rows of {@code test} (simple name), in the pin file's order. */
+    static List<String> offLedgerRefusalPins(String test) {
+        try (var in = AikenRawContextGate.class.getResourceAsStream("/aiken-gate-offledger.tsv")) {
+            if (in == null) throw new AssertionError("no aiken-gate-offledger.tsv on the test class path");
+            var out = new ArrayList<String>();
+            for (String line : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+                if (line.isBlank() || line.startsWith("#")) continue;
+                if (line.startsWith(test + "\t")) out.add(line);
+            }
+            return out;
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * #253 r7: the difference between this run's off-ledger refusal rows of {@code test} and its pinned rows, compared as
+     * multisets (every occurrence counts), or an empty list.
+     */
+    static List<String> offLedgerRefusalProblems(String test, List<String> rows, List<String> pinned) {
+        var have = new java.util.TreeMap<String, Integer>();
+        for (String r : rows) have.merge(r, 1, Integer::sum);
+        var want = new java.util.TreeMap<String, Integer>();
+        for (String r : pinned) want.merge(r, 1, Integer::sum);
+        var out = new ArrayList<String>();
+        var keys = new java.util.TreeSet<String>(have.keySet());
+        keys.addAll(want.keySet());
+        for (String k : keys) {
+            int h = have.getOrDefault(k, 0), w = want.getOrDefault(k, 0);
+            if (h != w) out.add(test + ": off-ledger refusal " + k.replace("\t", " | ") + ": " + h + " seen, " + w + " pinned");
+        }
+        return out;
+    }
+
+    /**
      * #253 r6 (the coordinator's ruling), #245 r7: why the base {@code ctx} of {@code julc} is no ledger-shaped one, or null:
      * the legs' one predicate ({@link org.julclang.state.testkit.LedgerShape}): the script info at the ledger's arity with a
      * spend's datum argument the spent input's datum ({@code scriptInfo}), and no own-policy token the policy cannot mint,
@@ -444,7 +483,8 @@ final class AikenRawContextGate {
      */
     static String offLedger(PlutusData ctx, Program julc) {
         String shape = org.julclang.state.testkit.LedgerShape.scriptInfo(ctx);
-        return shape != null ? shape : org.julclang.state.testkit.LedgerShape.unmintable(description(julc), ctx);
+        // The legs' predicate (LedgerShape.offLedger: the attack under evaluation attributed), after the script info's shape.
+        return shape != null ? shape : org.julclang.state.testkit.LedgerShape.offLedger(description(julc), ctx);
     }
 
     /** #253 r6: the crossed cases admitted (RawI8.exception), for the report. */
@@ -503,6 +543,7 @@ final class AikenRawContextGate {
         @Override
         public void beforeAll(ExtensionContext context) {
             CURRENT.set(context.getRequiredTestClass().getName());
+            RAN.add(context.getRequiredTestClass().getName());
         }
 
         @Override
@@ -523,7 +564,8 @@ final class AikenRawContextGate {
             }
             System.out.println("[aiken raw] " + name.replaceAll(".*\\.", "") + ": " + t[1] + " edited contexts over " + t[0]
                     + " arms; " + t[2] + " equal, " + t[3] + " refused by Aiken alone in a D12 refuse-more class, " + t[5]
-                    + " refused by it alone outside them, " + t[4] + " accepted by it alone");
+                    + " refused by it alone outside them, " + t[4] + " accepted by it alone, " + t[6]
+                    + " refused by it alone on off-ledger bases (pinned)");
             int[] tt = TRACE_TALLY.getOrDefault(name, new int[3]);
             System.out.println("[aiken raw] " + name.replaceAll(".*\\.", "") + ": complete trace lists compared on " + tt[0] + " ledger-shaped bases ("
                     + tt[1] + " off-ledger bases, verdicts only); " + tt[2] + " both-refuse differences admitted as D12 crossed cases (RawI8.exception)");
@@ -531,10 +573,19 @@ final class AikenRawContextGate {
             synchronized (OFF_LEDGER) {
                 OFF_LEDGER.stream().filter(x -> x.startsWith(simple + " ")).forEach(x -> System.out.println("[aiken raw]   OFF-LEDGER BASE " + x));
             }
+            var failures = new ArrayList<String>(PROBLEMS.getOrDefault(name, List.of()));
             // #253 r6 (the coordinator's ruling): the off-ledger bases pinned exactly per test class.
-            int pinned = OFF_LEDGER_PINS.getOrDefault(name.replaceAll(".*\\.", ""), 0);
-            if (tt[1] != pinned) {
-                throw new AssertionError(name + ": " + tt[1] + " off-ledger rule-8 bases, " + pinned + " pinned (AikenRawContextGate.OFF_LEDGER_PINS)");
+            int pinned = OFF_LEDGER_PINS.getOrDefault(simple, 0);
+            if (tt[1] != pinned) failures.add(name + ": " + tt[1] + " off-ledger rule-8 bases, " + pinned + " pinned (AikenRawContextGate.OFF_LEDGER_PINS)");
+            // #253 r7 (the coordinator's ruling (A)): the Aiken-only refusals on them, every occurrence, pinned exactly.
+            List<String> rows;
+            synchronized (OFF_LEDGER_REFUSALS) {
+                rows = OFF_LEDGER_REFUSALS.stream().filter(x -> x.startsWith(simple + "\t")).sorted().toList();
+            }
+            rows.forEach(x -> System.out.println("[aiken raw]   OFF-LEDGER REFUSAL PIN\t" + x));
+            failures.addAll(offLedgerRefusalProblems(simple, rows, offLedgerRefusalPins(simple)));
+            if (!failures.isEmpty()) {
+                throw new AssertionError("ADR-0026 D10 rule 8 (raw contexts): " + failures.size() + " problems\n  " + String.join("\n  ", failures));
             }
         }
     }
