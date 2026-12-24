@@ -81,6 +81,7 @@ final class JsLeg {
 
     /** Runs every recorded call of {@code f} on the JavaScript interpreter and asserts each agrees; returns the count. */
     static int check(FourWay f) throws IOException, InterruptedException {
+        if (AikenLeg.MUTANT.get() != null) return 0;   // a mutation run of the Aiken leg: the JavaScript leg is not its concern
         return check(f.name, f.irJson, f.jsCalls, f::encode);
     }
 

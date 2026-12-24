@@ -120,6 +120,9 @@ public final class StateHarness<S> {
     /** The applied validator, as evaluated (for {@link Ledger#register}). */
     public Program program() { return program; }
     public byte[] policy() { return policy.clone(); }
+
+    /** #245 r4 C118/C119: the output registry's script hash (its OutputVerifier), or null without one. */
+    public byte[] outputVerifierHash() { return outputVerifierHash == null ? null : outputVerifierHash.clone(); }
     public long minAda() { return spec.minAda(); }
 
     /** The seed UTxO every harness deploy consumes. */
@@ -427,6 +430,30 @@ public final class StateHarness<S> {
     public StateHarness<S> unpaidNegativePayouts(boolean on) {
         this.unpaidNegativePayouts = on;
         return this;
+    }
+
+    private boolean unsentNegativeSends = false;
+
+    /**
+     * Off by default, and nothing but a mutation or parity test should turn it on (ADR-0026 D10 rule 3, #234 V208: the send
+     * groups). The sends' twin of {@link #unpaidNegativePayouts}: on, a send whose value holds a negative quantity gets no
+     * output (the continuing output keeps what it would have sent), so a would-be transaction of a mutant whose
+     * {@code #send} checks are gone is no longer refused by the harness's rule on negative quantities, and the validators
+     * decide it (the settle's {@code method_value} refuses a non-positive quantity). The harness does not model balance: for a
+     * native asset the continuing output then keeps more than the input held, so the transaction is a mutation vector, not
+     * one a ledger would necessarily accept (#245 V503). Off (the default), every send gets
+     * its output and {@link #evaluate} refuses a negative one as the ledger does ({@link #ledgerProblem}).
+     */
+    public StateHarness<S> unsentNegativeSends(boolean on) {
+        this.unsentNegativeSends = on;
+        return this;
+    }
+
+    private static boolean negative(Value v) {
+        for (var p : org.julclang.state.api.Assets.read(v).values()) {
+            for (BigInteger q : p.values()) if (q.signum() < 0) return true;
+        }
+        return false;
     }
 
     private TransitionCoverage coverage;
@@ -907,6 +934,7 @@ public final class StateHarness<S> {
         if (!t.sends().isEmpty()) {
             tx.outputClaims = new ArrayList<>();
             for (var snd : t.sends()) {
+                if (unsentNegativeSends && negative(snd.value())) continue;   // opt-in only: see unsentNegativeSends(boolean)
                 tx.outputs.add(new TxOut(snd.to(), snd.value(), snd.datum(), Optional.empty()));
                 tx.sendOutputs.add(tx.outputs.size() - 1);
                 tx.outputClaims.add(new org.julclang.state.api.OutputClaim(BigInteger.valueOf(tx.outputs.size() - 1), h.ref()));

@@ -97,6 +97,71 @@ class FiveWayRegressionTest {
         assertEquals(reproducers, reproducers(), "the deliberate failure wrote no reproducer under build/fuzz");
     }
 
+    /**
+     * #245 r8 C235 (Codex): the five-way pins no off-ledger base, so one fails a plan's own gate whatever its verdicts, a
+     * saved case replayed alone included. The replay's observed contexts gain a reference input holding a token of the
+     * own policy that its policy cannot mint (29 bytes, 0x4F: the program has no owned type), which both validators
+     * ignore: the plan fails naming the off-ledger base, and no off-ledger base, pin row or excluded name is taken.
+     */
+    @org.junit.jupiter.api.Test
+    void aSavedPlanWithAnOffLedgerBase_failsThePlansGate() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(GeneratedContracts.AIKEN_OFF, "the five-way Aiken leg is off (joust.aiken.fiveway=false)");
+        org.junit.jupiter.api.Assumptions.assumeTrue(AikenTestCompiler.find() != null, "no pinned Aiken compiler (under required, find() fails)");
+        org.junit.jupiter.api.Assumptions.assumeTrue(AikenLeg.RAW, "rule 8 is off");
+        var p = PlanCodec.read(Files.readString(DIR.resolve("open-action-unsigned.plan")));
+        assertNotNull(GeneratedContracts.built(p).aikenProgram(), "the saved plan has the Aiken leg");
+        var tampered = new java.util.concurrent.atomic.AtomicInteger();
+        AikenLeg.TAMPER.set(ctx -> {
+            byte[] own = org.julclang.state.testkit.LedgerShape.ownPolicy(ctx);
+            if (own == null) return ctx;
+            tampered.incrementAndGet();
+            return withReferenceInput(ctx, own, org.julclang.state.testkit.StateHarness.fill(29, 0x4F));
+        });
+        List<String> before = List.copyOf(AikenLeg.RAW_PROBLEMS);
+        List<String> rowsBefore = AikenLeg.offLedgerRows("five-way");
+        var namesBefore = AikenLeg.OFF_LEDGER.names();
+        List<Path> reproducers = reproducers();
+        FiveWayFuzzTest.NO_REPRODUCER.set(true);
+        Throwable thrown;
+        try {
+            thrown = assertThrows(Throwable.class, () -> FiveWayFuzzTest.run(p, new org.julclang.state.testkit.Untranslated()), "the plan's gate fails");
+        } finally {
+            AikenLeg.TAMPER.remove();
+            FiveWayFuzzTest.NO_REPRODUCER.remove();
+            synchronized (AikenLeg.RAW_PROBLEMS) {
+                AikenLeg.RAW_PROBLEMS.clear();
+                AikenLeg.RAW_PROBLEMS.addAll(before);
+            }
+        }
+        assertTrue(tampered.get() > 0, "the replay's contexts were observed");
+        assertTrue(String.valueOf(thrown.getMessage()).contains("an off-ledger base in a generated program"), String.valueOf(thrown.getMessage()));
+        assertEquals(rowsBefore, AikenLeg.offLedgerRows("five-way"), "no off-ledger base taken");
+        assertEquals(namesBefore, AikenLeg.OFF_LEDGER.names(), "no excluded name collected");
+        assertEquals(reproducers, reproducers(), "the deliberate failure wrote no reproducer under build/fuzz");
+    }
+
+    /** {@code ctx} with one more reference input (last): a key-hash address holding 2 ada and {@code name} of {@code policy}. */
+    static org.julclang.core.PlutusData withReferenceInput(org.julclang.core.PlutusData ctx, byte[] policy, byte[] name) {
+        var sc = (org.julclang.core.PlutusData.ConstrData) ctx;
+        var info = (org.julclang.core.PlutusData.ConstrData) sc.fields().get(0);
+        var refs = new java.util.ArrayList<>(((org.julclang.core.PlutusData.ListData) info.fields().get(1)).items());
+        var value = new org.julclang.core.PlutusData.MapData(List.of(
+                new org.julclang.core.PlutusData.Pair(org.julclang.core.PlutusData.bytes(new byte[0]), new org.julclang.core.PlutusData.MapData(List.of(
+                        new org.julclang.core.PlutusData.Pair(org.julclang.core.PlutusData.bytes(new byte[0]), org.julclang.core.PlutusData.integer(2_000_000))))),
+                new org.julclang.core.PlutusData.Pair(org.julclang.core.PlutusData.bytes(policy), new org.julclang.core.PlutusData.MapData(List.of(
+                        new org.julclang.core.PlutusData.Pair(org.julclang.core.PlutusData.bytes(name), org.julclang.core.PlutusData.integer(1)))))));
+        var address = org.julclang.core.PlutusData.constr(0, org.julclang.core.PlutusData.constr(0, org.julclang.core.PlutusData.bytes(
+                org.julclang.state.testkit.StateHarness.fill(28, 0x5A))), org.julclang.core.PlutusData.constr(1));
+        var out = org.julclang.core.PlutusData.constr(0, address, value, org.julclang.core.PlutusData.constr(0), org.julclang.core.PlutusData.constr(1));
+        var ref = org.julclang.core.PlutusData.constr(0, org.julclang.core.PlutusData.bytes(org.julclang.state.testkit.StateHarness.fill(32, 0xEE)),
+                org.julclang.core.PlutusData.integer(7));
+        refs.add(org.julclang.core.PlutusData.constr(0, ref, out));
+        var fs = new java.util.ArrayList<>(info.fields());
+        fs.set(1, new org.julclang.core.PlutusData.ListData(refs));
+        return new org.julclang.core.PlutusData.ConstrData(sc.constructorTag(), List.of(new org.julclang.core.PlutusData.ConstrData(info.constructorTag(), fs),
+                sc.fields().get(1), sc.fields().get(2)));
+    }
+
     /** The five-way target's reproducers under build/fuzz, sorted. */
     static List<Path> reproducers() throws IOException {
         Path dir = Path.of("build/fuzz");
@@ -230,10 +295,201 @@ class FiveWayRegressionTest {
         assertTrue(negative.stream().anyMatch(x -> x.contains("a negative ill-typed vector count")), negative.toString());
     }
 
+    // ------------------------------------------------------------------ #245 r7 C230: ill-typed vectors, judged as rule 8 judges
+
+    static final byte[] OWN = org.julclang.state.testkit.StateHarness.fill(28, 0xD0), ID = org.julclang.state.testkit.StateHarness.fill(32, 0x11);
+    static final org.julclang.core.PlutusData STATE = org.julclang.core.PlutusData.constr(0, org.julclang.core.PlutusData.integer(7),
+            org.julclang.core.PlutusData.integer(8));
+    static final org.julclang.core.PlutusData OWN_REF = org.julclang.core.PlutusData.constr(0,
+            org.julclang.core.PlutusData.bytes(new byte[32]), org.julclang.core.PlutusData.integer(0));
+
+    /** A spend of the own input (at the OWN script, holding {@code value}) under constructor 0, its state continuing to output 0. */
+    static org.julclang.core.PlutusData spendOf(org.julclang.ledger.Value value) {
+        var ownRef = new org.julclang.ledger.TxOutRef(new org.julclang.ledger.TxId(new byte[32]), java.math.BigInteger.ZERO);
+        var own = new org.julclang.ledger.TxOut(new org.julclang.ledger.Address(new org.julclang.ledger.Credential.ScriptCredential(
+                new org.julclang.ledger.ScriptHash(OWN)), java.util.Optional.empty()), value, new org.julclang.ledger.OutputDatum.OutputDatumInline(STATE),
+                java.util.Optional.empty());
+        return org.julclang.testkit.ScriptContextTestBuilder.spending(ownRef, STATE).redeemer(org.julclang.core.PlutusData.constr(0))
+                .input(new org.julclang.ledger.TxInInfo(ownRef, own)).output(own).buildPlutusData();
+    }
+
+    static org.julclang.ledger.Value instance() {
+        return org.julclang.ledger.Value.lovelace(java.math.BigInteger.valueOf(2_000_000)).merge(org.julclang.ledger.Value.singleton(
+                new org.julclang.ledger.PolicyId(OWN), new org.julclang.ledger.TokenName(ID), java.math.BigInteger.ONE));
+    }
+
+    static org.julclang.vm.EvalResult accepts(String... traces) {
+        return new org.julclang.vm.EvalResult.Success(new org.julclang.core.Term.Const(org.julclang.core.Constant.unit()), org.julclang.vm.ExBudget.ZERO, List.of(traces));
+    }
+
+    static org.julclang.vm.EvalResult refuses(String... traces) {
+        return new org.julclang.vm.EvalResult.Failure("error", org.julclang.vm.ExBudget.ZERO, List.of(traces));
+    }
+
+    static final org.julclang.state.testkit.RawArm SPEND0 = new org.julclang.state.testkit.RawArm("spend0", List.of(), List.of(), null, false, false,
+            false, null, -1);
+    static final org.julclang.state.testkit.RawI8.Inventory ALL = new org.julclang.state.testkit.RawI8.Inventory(java.util.Set.of("Go: x"));
+
+    /** Judges one vector into a gate list of its own (the five-way gate's role, AikenLeg.MISMATCHES): its problem, or null. */
+    static String gate(String label, org.julclang.core.PlutusData base, org.julclang.core.PlutusData vector, org.julclang.vm.EvalResult a,
+                       org.julclang.vm.EvalResult j) {
+        var gate = new java.util.ArrayList<String>();
+        var arm = new AikenLeg.IllTypedArm(SPEND0, () -> ALL, org.julclang.state.testkit.LedgerShape.Mintable.NONE);
+        try {
+            AikenLeg.judge("C", label, base, vector, a, j, arm, gate);
+        } catch (AssertionError e) {
+            assertEquals(1, gate.size(), "a problem lands in the gate, once");
+            assertTrue(e.getMessage().contains(gate.get(0)), e.getMessage());
+            return gate.get(0);
+        }
+        assertEquals(List.of(), gate);
+        return null;
+    }
+
+    /**
+     * #245 r7 C230 (Codex's injected pairs): the ill-typed vectors are judged by the shared decisions rule 8 applies
+     * (RawI8.same, refuseMore, exception), each problem into the five-way gate: a traced Aiken refusal of an output datum's
+     * vector JuLC accepts, two acceptances with different multi-line traces, and two refusals with unrelated traces are
+     * problems; the spent datum's vector is admitted only at its D12 position (the spent input holding the own instance
+     * token, the edit inside the inline payload), untraced at the entry, or as its crossed case.
+     */
+    @org.junit.jupiter.api.Test
+    void illTypedVectors_judgedByTheSharedDecisions_intoTheFiveWayGate() {
+        var base = spendOf(instance());
+        var bad = org.julclang.core.PlutusData.constr(1, org.julclang.core.PlutusData.integer(7), org.julclang.core.PlutusData.integer(8));
+        var spent = AikenLeg.spent(base, OWN_REF, STATE, bad);
+        var info = (org.julclang.core.PlutusData.ConstrData) ((org.julclang.core.PlutusData.ConstrData) base).fields().get(0);
+        var outs = new java.util.ArrayList<>(((org.julclang.core.PlutusData.ListData) info.fields().get(2)).items());
+        var o = (org.julclang.core.PlutusData.ConstrData) outs.get(0);
+        outs.set(0, AikenLeg.with(o, 2, org.julclang.core.PlutusData.constr(2, bad)));
+        var output = AikenLeg.with(base, 0, AikenLeg.with(info, 2, new org.julclang.core.PlutusData.ListData(outs)));
+        // Codex's three pairs.
+        assertNotNull(gate("output 0 datum: [0] under constructor 1", base, output, refuses("Go: x"), accepts()), "a traced Aiken-only refusal");
+        assertNotNull(gate("redeemer: under constructor 1", base, base, accepts("a\nline two"), accepts("a\nline three")), "different multi-line traces");
+        assertNotNull(gate("spent datum: under constructor 1", base, spent, refuses("#params:mint0.0"), refuses("Go: x")), "unrelated refusals");
+        // Equal verdicts with equal complete traces: no problem.
+        assertNull(gate("redeemer: under constructor 1", base, base, accepts("a\nline two"), accepts("a\nline two")));
+        assertNull(gate("redeemer: under constructor 1", base, base, refuses("Go: x"), refuses("Go: x")));
+        // I2: never admitted.
+        assertNotNull(gate("spent datum: under constructor 1", base, spent, accepts(), refuses("Go: x")));
+        // The spent datum's D12 position: untraced at the entry (refuse-more), or the crossed case (JuLC later, by the arm's check).
+        assertNull(gate("spent datum: under constructor 1", base, spent, refuses(), accepts()));
+        assertNull(gate("spent datum: under constructor 1", base, spent, refuses(), refuses("Go: x")));
+        assertNotNull(gate("spent datum: under constructor 1", base, spent, refuses("Go: x"), accepts()), "a traced Aiken refusal is past the entry");
+        assertNotNull(gate("spent datum: under constructor 1", base, spent, refuses(), refuses("Elsewhere: y")), "not the arm's check");
+        // No position: the redeemer's, an output's or the params' vectors; and a spent input without the own instance token (C231).
+        assertNotNull(gate("redeemer: under constructor 1", base, base, refuses(), accepts()));
+        assertNotNull(gate("output 0 datum: [0] under constructor 1", base, output, refuses(), accepts()));
+        assertNotNull(gate("params: [0] under constructor 1", base, base, refuses(), accepts()));
+        var lovelace = spendOf(org.julclang.ledger.Value.lovelace(java.math.BigInteger.valueOf(2_000_000)));
+        assertNotNull(gate("spent datum: under constructor 1", lovelace, AikenLeg.spent(lovelace, OWN_REF, STATE, bad), refuses(), accepts()),
+                "a lovelace-only spent input holds no own state");
+        // C231: the wrapper (OutputDatum under constructor 3), the payload untouched, is no position.
+        var in = (org.julclang.core.PlutusData.ConstrData) ((org.julclang.core.PlutusData.ListData) info.fields().get(0)).items().get(0);
+        var io = (org.julclang.core.PlutusData.ConstrData) in.fields().get(1);
+        var wrapper = AikenLeg.with(base, 0, AikenLeg.with(info, 0, new org.julclang.core.PlutusData.ListData(List.of(AikenLeg.with(in, 1,
+                AikenLeg.with(io, 2, org.julclang.core.PlutusData.constr(3, STATE)))))));
+        assertNotNull(gate("spent datum: under constructor 1", base, wrapper, refuses(), accepts()), "a wrapper edit");
+    }
+
     static java.util.Map<String, long[]> deepCopy(java.util.Map<String, long[]> m) {
         var out = new java.util.HashMap<String, long[]>();
         m.forEach((k, v) -> out.put(k, v.clone()));
         return out;
+    }
+
+    /** A throwable whose description fails: getMessage (and so toString) throws (#234 r15 C196). */
+    static final class Undescribable extends AssertionError {
+        @Override
+        public String getMessage() {
+            throw new IllegalStateException("toString fails");
+        }
+
+        @Override
+        public String toString() {
+            return getMessage();
+        }
+    }
+
+    /** A VirtualMachineError whose description fails too. */
+    static final class UndescribableVm extends InternalError {
+        @Override
+        public String getMessage() {
+            throw new IllegalStateException("toString fails");
+        }
+    }
+
+    /**
+     * #234 r15 C196-C198 (on M2), through a saved plan in a mutation run (the mutant: the unmutated scripts): an observation
+     * that fails inside the observer's processing (the second observed context's edit throws a throwable whose
+     * description fails) never completes, so the run is not evidence (never a kill), its failure recorded as the constant
+     * description and never escaping into the plan; a VirtualMachineError is rethrown, the original. A run is evidence
+     * only complete and without a failed test.
+     */
+    @org.junit.jupiter.api.Test
+    void aMutationRunsObservationThatFails_isNeverEvidence_evenUndescribable() throws Exception {
+        var errors = new java.util.ArrayList<String>();
+        var fatal = new UndescribableVm();
+        assertSame(fatal, assertThrows(UndescribableVm.class, () -> AikenLeg.failed(errors, fatal, () -> "the boundary")));
+        assertEquals(List.of(AikenLeg.UNDESCRIBED), errors, "recorded before the original is rethrown");
+        var raw = new AikenLeg.Mutant(java.util.Map.of());
+        raw.rawPending().add(() -> { throw new Undescribable(); });
+        raw.runRaw();
+        assertFalse(raw.complete(), "rule 8's deferred edits: the failed set never completed");
+        var clean = new AikenLeg.Mutant(java.util.Map.of());
+        assertTrue(AikenLegMutants.evidence(clean, List.of()));
+        assertFalse(AikenLegMutants.evidence(clean, List.of("a test failed after its own verdict difference with a StackOverflowError")));
+        for (Path path : plans().toList()) {
+            // An over-limit fixture has no leg, and building it here would count it in the tally that
+            // savedCasesAgreeOnAllFiveLegs reads for that plan (GeneratedContracts counts an over-limit program once).
+            if (path.getFileName().toString().startsWith("over-script-limit")) continue;
+            var p = PlanCodec.read(Files.readString(path));
+            String program;
+            try {
+                program = GeneratedContracts.built(p).aikenProgram();
+            } catch (GeneratedContracts.OverScriptLimit | GeneratedContracts.BuildFailure e) {
+                continue;
+            }
+            if (program == null) continue;
+            boolean ran = true;
+            // The VirtualMachineError here is describable (the plan's own reporting renders what escapes it); an
+            // undescribable one is checked at the boundary itself below.
+            for (Throwable injected : List.<Throwable>of(new Undescribable(), new InternalError("injected"))) {
+                var mutant = new AikenLeg.Mutant(java.util.Map.of());
+                var seen = new java.util.concurrent.atomic.AtomicInteger();
+                AikenLeg.TAMPER.set(ctx -> {
+                    if (seen.incrementAndGet() != 2) return ctx;
+                    if (injected instanceof Error e) throw e;
+                    throw (RuntimeException) injected;
+                });
+                AikenLeg.MUTANT.set(mutant);
+                Throwable escaped = null;
+                try {
+                    FiveWayFuzzTest.run(p, new org.julclang.state.testkit.Untranslated());
+                } catch (Throwable t) {
+                    escaped = t;
+                } finally {
+                    AikenLeg.TAMPER.remove();
+                    AikenLeg.MUTANT.remove();
+                }
+                if (seen.get() < 2) {   // a plan of one observation: try the next
+                    ran = false;
+                    break;
+                }
+                boolean same = false;
+                for (Throwable t = escaped; t != null && !same; t = t.getCause()) same = t == injected;
+                if (injected instanceof VirtualMachineError) assertTrue(same, path + ": the original VirtualMachineError, rethrown");
+                else assertFalse(same, path + ": the observer's failure escaped into the plan");
+                assertEquals(1, mutant.observerErrors().size(), path.toString());
+                if (injected instanceof Undescribable) assertEquals(List.of(AikenLeg.UNDESCRIBED), mutant.observerErrors(), path.toString());
+                assertEquals(mutant.started().get() - 1, mutant.completed().get(), path + ": the failed observation never completed");
+                assertTrue(mutant.uncompared());
+                assertFalse(AikenLegMutants.evidence(mutant, List.of()), "never evidence, never a kill");
+            }
+            if (ran) return;
+        }
+        org.junit.jupiter.api.Assumptions.assumeTrue(AikenTestCompiler.REQUIRED, "no Aiken compiler: no saved plan has the leg");
+        fail("no saved plan with the Aiken leg and two observed contexts");
     }
 
     @ParameterizedTest

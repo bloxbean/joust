@@ -7,6 +7,8 @@ mutation summary must be consistent (killed + survived + did not compile = mutan
 did not compile, no broken run). In both builds (--traced or not), refusals were compared by trace class and tied to
 their .jsc sites: the default build traces the transition `require` keys, the traced one also names each failing check.
 
+With --m2 (a run with -Pjoust.aiken.mutantsM2, ADR-0026 M2): the mutants cover the M2 contracts and support modules too,
+and the four-way tests the M2 contracts' mutants run on reached every M2 contract (tests and evaluations, unmutated).
 With --leg: `:julc-state-toolchain:aikenLegTest` ran its tests with no failure or skip (the four-way tests, the
 toolchain's parity with examples:dsl-aiken, AikenSpreadOrderTest and AikenLegPairingTest), and the four-way tests ran with the Aiken leg on (none aborted or skipped),
 reaching it with a non-zero number of contexts.
@@ -29,7 +31,7 @@ the four-way leg's lines. Rule 9 (the static reader allow-list): its line is the
 
 With --milestone-exit (F22): no pending list (`d10-pending*.txt`, anywhere but build and node_modules) has an entry.
 
-    check-aiken-parity.py [--traced] [--no-mutants] [--root DIR]
+    check-aiken-parity.py [--traced] [--no-mutants] [--m2 | --m1] [--root DIR]
     check-aiken-parity.py --milestone-exit [--root DIR]
     check-aiken-parity.py --leg [--root DIR]
     check-aiken-parity.py --five-way [--root DIR]
@@ -50,6 +52,20 @@ MUTATION = re.compile(r'^\s*\[aiken mutants\] (\d+) mutants, (\d+) killed, (\d+)
 MUTATION_START = re.compile(r'\[aiken mutants\] \d+ mutants, ')
 # The contracts the four-way Aiken leg must reach, each with accepted and refused contexts and no mismatch (C21).
 LEG_CONTRACTS = {'Branches', 'Counter2', 'Escrow', 'Oracle', 'Pledges', 'Vault', 'Vectors'}
+# ADR-0026 M2: the contracts whose mutants run on the toolchain's four-way tests (-Pjoust.aiken.mutantsM2), each reached.
+M2_CONTRACTS = {'Crowdfund', 'StdBytes', 'Coins', 'Wards', 'Dex', 'Pot', 'Council', 'Ratio', 'Stash', 'StashReader', 'Tips',
+                'Tipper', 'Stall', 'Kiosk', 'Inbox', 'Treasury'}
+D10 = re.compile(r'\[aiken mutants\] D10: (\d+) killed by a verdict, (\d+) by a trace class alone \(I8\), (\d+) by a support-library'
+                 r' unit test alone \(F21 boundary\); (\d+) group mutants, (\d+) killed by a verdict')
+D10_PROBLEM = re.compile(r'D10 PROBLEM: (.*)')
+SCOPE = re.compile(r'\[aiken mutants\] scope: (M1\+M2|M1)\b')
+# #245 r7 C232: the mutation test, and in the M1-only run (no -Pjoust.aiken.mutantsM2) the only tests that may skip: the
+# two that check what only the M2 corpus reaches (each assumes M2).
+MUTATION_TEST = 'org.julclang.state.examples.dsl.AikenMutationTest'
+MUTATION_CASE = 'everyAikenCheckIsKilledBySomeScenario()'
+M1_MAY_SKIP = {'AikenMutationTest.typedOnlyAddressHelpers_takeOnlyDecodedInputs()', 'AikenMutationTest.adapterReachability_crossesSupportModules()'}
+BASELINE = re.compile(r'\[aiken mutants\] four-way scenarios \(toolchain\), unmutated: (.*)$', re.M)
+BASELINE_ROW = re.compile(r'(\w+) (\d+) tests/(\d+) evaluations')
 # ADR-0026 D10 rule 8 (r6): the raw-context differential's summary, per list, and its problems.
 RAW_LISTS = ('inputs', 'reference inputs', 'outputs', 'signatories', 'mint', 'withdrawals', 'certificates', 'redeemers', 'votes',
              'proposal procedures', 'datums')
@@ -63,12 +79,13 @@ RAW_COVERAGE = re.compile(r'\[aiken (parity|leg)\] raw coverage: (\d+) expected 
                           r' (\d+) covered, (\d+) missing')
 RAW_KIND = re.compile(r'\[aiken (parity|leg)\]\s+raw arm kind ([A-Z]+) list ([a-z ]+): (\d+) edits')
 RAW_KINDS = ('MINT', 'SPEND')
+# #245 r2 C97: the leg's nested redeemer lists (approvals and registry claims), each with malformed elements after the first.
+# #245 r4 C120: outgoing claims (sends, deposits made) and incoming deposits (a receiving call's) counted apart.
+RAW_NESTED = re.compile(r'\[aiken leg\] raw nested: approvals (\d+) edits \((\d+) malformed after the match\), sends (\d+) \((\d+)\),'
+                        r' deposits out (\d+) \((\d+)\), deposits in (\d+) \((\d+)\)')
 RAW_COVERAGE_PROBLEM = re.compile(r'\[aiken (parity|leg)\]\s+RAW COVERAGE: (.*)')
 RULE9 = re.compile(r'\[aiken parity\] rule 9: (\d+) reader sites, (\d+) allow-list entries, (\d+) problems')
 LEG_ROW = re.compile(r'\[aiken leg\]\s+(\w+): (\d+) contexts, each on both validators \((\d+) accepted, (\d+) refused;[^)]*\), mismatches (\d+)')
-D10 = re.compile(r'\[aiken mutants\] D10: (\d+) killed by a verdict, (\d+) by a trace class alone \(I8\), (\d+) by a support-library'
-                 r' unit test alone \(F21 boundary\); (\d+) group mutants, (\d+) killed by a verdict')
-D10_PROBLEM = re.compile(r'D10 PROBLEM: (.*)')
 
 
 def suites(directory):
@@ -105,6 +122,21 @@ def check_raw(out, who):
     unreached = [l for l in RAW_LISTS if lists.get(l, 0) == 0]
     if unreached:
         problems.append(f"rule 8: no edited context for {unreached}")
+    if who == 'leg':
+        # #245 r2 C97, r4 C120: the M2 arms' nested redeemer lists: approvals, outgoing claims and incoming deposits apart.
+        if lists.get('redeemer values', 0) == 0:
+            problems.append("rule 8: no edited context for ['redeemer values']")
+        nested = RAW_NESTED.search(out)
+        if not nested:
+            problems.append("rule 8: the nested-list line is missing ([aiken leg] raw nested:)")
+        else:
+            approvals, approvals_after, sends, sends_after, made, made_after, into, into_after = (int(nested.group(i)) for i in range(1, 9))
+            if approvals == 0 or approvals_after == 0:
+                problems.append(f"rule 8: approvals {approvals} edits, {approvals_after} malformed after the match")
+            if sends + made == 0 or sends_after + made_after == 0:
+                problems.append(f"rule 8: outgoing registry claims {sends + made} edits, {sends_after + made_after} malformed after the match")
+            if into == 0 or into_after == 0:
+                problems.append(f"rule 8: incoming deposits {into} edits, {into_after} malformed after the match")
     cov = next((x for x in RAW_COVERAGE.finditer(out) if x.group(1) == who), None)
     if not cov:
         problems.append(f"rule 8: the coverage line is missing ([aiken {who}] raw coverage:)")
@@ -162,8 +194,9 @@ def check_untranslated(out, who):
     return problems
 
 
-def check_parity(root, traced=False, mutants=True):
-    """The problems of examples:dsl-aiken's run, and a one-line summary."""
+def check_parity(root, traced=False, mutants=True, m2=False, m1=False):
+    """The problems of examples:dsl-aiken's run, and a one-line summary. With m1 (#245 r7 C232), the M1 mutants alone: the
+    mutation test ran and passed in scope M1, and only the M2-only checks (M1_MAY_SKIP) skipped."""
     try:
         s = suites(os.path.join(root, 'examples/dsl-aiken/build/test-results/test'))
     except ValueError as e:
@@ -172,7 +205,8 @@ def check_parity(root, traced=False, mutants=True):
     tests = sum(t for t, _, _, _ in s.values())
     failed = sum(f for _, f, _, _ in s.values())
     out = ''.join(o for _, _, _, o in s.values())
-    skipped = [f"{simple(c)}.{n}" for c, (_, _, sk, _) in s.items() for n in sk if not (simple(c) == 'AikenMutationTest' and not mutants)]
+    skipped = [f"{simple(c)}.{n}" for c, (_, _, sk, _) in s.items() for n in sk if not (simple(c) == 'AikenMutationTest' and not mutants)
+               and not (m1 and f"{simple(c)}.{n}" in M1_MAY_SKIP)]
     if tests == 0 or failed:
         problems.append(f"{failed} failed of {tests}")
     if skipped:
@@ -253,6 +287,27 @@ def check_parity(root, traced=False, mutants=True):
                 problems.append(f"D10: {groups - groups_killed} group mutants not killed by a verdict")
         for p in D10_PROBLEM.finditer(out):
             problems.append("D10: " + p.group(1).strip())
+        scope = SCOPE.search(out)
+        # #245 r7 C232: the mutation test itself ran and passed (an assumption may skip it: -PaikenMutants=false).
+        state = testcases(os.path.join(root, 'examples/dsl-aiken/build/test-results/test'), MUTATION_TEST).get(MUTATION_CASE)
+        if state != 'ran':
+            problems.append(f"AikenMutationTest.{MUTATION_CASE} did not run and pass ({state or 'not reported'})")
+        if m1:
+            scopes = SCOPE.findall(out)
+            if scopes != ['M1']:
+                problems.append(f"the M1 mutants did not run alone (scope lines: {scopes or 'none'}; expected one 'scope: M1')")
+            summary += "; scope: M1"
+        if m2:
+            if not scope or scope.group(1) != 'M1+M2':
+                problems.append("the M2 mutants did not run (-Pjoust.aiken.mutantsM2: no 'scope: M1+M2' line)")
+            base = BASELINE.search(out)
+            rows = {r.group(1): (int(r.group(2)), int(r.group(3))) for r in BASELINE_ROW.finditer(base.group(1))} if base else {}
+            if not base:
+                problems.append("the four-way baseline of the M2 mutants is missing")
+            unreached = sorted(c for c in M2_CONTRACTS if rows.get(c, (0, 0))[0] == 0 or rows.get(c, (0, 0))[1] == 0)
+            if base and unreached:
+                problems.append(f"M2 contracts with no four-way test or evaluation for their mutants: {unreached}")
+            summary += f"; M2: {len(M2_CONTRACTS) - len(unreached) if base else 0} of {len(M2_CONTRACTS)} contracts reached"
     return problems, summary
 
 
@@ -272,7 +327,9 @@ FIVE_WAY_REGRESSION_MAY_SKIP = {'writeAControlPlan()'}
 FIVE_WAY_REGRESSION_MUST_RUN = ('aSavedPlanWithARefusedContext_fails_evenWithAnotherCompared()',
                                 'savedReplays_neverCountAsGeneratedSeedCoverage()',
                                 'overlappingRunsOfOneProgram_countOnlyTheirOwnContexts()',
-                                'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()')
+                                'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()',
+                                # #245 r7 C230: the ill-typed vectors judged by the shared decisions, into the five-way gate.
+                                'illTypedVectors_judgedByTheSharedDecisions_intoTheFiveWayGate()')
 CORPUS_ROW = re.compile(r'\[M2c toolchain corpus traces=(true|false)\] (\d+) contracts')
 
 
@@ -446,7 +503,11 @@ def main(argv):
     elif '--five-way' in argv:
         problems, summary = check_five_way(root)
     else:
-        problems, summary = check_parity(root, traced='--traced' in argv, mutants='--no-mutants' not in argv)
+        if '--m1' in argv and ('--m2' in argv or '--no-mutants' in argv):
+            print("::error::--m1 is the M1 mutants alone: not with --m2 or --no-mutants")
+            return 1
+        problems, summary = check_parity(root, traced='--traced' in argv, mutants='--no-mutants' not in argv, m2='--m2' in argv,
+                                         m1='--m1' in argv)
     print(summary)
     if problems:
         print("::error::" + "; ".join(problems))

@@ -104,7 +104,9 @@ jobs:
   aiken:
     if: ${{ !inputs.fuzz_minutes }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # #245 r2: the traced M1+M2 mutation run (1,241 mutants, the M2 ones on the toolchain's four-way tests) takes about
+    # 13 minutes on 16 local cores and ran past 100 minutes on the 4-core runner at f92481ed; the job keeps headroom.
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -178,9 +180,16 @@ jobs:
               print("::error::AikenBuildModesParityTest did not run in full with the compiler"); sys.exit(1)
           EOF
 
-      # ADR-0026 D10 (#234 review D3): the M1 contracts' parity evidence. Every transaction of their scenarios on both
-      # validators, I1 and I4-I8, with the compiler required, untraced (the deployed scripts' verdicts), then the check that
-      # it all ran (and how many evaluations the Aiken legs made). The mutants run traced, below (#226 F21).
+      # ADR-0026 D10 (#234 review D3): the parity evidence. Every transaction of the M1 contracts' scenarios on both
+      # validators, I1 and I4-I8, with the compiler required, untraced (the deployed scripts' verdicts); then traced, with
+      # the mutants of the M1 and M2 contracts and support modules (#226 F21: a mutant is killed by a verdict, or by the
+      # trace class of a refusal, I8; each group of checks that mask one another is also removed together and must be
+      # killed by a verdict), the M2 ones run on the toolchain's four-way tests in separate JVMs; then the checks that it all
+      # ran, every kind killed, every survivor explained by an exact entry, no stale entry and every M2 contract reached.
+      # D10 r6: each run also edits every list and map a helper reads in each arm's context (rule 8, the raw-context
+      # differential: Aiken accepts => JuLC accepts, verdicts equal outside D12's refuse-more classes; in the traced run
+      # the edits are vectors for the mutants), and scans the Aiken sources' transaction readers against the allow-list
+      # (rule 9); check-aiken-parity.py gates both, here and after aikenLegTest (--leg).
       - name: Test the M1 contracts on the Aiken and the JuLC validators (examples:dsl-aiken)
         run: ./gradlew --no-watch-fs :examples:dsl-aiken:test -PaikenMutants=false -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
 
@@ -191,20 +200,29 @@ jobs:
         if: always()
         run: mkdir -p "$RUNNER_TEMP/dsl-aiken" && cp -r examples/dsl-aiken/build/test-results/test "$RUNNER_TEMP/dsl-aiken/untraced" || true
 
-      # I8 (#234 review D7): both modules traced, so that every refusal is compared by its check or require key; with the
-      # mutants (#226 F21: a mutant is killed by a verdict, or by the trace class of a refusal, I8; a support-library mutant
-      # no scenario kills, by the library's unit tests; each group of checks that mask one another is also removed together
-      # and must be killed by a verdict); then the checks that it all ran, every kind killed or exempt, every survivor
-      # explained by an exact entry (D10), and no stale entry.
-      # D10 r6: each run also edits every list and map a helper reads in each arm's context (rule 8, the raw-context
-      # differential: Aiken accepts => JuLC accepts, verdicts equal outside D12's refuse-more classes; in the traced run
-      # the edits are vectors for the mutants), and scans the Aiken sources' transaction readers against the allow-list
-      # (rule 9); check-aiken-parity.py gates both, here and after aikenLegTest (--leg).
-      - name: Test the M1 contracts traced, with their mutants (refusals compared by trace class)
-        run: ./gradlew --no-watch-fs :examples:dsl-aiken:test -Pjoust.traces -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+      # #253 r5 V618: the M1 mutants alone, the configuration `./gradlew build` runs (no -Pjoust.aiken.mutantsM2): its
+      # unreached adapter functions must have their dispositions too (UNREACHED_WHY, UNREACHED_IN_M1). It went unchecked
+      # from #245 r2 (e4a7d803) until #253 r5.
+      - name: Check examples:dsl-aiken with the M1 mutants only (the plain build's configuration)
+        timeout-minutes: 120
+        run: ./gradlew --no-watch-fs :examples:dsl-aiken:check -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+
+      # #245 r7 C232: the M1 run's XML gate: the mutation test ran and passed in scope M1 (an assumption can skip it), and
+      # only the two M2-only checks skipped.
+      - name: Check that the M1 mutants ran alone
+        run: python3 .github/ci/check-aiken-parity.py --m1
+
+      - name: Keep the M1-mutants results
+        if: always()
+        run: mkdir -p "$RUNNER_TEMP/dsl-aiken" && cp -r examples/dsl-aiken/build/test-results/test "$RUNNER_TEMP/dsl-aiken/m1-mutants" || true
+
+      # I8 (#234 review D7): both modules traced, so that every refusal is compared by its check or require key.
+      - name: Test the M1 and M2 contracts traced, with their mutants (refusals compared by trace class)
+        timeout-minutes: 240
+        run: ./gradlew --no-watch-fs :examples:dsl-aiken:test -Pjoust.traces -Pjoust.aiken.mutantsM2 -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
 
       - name: Check that the traced parity tests ran, and D10
-        run: python3 .github/ci/check-aiken-parity.py --traced
+        run: python3 .github/ci/check-aiken-parity.py --traced --m2
 
       # The four- and five-way vectors of the M1 contracts with the Aiken validator as a further leg (#234 review C8),
       # and a consumer building a .jsc contract through the plugin under onchain = 'aiken' (#234 review C10, D4).
@@ -232,6 +250,7 @@ jobs:
             julc-state-aiken/build/test-results/test/*.xml
             julc-state-processor/build/test-results/test/*.xml
             ${{ runner.temp }}/dsl-aiken/untraced/*.xml
+            ${{ runner.temp }}/dsl-aiken/m1-mutants/*.xml
             examples/dsl-aiken/build/test-results/test/*.xml
             julc-state-toolchain/build/test-results/aikenLegTest/*.xml
             julc-state-toolchain/build/test-results/test/*.xml

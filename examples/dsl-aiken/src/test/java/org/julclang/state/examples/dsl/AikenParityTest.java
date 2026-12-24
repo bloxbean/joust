@@ -58,6 +58,8 @@ class AikenParityTest {
     static final String PKG = "org.julclang.state.examples.dsl";
     static final String PKG_PATH = PKG.replace('.', '/');
     static final List<String> CONTRACTS = List.of(AikenLegs.prop("joust.aiken.contracts").split(","));
+    /** The contracts with scenarios in this module (verdict equality here and the mutation run). */
+    static final List<String> SCENARIOS = List.of(AikenLegs.prop("joust.aiken.scenarios").split(","));
     static final Path JULC_GEN = Path.of(AikenLegs.prop("joust.julc.generated"));
     /** The probes' JuLC build (this module's probe source set; examples/dsl is the contracts' JuLC build). */
     static final Path JULC_PROBE_GEN = Path.of(AikenLegs.prop("joust.julc.probe.generated"));
@@ -65,11 +67,11 @@ class AikenParityTest {
 
     /** Where {@code contract}'s JuLC build put its generated .jsc sources and message map. */
     static Path julcJsc(String contract) {
-        return AikenLegs.PROBES.contains(contract) ? JULC_PROBE_JSC : JULC_JSC;
+        return AikenLegs.probe(contract) ? JULC_PROBE_JSC : JULC_JSC;
     }
 
     static Path julcGen(String contract) {
-        return AikenLegs.PROBES.contains(contract) ? JULC_PROBE_GEN : JULC_GEN;
+        return AikenLegs.probe(contract) ? JULC_PROBE_GEN : JULC_GEN;
     }
     static final Path AIKEN_GEN = Path.of(AikenLegs.prop("joust.aiken.generated"));
     static final Path JULC_JSC = Path.of(AikenLegs.prop("joust.julc.jsc"));
@@ -99,8 +101,9 @@ class AikenParityTest {
         }
     }
 
+    /** The emitter's module name: the contract's name in snake case (StashReader: stash_reader; Counter2: counter2). */
     static String module(String contract) {
-        return contract.toLowerCase(java.util.Locale.ROOT);
+        return contract.replaceAll("([a-z0-9])([A-Z])", "$1_$2").toLowerCase(java.util.Locale.ROOT);
     }
 
     // ------------------------------------------------------------------ I6
@@ -131,7 +134,7 @@ class AikenParityTest {
     @Order(2)
     void i6_theClientsAreTheSameFiles_andTheGeneratedJavaDiffersOnlyByTheMark() {
         // The probes too (#234 review r4, C20): their JuLC build is this module's probe source set.
-        for (String c : java.util.stream.Stream.concat(CONTRACTS.stream(), AikenLegs.PROBES.stream()).toList()) {
+        for (String c : java.util.stream.Stream.of(CONTRACTS, AikenLegs.PROBES, AikenLegs.LEG_PROBES).flatMap(List::stream).toList()) {
             // The client differs only by its spec's backend (#230 r6: the runtime then loads the script only when the
             // Aiken build's pin vouches for it): exactly one `.onchain("aiken")`, after SPEC's constructor.
             String client = PKG_PATH + "/" + c + "Client.java";
@@ -365,19 +368,26 @@ class AikenParityTest {
         AikenCompiler cc = AikenCompiler.locate(Path.of(AikenLegs.prop("joust.aiken.compiler")));
         for (String c : CONTRACTS) {
             Class<?> holder = Class.forName(PKG + "." + c + "Validator");
-            var script = ValidatorScripts.load(holder);
-            String hash = HexFormat.of().formatHex(script.getScriptHash());
             Blueprint.Validator v = bp.validator(module(c) + "." + module(c));
-            assertEquals(v.hash(), hash, c + ": ValidatorScripts loads a script that is not the Aiken blueprint's");
-            assertFalse(v.parameterized(), c + " has no @Params");
-            assertNotEquals(HexFormat.of().formatHex(com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder()
-                    .cborHex(AikenLegs.julcCborHex(c)).build().getScriptHash()), hash, c + ": the JuLC script");
             // One script per contract (I5): the two resource paths JuLC's processor writes hold the same hand-off.
             String simple = read(AikenLegs.AIKEN_CLASSES.resolve("META-INF/plutus/" + c + "Validator.plutus.json"));
             String full = read(AikenLegs.AIKEN_CLASSES.resolve("META-INF/plutus/" + PKG_PATH + "/" + c + "Validator.plutus.json"));
             assertEquals(simple, full, c);
             JsonNode handOff = AikenLegs.JSON.readTree(full);
             assertEquals("PlutusScriptV3", handOff.get("type").asText(), c);
+            String hash;
+            if (v.parameterized()) {
+                // A @Params contract (ADR-0009): ValidatorScripts refuses its unapplied script (its address would lock
+                // funds), so the hand-off's script is compared, unapplied, with the blueprint's.
+                assertThrows(IllegalArgumentException.class, () -> ValidatorScripts.load(holder), c + ": unapplied");
+                hash = HexFormat.of().formatHex(com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder()
+                        .cborHex(handOff.get("cborHex").asText()).build().getScriptHash());
+            } else {
+                hash = HexFormat.of().formatHex(ValidatorScripts.load(holder).getScriptHash());
+            }
+            assertEquals(v.hash(), hash, c + ": the hand-off's script is not the Aiken blueprint's");
+            assertNotEquals(HexFormat.of().formatHex(com.bloxbean.cardano.client.plutus.spec.PlutusV3Script.builder()
+                    .cborHex(AikenLegs.julcCborHex(c)).build().getScriptHash()), hash, c + ": the JuLC script");
             // The build record (D6), outside the description namespace.
             var rec = BuildRecord.parse(read(AikenLegs.AIKEN_CLASSES.resolve(BuildRecord.resourcePath(PKG, c))));
             assertEquals(hash, rec.scriptHash(), c);
@@ -390,12 +400,11 @@ class AikenParityTest {
             assertEquals(AikenPins.STDLIB_TREE_HASH, rec.stdlibTreeHash(), c);
             assertEquals(AikenPins.joustVersion(), rec.joustVersion(), c);
             assertEquals(AikenResources.supportTreeHash(), rec.supportTreeHash(), c);
-            // #230 review round 4 (D7): both builds are `-t compact` (the require keys kept); the traced one names its checks.
-            assertEquals("compact", rec.traceLevel(), c);
+            assertEquals("compact", rec.traceLevel(), c);   // both builds (#230 review round 4, D7)
         }
         // Description consumers scan META-INF/joust/ non-recursively (F18): the records are one level down.
         try (Stream<Path> s = Files.list(AikenLegs.AIKEN_CLASSES.resolve("META-INF/joust"))) {
-            assertEquals(CONTRACTS.size() + AikenLegs.PROBES.size(), s.filter(p -> p.toString().endsWith(".json")).count(),
+            assertEquals(CONTRACTS.size() + AikenLegs.PROBES.size() + AikenLegs.LEG_PROBES.size(), s.filter(p -> p.toString().endsWith(".json")).count(),
                     "one description per contract (and probe), no record among them");
         }
     }
@@ -406,20 +415,25 @@ class AikenParityTest {
 
     // ------------------------------------------------------------------ I4
 
+    // #245 (CI, job 156529086412): over the suite's 10-minute default on the CI runner when it ran `aiken build` once per
+    // contract. Each build now runs the compiler once (`aiken build` compiles every validator of the project; each hash is
+    // read from that one checked blueprint), and the bound is explicit: 20 minutes, which fits the runner (the aiken job
+    // allows 150). A build that does not finish in it still fails the test, as any other failure does.
+    @org.junit.jupiter.api.Timeout(value = 20, unit = java.util.concurrent.TimeUnit.MINUTES)
     @Test
     @Order(6)
     void i4_twoFreshOfflineBuildsGiveTheRecordedHashes() throws Exception {
         AikenCompiler cc = AikenCompiler.locate(Path.of(AikenLegs.prop("joust.aiken.compiler")));
-        var level = AikenCompiler.TraceLevel.COMPACT;
+        var level = AikenCompiler.TraceLevel.COMPACT;   // both builds (#230 review round 4, D7)
         var hashes = new ArrayList<Map<String, String>>();
         for (int i = 0; i < 2; i++) {
             Path dir = Files.createTempDirectory("joust-aiken-i4-").resolve("project");
             copyProject(AikenLegs.keptProject(), dir);
             var built = new TreeMap<String, String>();
-            for (String c : CONTRACTS) {
-                var r = AikenBuild.compile(cc, dir, module(c) + "." + module(c), PKG + "." + c + "Validator", level);
-                built.put(c, r.validator().hash());
-            }
+            // One compiler run per fresh build (it compiles every validator, with the pins and the support library checked),
+            // each contract's hash read from that blueprint.
+            var r = AikenBuild.compile(cc, dir, module(CONTRACTS.get(0)) + "." + module(CONTRACTS.get(0)), PKG + "." + CONTRACTS.get(0) + "Validator", level);
+            for (String c : CONTRACTS) built.put(c, r.blueprint().validator(module(c) + "." + module(c)).hash());
             hashes.add(built);
         }
         assertEquals(hashes.get(0), hashes.get(1), "two builds of the same project");
@@ -427,7 +441,7 @@ class AikenParityTest {
             var rec = BuildRecord.parse(read(AikenLegs.AIKEN_CLASSES.resolve(BuildRecord.resourcePath(PKG, c))));
             assertEquals(rec.scriptHash(), hashes.get(0).get(c), c + ": a fresh build of the kept project");
         }
-        // The pinned hashes (the default and the traced build) are AikenHashFixtureTest's.
+        // The pinned hashes (default and traced) are AikenHashFixtureTest's.
     }
 
     /** The kept project's sources and vendored packages, without its build output. */
@@ -455,7 +469,7 @@ class AikenParityTest {
         // run of one Branches method left Walk(0)'s benchmark out). A method that ran is not run again.
         var ran = new java.util.HashSet<String>();
         for (AikenLegs.Run r : List.copyOf(AikenLegs.RUNS)) ran.add(r.source());
-        var all = new java.util.TreeSet<>(CONTRACTS);
+        var all = new java.util.TreeSet<>(SCENARIOS);
         all.addAll(AikenLegs.PROBES);
         var missing = Scenarios.methods(all).stream().filter(m -> !ran.contains(Scenarios.source(m))).toList();
         if (!missing.isEmpty()) {
@@ -497,7 +511,8 @@ class AikenParityTest {
                 }
             });
             int edits = perList.values().stream().mapToInt(t -> t[0]).sum();
-            System.out.println("[aiken parity] raw: " + edits + " edited contexts over " + AikenLegs.RAW_DONE.size() + " arms of " + perContract.size()
+            var allArms = new java.util.TreeSet<>(AikenLegs.RAW_DONE);
+            System.out.println("[aiken parity] raw: " + edits + " edited contexts over " + allArms.size() + " arms of " + perContract.size()
                     + " contracts; " + perList.values().stream().mapToInt(t -> t[2]).sum() + " accepted by the Aiken validator alone; "
                     + AikenLegs.RAW_REFUSE_MORE.size() + " refused by it alone in a D12 refuse-more class; " + AikenLegs.RAW_PROBLEMS.size() + " problems");
             perList.forEach((l, t) -> System.out.println("[aiken parity]   raw list " + l + ": " + t[0] + " edits, " + t[1] + " equal, " + t[2]
@@ -507,29 +522,38 @@ class AikenParityTest {
             System.out.println("[aiken parity] raw I8 (#245 C86): " + AikenLegs.RAW_SAME_REFUSAL.get() + " edits both refuse naming the same check, "
                     + AikenLegs.RAW_I8_EXCEPTIONS.size() + " a D12 I8 exception");
             AikenLegs.RAW_I8_EXCEPTIONS.stream().sorted().forEach(x -> System.out.println("[aiken parity]   raw I8 exception: " + x));
+            // #245 r7: the off-ledger bases (LedgerShape.unmintable: compared on verdicts only), each pinned exactly per build.
+            AikenLegs.offLedgerRows("dsl-aiken").forEach(r -> System.out.println("[aiken parity]   OFF-LEDGER PIN\t" + r));
+            new java.util.TreeSet<>(AikenLegs.OFF_LEDGER_REFUSED).forEach(r -> System.out.println("[aiken parity]   OFF-LEDGER REFUSED " + r));
+            AikenLegs.RAW_PROBLEMS.addAll(AikenLegs.offLedgerProblems("dsl-aiken"));
+            // #245 r7: every name an off-ledger base excludes, proved unmintable on every MINT arm of its contract, both builds.
+            AikenLegs.RAW_PROBLEMS.addAll(AikenLegs.mintProofs("dsl-aiken", x -> System.out.println("[aiken parity]   " + x)));
             AikenLegs.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken parity]   RAW PROBLEM: " + x));
             for (String l : org.julclang.state.testkit.RawCoverage.REQUIRED) {
                 assertTrue(perList.containsKey(l) && perList.get(l)[0] > 0, "rule 8: no edited context for " + l);
             }
             // #234 final pass D44: the arms each contract has, from its description (not from the run), each with edits, and
-            // every required list edited under every arm kind.
-            for (String c : java.util.stream.Stream.concat(CONTRACTS.stream(), AikenLegs.PROBES.stream()).toList()) {
+            // every required list edited under every arm kind. Here: the contracts with scenarios in this module and its probe
+            // (the M2 contracts' and probes' edits are the toolchain's four-way leg's, checked there).
+            for (String c : java.util.stream.Stream.concat(SCENARIOS.stream(), AikenLegs.PROBES.stream()).toList()) {
                 String name = "META-INF/joust/org.julclang.state.examples.dsl." + c + ".json";
                 try (var in = getClass().getClassLoader().getResourceAsStream(name)) {
                     assertNotNull(in, "no description " + name);
-                    AikenLegs.RAW_COVERAGE.inventory(c, new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                    AikenLegs.RAW_COVERAGE.inventoryAll(c, new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
                 }
             }
             AikenLegs.RAW_COVERAGE.report("[aiken parity]", System.out::println);
             var coverage = AikenLegs.RAW_COVERAGE.problems();
             coverage.forEach(x -> System.out.println("[aiken parity]   RAW COVERAGE: " + x));
             assertEquals(List.of(), coverage, "ADR-0026 D10 rule 8 (coverage per arm and arm kind)");
-            assertEquals(AikenLegs.RAW_COVERAGE.expectedArms(), AikenLegs.RAW_DONE.size(), "rule 8: the edited arms are the inventory's");
+            assertEquals(AikenLegs.RAW_COVERAGE.expectedArms(), allArms.size(), "rule 8: the edited arms are the inventory's");
+            AikenLegs.RAW_UNTRANSLATED.forEach(x -> System.out.println("[aiken parity]   RAW UNTRANSLATED: " + x));
+            assertEquals(List.of(), List.copyOf(AikenLegs.RAW_UNTRANSLATED), "#245 r4: a raw edit carried the other build's script hash (untranslated)");
             assertEquals(List.of(), AikenLegs.RAW_PROBLEMS.stream().sorted().toList(), "ADR-0026 D10 rule 8 (raw-context differential)");
         }
         assertEquals(List.of(), AikenLegs.MISMATCHES, "verdict mismatches between the Aiken and the JuLC validator");
         // D10's counted legs: no contract of the milestone passes without its Aiken leg having run.
-        for (String c : java.util.stream.Stream.concat(CONTRACTS.stream(), AikenLegs.PROBES.stream()).toList()) {
+        for (String c : java.util.stream.Stream.concat(SCENARIOS.stream(), AikenLegs.PROBES.stream()).toList()) {
             int[] t = tally.get(c);
             assertNotNull(t, c + ": no transaction ran on both legs");
             assertTrue(t[1] > 0 && t[2] > 0, c + ": accepted and refused transactions on both legs");

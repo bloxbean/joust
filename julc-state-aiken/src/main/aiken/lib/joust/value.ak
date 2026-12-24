@@ -750,6 +750,17 @@ test a_long_token_name_fails() fail {
   ) == [] || True
 }
 
+// ADR-0026 D10 (#245): what makes mintable's length conjunct masked on every #mint path: mint_add refuses a name over
+// 32 bytes at once (insert_raw's key-length check, run for every non-zero quantity), as JuLC's insertCoin does.
+test mint_add_refuses_a_name_over_32_bytes() fail {
+  mint_add(
+    [],
+    p1,
+    #"000000000000000000000000000000000000000000000000000000000000000000",
+    1,
+  ) == [] || True
+}
+
 test wire_order_round_trips() {
   let ledger = add(asset(p1, #"01", 1), asset(p1, #"00ff", 2))
   let wire = [Pair(p1, [Pair(#"01", 1), Pair(#"00ff", 2)])]

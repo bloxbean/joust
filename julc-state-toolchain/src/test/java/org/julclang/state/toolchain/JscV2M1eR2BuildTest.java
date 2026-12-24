@@ -183,6 +183,8 @@ class JscV2M1eR2BuildTest {
         var c = contract("Branches");
         var f = new FourWay("Branches", SOURCES.get(PKG_PATH + "Branches.jsc"), c.transitions());
         Rec s0 = new Rec("State", List.of(b(OWNER), BigInteger.ZERO));
+        // #253 r6 C219: BurnInstance (MINT #1: no destroy, so onlyBurns), an arm of the all-constructor inventory.
+        f.burnTheInstance(s0, OWNER);
         int refused = 0, calls = 0;
         // The create too (#234 final pass D44: rule 8 edits every arm of the contract's inventory, its MINT arm included).
         Tx create = new Tx(b(OWNER), BigInteger.ZERO, BigInteger.ZERO, BigInteger.valueOf(1_800_000_000_000L), BigInteger.valueOf(1_800_000_120_000L));

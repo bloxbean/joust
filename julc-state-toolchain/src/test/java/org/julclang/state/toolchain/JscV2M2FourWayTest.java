@@ -171,7 +171,7 @@ class JscV2M2FourWayTest {
         assertEquals("refused", f.check("lodge", s0, List.of(Bytes.of(TOKEN_POLICY), TOKEN, n(4)), with(f, ANN, 0, 0, vv(TOKEN_POLICY, TOKEN, n(4), OTHER_POLICY, TOKEN, n(1)), none), ANN));
         assertEquals("refused", f.check("lodge", s0, List.of(Bytes.of(TOKEN_POLICY), TOKEN, n(0)), with(f, ANN, 0, 0, none, none), ANN));
         // A reserved token kind of the own policy cannot be accepted (ADR-0007 D2b), nor a name over 32 bytes built.
-        assertEquals("refused", f.check("lodge", s0, List.of(Bytes.of(own), Bytes.of(bytes(32, 3)), n(2)), with(f, ANN, 0, 0, vv(own, bytes(32, 3), n(2)), none), ANN));
+        assertEquals("refused", f.check("lodge", s0, List.of(f.ownPolicy(), Bytes.of(bytes(32, 3)), n(2)), with(f, ANN, 0, 0, vv(own, bytes(32, 3), n(2)), none), ANN));
         assertEquals("domain:accept", f.lastRefusal);
         assertEquals("refused", f.check("lodge", s0, List.of(Bytes.of(TOKEN_POLICY), Bytes.of(bytes(33, 3)), n(2)), with(f, ANN, 0, 0, none, none), ANN));
         assertEquals("domain:Value.asset", f.lastRefusal);
@@ -246,6 +246,12 @@ class JscV2M2FourWayTest {
             assertEquals("refused", f.check("give", s0, bad, with(f, ANN, 0, 3_000_000, none, ownHeld), ANN), bad.toString());
             assertEquals("domain:send", f.lastRefusal, bad.toString());
         }
+        // ADR-0026 M2: a refused call whose would-be transaction only its own check refuses (the Aiken leg's mutants of
+        // that check accept it): probe's policy is a checked Hash, and forge's mint of 0 with a burn of what is held.
+        assertEquals("refused", f.check("probe", s0, List.of(Bytes.of(bytes(27, 0x70)), TOKEN, n(0), n(1)), with(f, ANN, 0, 0, none, none), ANN));
+        assertEquals("input:policy", f.lastRefusal);
+        assertEquals("refused", f.check("forge", s0, List.of(coin, n(0), n(1)), with(f, ANN, 0, 3_000_000, none, ownHeld), ANN));
+        assertEquals("domain:mint", f.lastRefusal);
         // Transaction-level failures (semantics §2, the transaction-level rules; review F1, S2): every leg but the validator accepts, and the ledger
         // refuses the transaction: a burn of what the instance does not hold, a send of more than it holds, a net mint
         // outside Int64, an accepted quantity no output can hold.
@@ -276,6 +282,30 @@ class JscV2M2FourWayTest {
         f.mutants("forge", s0, List.of(coin, n(5), n(2)), with(f, ANN, 0, 0, none, none), null);
         f.mutants("give", s0, List.of(coin, n(3)), with(f, ANN, 0, 3_000_000, none, ownHeld), ANN);
         f.mutants("close", s0, List.of(), with(f, OWNER, 0, 4_000_000 + minAda, none, tokens(3)), OWNER);
+        // ADR-0026 D10 (#245, the value library's walks): what is held spans two policies, the later one with two names, so
+        // a send one step short in the later policy, or in its later name, is refused (value_contains' recursion over the
+        // policies and over a policy's names; a walk that stopped at the head would accept it).
+        ValueV spread = vv(TOKEN_POLICY, TOKEN, n(2), OTHER_POLICY, n00ff, n(2), OTHER_POLICY, n01, n(2));
+        ok(f.check("close", s0, List.of(), with(f, OWNER, 0, minAda, none, spread), OWNER));
+        f.mutants("close", s0, List.of(), with(f, OWNER, 0, minAda, none, spread), OWNER);
+        // ADR-0026 r14 (#234 V208): each #pay, #send and #funds instance is a confirmed member of its own D10 group with its
+        // mask (the D10 lists name the group); a vector refused by every leg, whose would-be transaction each group mutant accepts.
+        // The state input holding -5 ADA (a context only the harness builds): close's pay is negative (pay-Coins-close).
+        assertEquals("refused", f.check("close", s0, List.of(), with(f, OWNER, 0, -5_000_000, none, none), OWNER));
+        assertEquals("domain:pay", f.lastRefusal);
+        // A state whose beneficiary is this contract's own script (init refuses one): close's send of what is held to it
+        // (send-Coins-close; the send of funds.held checks only not_own_script, a held value being the ledger's).
+        assertEquals("refused", f.check("close", coins(f, new AddrV(scriptCred(own), Opt.NONE), 0), List.of(), with(f, OWNER, 0, minAda, none, tokens(3)), OWNER));
+        assertEquals("domain:send", f.lastRefusal);
+        // A state whose label is a reserved name of the own policy: lodge's mint and send of it (send-Coins-lodge).
+        Rec reservedLabel = rec("State", b(OWNER), ben, n(0), Bytes.of(prefixed(29, 0x4F)));
+        assertEquals("refused", f.check("lodge", reservedLabel, List.of(Bytes.of(TOKEN_POLICY), TOKEN, n(4)), with(f, ANN, 0, 0, tokens(4), none), ANN));
+        assertEquals("domain:mint", f.lastRefusal);
+        // redeem sending to a beneficiary that is this contract's own script (send-Coins-redeem): a state UTxO cannot hold a
+        // reserved name of the own policy besides its token (lifecycle_token_of, I27), so the send's not_own_script refuses.
+        assertEquals("refused", f.check("redeem", coins(f, new AddrV(scriptCred(own), Opt.NONE), 5), List.of(Bytes.of(TOKEN_POLICY), TOKEN, n(1)),
+                with(f, ANN, 0, 3_000_000, vv(own, label, n(1)), held), ANN));
+        assertEquals("domain:send", f.lastRefusal);
         report(f);
     }
 
@@ -313,6 +343,9 @@ class JscV2M2FourWayTest {
 
         // tip: a match on the guard; a key is paid (0 skipped, negative refused), a script is sent lovelace.
         for (long amount : List.of(-1L, 0L, 5_000_000L)) f.check("tip", s0, List.of(n(amount)), f.funds(at(OWNER, 0, 10_000_000), none, none), OWNER);
+        // ADR-0026 M2: tip checks no balance: paying one lovelace more than it leaves the instance under min ADA, refused at
+        // the transaction (the continuing output's min-ADA check).
+        f.transactionLevel("tip", s0, List.of(n(10_000_001)), f.funds(at(OWNER, 0, 10_000_000), none, none), OWNER);
         Rec scripted = wards(ben, scriptCred(fill(0x5C)));
         for (long amount : List.of(0L, 5_000_000L)) ok(f.check("tip", scripted, List.of(n(amount)), f.funds(at(OWNER, 0, 10_000_000), none, none), OWNER));
         assertEquals("refused", f.check("tip", scripted, List.of(n(-1)), f.funds(at(OWNER, 0, 10_000_000), none, none), OWNER));
@@ -328,12 +361,20 @@ class JscV2M2FourWayTest {
         ok(f.check("spread", s0, List.of(List.of(share1, share0, share2), Bytes.of(TOKEN_POLICY), TOKEN), f.funds(at(OWNER, 0, 10_000_000), none, tokens(9)), OWNER));
         ok(f.check("spread", s0, List.of(List.of(share1), Bytes.of(TOKEN_POLICY), TOKEN), f.funds(at(OWNER, 0, 10_000_000), none, tokens(9)), OWNER));
         ok(f.check("spread", s0, List.of(List.of(), Bytes.of(TOKEN_POLICY), TOKEN), f.funds(at(OWNER, 0, 10_000_000), none, tokens(9)), OWNER));
+        // ADR-0026 M2: the policy is a checked Hash even when nothing is sent with it.
+        assertEquals("refused", f.check("spread", s0, List.of(List.of(), Bytes.of(bytes(27, 0x70)), TOKEN), f.funds(at(OWNER, 0, 10_000_000), none, tokens(9)), OWNER));
+        assertEquals("input:policy", f.lastRefusal);
         // A negative weight is skipped by the branch, as 0 is.
         ok(f.check("spread", s0, List.of(List.of(rec("Share", wallet(ANN), n(-1))), Bytes.of(TOKEN_POLICY), TOKEN),
                 f.funds(at(OWNER, 0, 10_000_000), none, tokens(9)), OWNER));
         assertEquals("refused", f.check("spread", s0, List.of(List.of(rec("Share", new AddrV(keyCred(bytes(27, 1)), Opt.NONE), n(1))), Bytes.of(TOKEN_POLICY), TOKEN),
                 f.funds(at(OWNER, 0, 10_000_000), none, tokens(9)), OWNER));
         assertEquals("input:shares", f.lastRefusal);
+        // #245 r2 (D10, address.not_own_script): a share to the contract's own script, from the redeemer (no other check
+        // reads it): refused in the method, as by both validators.
+        assertEquals("refused", f.check("spread", s0, List.of(List.of(rec("Share", new AddrV(scriptCred(f.harness.policy()), Opt.NONE), n(1))),
+                Bytes.of(TOKEN_POLICY), TOKEN), f.funds(at(OWNER, 0, 10_000_000), none, tokens(9)), OWNER));
+        assertEquals("domain:send", f.lastRefusal);
         // Review F1: sending 5 of a token the instance holds 1 of: every leg but the ledger accepts (a negative output).
         f.transactionLevel("spread", s0, List.of(List.of(rec("Share", wallet(ANN), n(5))), Bytes.of(TOKEN_POLICY), TOKEN),
                 f.funds(at(OWNER, 0, 10_000_000), none, tokens(1)), OWNER);
@@ -395,6 +436,23 @@ class JscV2M2FourWayTest {
         f.mutants("rotate", s0, List.of(ben, keyCred(ANN)), null, OWNER);
         f.mutants("pair", s0, List.of(Bytes.of(TOKEN_POLICY), n00ff, n01), f.funds(at(ANN, 0, 0), twoNames, none), ANN);
         f.mutants("close", s0, List.of(), f.funds(at(OWNER, 0, 4_000_000 + minAda), none, tokens(3)), OWNER);
+        // ADR-0026 r14 (#234 V208): each #pay, #send and #funds instance is a confirmed member of its own D10 group with its
+        // mask (the D10 lists name the group); a vector refused by every leg, whose would-be transaction each group mutant accepts.
+        // The state input holding -5 ADA: close's and retire's pay are negative (pay-Wards-close, pay-Wards-retire).
+        for (String destroy : List.of("close", "retire")) {
+            assertEquals("refused", f.check(destroy, s0, List.of(), f.funds(at(OWNER, 0, -5_000_000), none, none), OWNER), destroy);
+            assertEquals("domain:pay", f.lastRefusal, destroy);
+        }
+        // A state whose beneficiary is this contract's own script: close's send of what is held to it (send-Wards-close; the
+        // send of funds.held checks only not_own_script).
+        byte[] own = f.harness.policy();
+        assertEquals("refused", f.check("close", wards(new AddrV(scriptCred(own), Opt.NONE), guard), List.of(), f.funds(at(OWNER, 0, minAda), none, tokens(3)), OWNER));
+        assertEquals("domain:send", f.lastRefusal);
+        // spread of the instance's own token, a reserved name of the own policy (send-Wards-spread): the would-be transaction
+        // sends the thread token away, refused by the send's sendable alone and by the settle alone.
+        assertEquals("refused", f.check("spread", s0, List.of(List.of(rec("Share", wallet(ANN), n(1))), f.ownPolicy(), Bytes.of(f.harness.instanceId())),
+                f.funds(at(OWNER, 0, 10_000_000), none, none), OWNER));
+        assertEquals("domain:send", f.lastRefusal);
         report(f);
     }
 
@@ -421,6 +479,8 @@ class JscV2M2FourWayTest {
         assertEquals(ok(f.check("init", null, List.of(Bytes.of(TOKEN_POLICY), TOKEN), f.funds(at(OWNER, 0, 0), none, none), OWNER)),
                 f.encode("init", f.interp.call("init", null, List.of(Bytes.of(TOKEN_POLICY), TOKEN), f.funds(at(OWNER, 0, 0), none, none))));
         assertEquals("refused", f.check("init", null, List.of(Bytes.of(bytes(27, 0x70)), TOKEN), f.funds(at(OWNER, 0, 0), none, none), OWNER, pool(f, n(0))));
+        // ADR-0026 M2: a token name of 200 bytes makes the initial state over maxDatumBytes (256), refused by the datum limit alone.
+        f.transactionLevel("init", null, List.of(Bytes.of(TOKEN_POLICY), Bytes.of(bytes(200, 0x54))), f.funds(at(OWNER, 0, 0), none, none), OWNER);
         Rec empty = pool(f, n(0)), funded = pool(f, ada(100));
 
         // addLiquidity: the first provider sets the supply; a later one gets the smaller share; both ADA and tokens.
@@ -478,6 +538,38 @@ class JscV2M2FourWayTest {
         assertEquals(List.of(), f.javaDiffs.stream().filter(d -> !d.contains("the Java example accepts, the port refuses")).toList());
         assertEquals(4, f.javaDiffs.size(), f.javaDiffs.toString());
         assertEquals(1, f.javaDiffs.stream().filter(d -> d.contains("swapTokenForAda [-2000, 0]")).count(), f.javaDiffs.toString());
+        // ADR-0026 r14 (#234 V208): each #pay, #send and #funds instance is a confirmed member of its own D10 group with its
+        // mask (the D10 lists name the group); a vector refused by every leg, whose would-be transaction each group mutant accepts.
+        // With -5 ADA above the deposit (harness-only): removeLiquidity's adaOut is negative (pay-Dex-remove), swapTokenForAda's
+        // out too, which its slippage require refuses as well (pay-Dex-swapToken), and close's pay (pay-Dex-close).
+        assertEquals("refused", f.check("removeLiquidity", funded, List.of(ada(40)), f.funds(at(LP, 0, -5_000_000), vv(own, lp, ada(40)), tokens(1000)), LP));
+        assertEquals("domain:pay", f.lastRefusal);
+        assertEquals("refused", f.check("swapTokenForAda", funded, List.of(n(100), n(-10_000_000)), f.funds(at(TRADER, 0, -5_000_000), tokens(100), tokens(1000)), TRADER));
+        assertTrue(f.lastRefusal.endsWith(":slippage: output below minOut"), f.lastRefusal);
+        assertEquals("refused", f.check("close", empty, List.of(), f.funds(at(OWNER, 0, -5_000_000), none, none), OWNER));
+        assertEquals("domain:pay", f.lastRefusal);
+        // #245 C82 / V500 (group send-Dex-swapAda): only positive quantities. A state UTxO of 2,402,000 lovelace, under the
+        // deposit (balance 2,402,000 - minAda = -998,000 with the 3.4 ADA deposit), 1 ADA received, a reserve of 1 token and
+        // minOut -1000: out = 997,000,000 / -1,000,000 = -997, refused by the slippage require, by #send:spend2.1 and by
+        // the settle, each alone, and accepted with all three gone.
+        assertEquals(3_400_000L, minAda, "the deposit the vector is sized for");
+        assertEquals("refused", f.check("swapAdaForToken", funded, List.of(n(-1000)), f.funds(at(TRADER, 1_000_000, 2_402_000 - minAda), none, tokens(1)), TRADER));
+        assertTrue(f.lastRefusal.endsWith(":slippage: output below minOut"), f.lastRefusal);
+        // A reserved LP name of the own policy: addLiquidity's mint and send of it (send-Dex-add).
+        Rec reservedLp = rec("State", b(OWNER), Bytes.of(TOKEN_POLICY), TOKEN, Bytes.of(prefixed(29, 0x4F)), ada(100));
+        assertEquals("refused", f.check("addLiquidity", reservedLp, List.of(n(100)), f.funds(at(LP, 10_000_000, 100_000_000), tokens(100), tokens(1000)), LP));
+        assertEquals("domain:mint", f.lastRefusal);
+        // Held with a negative quantity of the token: removeLiquidity's tokenOut is negative (send-Dex-remove).
+        assertEquals("refused", f.check("removeLiquidity", funded, List.of(ada(40)), f.funds(at(LP, 0, 100_000_000), vv(own, lp, ada(40)), tokens(-1000)), LP));
+        assertEquals("domain:send", f.lastRefusal);
+        // swapAdaForToken's #send:spend2.1 is a listed equivalent (no group can exist, the D10 lists say why): a pool whose
+        // token is the instance's own (reserved) name holds none of it in funds.held, so out is 0 and the slippage require refuses.
+        assertEquals("refused", f.check("swapAdaForToken", rec("State", b(OWNER), f.ownPolicy(), Bytes.of(f.harness.instanceId()), lp, ada(100)), List.of(n(0)),
+                f.funds(at(TRADER, 10_000_000, 100_000_000), none, tokens(1000)), TRADER));
+        assertTrue(f.lastRefusal.endsWith(":slippage: output below minOut"), f.lastRefusal);
+        // swapTokenForAda offered fewer tokens than it accepts (funds-Dex-swapToken).
+        assertEquals("refused", f.check("swapTokenForAda", funded, List.of(n(100), ada(8)), f.funds(at(TRADER, 0, 100_000_000), tokens(99), tokens(1000)), TRADER));
+        assertEquals("domain:accepted", f.lastRefusal);
         report(f);
     }
 

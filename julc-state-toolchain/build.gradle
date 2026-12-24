@@ -113,6 +113,8 @@ tasks.named('test') {
     filter {
         excludeTestsMatching 'org.julclang.state.toolchain.AikenLegFourWayTest'
         excludeTestsMatching 'org.julclang.state.toolchain.AikenToolchainParityTest'
+        // TEST ONLY (#245): examples:dsl-aiken's M2 probes, whose JuLC classes only aikenLegTest puts on the class path.
+        excludeTestsMatching 'org.julclang.state.toolchain.AikenProbeFourWayTest'
     }
     fourWayInputs(it)
     dependsOn ':examples:counter:classes', ':examples:bank:classes', ':examples:vault:classes', ':examples:escrow:classes',
@@ -126,11 +128,13 @@ tasks.named('test') {
 // validators, read from its classes by path, evaluated on every context the validator leg evaluates. Part of check.
 // Without the pinned compiler examples:dsl-aiken is skipped, and so is this task (-Pjoust.aiken.required=true fails).
 def aikenClasses = project(':examples:dsl-aiken').layout.buildDirectory.dir('classes/java/main')
+// TEST ONLY (#245): the JuLC build of examples:dsl-aiken's probes (its probe source set), for AikenProbeFourWayTest.
+def aikenProbeClasses = project(':examples:dsl-aiken').layout.buildDirectory.dir('classes/java/probe')
 def aikenLegTest = tasks.register('aikenLegTest', Test) {
     group = 'verification'
     description = 'Runs the M1 contracts\' four-way tests with the Aiken validator as a further leg (ADR-0026 M1)'
     testClassesDirs = sourceSets.test.output.classesDirs
-    classpath = sourceSets.test.runtimeClasspath
+    classpath = sourceSets.test.runtimeClasspath + files(aikenProbeClasses)
     useJUnitPlatform()
     filter {
         includeTestsMatching 'org.julclang.state.toolchain.AikenLegFourWayTest'
@@ -143,9 +147,12 @@ def aikenLegTest = tasks.register('aikenLegTest', Test) {
     jvmArgs '--enable-native-access=ALL-UNNAMED'
     systemProperty 'joust.mapStore', 'memory'
     systemProperty 'joust.aiken.leg.classes', aikenClasses.get().asFile.absolutePath
+    // -Pjoust.traces: examples/dsl and examples:dsl-aiken build traced validators; the leg then compares refusals by
+    // trace class (ADR-0026 I8).
+    systemProperty 'joust.aiken.leg.traces', (project.hasProperty('joust.traces') && project.property('joust.traces').toString() != 'false').toString()
     inputs.dir(aikenClasses).withPropertyName('aikenClasses').withPathSensitivity(PathSensitivity.RELATIVE)
     fourWayInputs(it)
-    dependsOn ':examples:dsl-aiken:classes'
+    dependsOn ':examples:dsl-aiken:classes', ':examples:dsl-aiken:probeClasses'
     dependsOn tasks.named('test').get().dependsOn
     testLogging { showStandardStreams = true; events 'passed', 'failed', 'skipped' }
     // examples:dsl-aiken disables its tasks without the compiler; under -Pjoust.aiken.required=true a missing build is a

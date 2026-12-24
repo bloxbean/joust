@@ -66,6 +66,12 @@ contract Probe(maxDatumBytes = 128) {
     return { ...state, blob: asHash(b) }
   }
 
+  // A map argument, checked where it enters: keys out of canonical order (shorter first, then bytewise) and a key over 64
+  // bytes are refused by the map's key checks alone.
+  action tally(m: Map<Bytes, Int>) {
+    return { ...state, n: m.fold(0, (acc, k, v) => acc + v) }
+  }
+
   // Two payouts to the same key: the outputs must pay their sum. With gap > 0 the payouts leave that much of the
   // balance unallocated: every such call is refused (the destroy arm's allocated check).
   destroy split(part: Int, gap: Int) only owner {

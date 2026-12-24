@@ -39,6 +39,62 @@ public final class RawCoverage {
         expected.put(contract, expectedArms(descriptionJson));
     }
 
+    /**
+     * #253 r5 C197, V616: registers {@code contract}'s arms for rule 8 over M3 ({@link #allArms}): every redeemer
+     * constructor of the description, the purpose handlers' included.
+     */
+    public synchronized void inventoryAll(String contract, String descriptionJson) {
+        expected.put(contract, allArms(descriptionJson));
+        purposes.put(contract, purposeHandlers(descriptionJson));
+    }
+
+    private final Map<String, Map<String, List<String>>> purposes = new TreeMap<>();   // contract -> purpose -> handler arms ("#i", or "#i unit")
+
+    /** The purpose handlers of a description by the leg's purpose word: each handler's arm, marked when its redeemer is Unit. */
+    static Map<String, List<String>> purposeHandlers(String descriptionJson) {
+        JsonNode d;
+        try {
+            d = new ObjectMapper().readTree(descriptionJson);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        var out = new TreeMap<String, List<String>>();
+        for (JsonNode p : d.get("x-joust").path("purposes")) {
+            String a = arm(p.get("redeemer"));
+            boolean unit = "Unit".equals(p.get("redeemer").path("constructor").asText());
+            out.computeIfAbsent(a.split(" ")[0], k -> new ArrayList<>()).add(a + (unit ? " unit" : ""));
+        }
+        return out;
+    }
+
+    /**
+     * #253 r5 C197, V616: every arm a contract's description names, read independently of any run: each creation's and
+     * action's redeemer, each purpose handler's ({@code x-joust.purposes}: WITHDRAW, CERTIFY for publish, VOTE, PROPOSE),
+     * and every constructor of the contract's {@code Lifecycle} (MINT) and {@code Calls} (SPEND) redeemers: the intents'
+     * CreateIntent, Batch, InBatch and CancelIntent, keyed links and removals, BurnInstance and ByAction included.
+     */
+    public static Set<String> allArms(String descriptionJson) {
+        JsonNode d;
+        try {
+            d = new ObjectMapper().readTree(descriptionJson);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        JsonNode x = d.get("x-joust");
+        var out = new TreeSet<String>();
+        for (JsonNode c : x.path("creations")) out.add(arm(c.get("redeemer")));
+        for (JsonNode a : x.path("actions")) out.add(arm(a.get("redeemer")));
+        for (JsonNode p : x.path("purposes")) out.add(arm(p.get("redeemer")));
+        String validator = x.get("validator").asText();
+        if (x.hasNonNull("package") && !validator.contains(".")) validator = x.get("package").asText() + "." + validator;
+        JsonNode life = d.get("definitions").get(validator + ".Lifecycle");
+        if (life == null) throw new IllegalArgumentException("no Lifecycle definition for " + validator);
+        for (JsonNode k : life.get("anyOf")) out.add("MINT #" + k.get("index").asInt());
+        JsonNode calls = d.get("definitions").get(validator + ".Calls");
+        if (calls != null) for (JsonNode k : calls.get("anyOf")) out.add("SPEND #" + k.get("index").asInt());
+        return out;
+    }
+
     /** The arms of a contract's description: {@code MINT #i} and {@code SPEND #i}. */
     public static Set<String> expectedArms(String descriptionJson) {
         JsonNode d;
@@ -70,7 +126,9 @@ public final class RawCoverage {
     }
 
     private static String arm(JsonNode redeemer) {
-        return redeemer.get("purpose").asText().toUpperCase(java.util.Locale.ROOT) + " #" + redeemer.get("index").asInt();
+        String p = redeemer.get("purpose").asText();
+        // The leg names an arm by its script info's purpose: a publish handler's is CERTIFY (#253 r5 C197).
+        return (p.equals("publish") ? "CERTIFY" : p.toUpperCase(java.util.Locale.ROOT)) + " #" + redeemer.get("index").asInt();
     }
 
     /** One edit of {@code arm} ({@code "<contract> <PURPOSE> #<i>"}) on {@code list}. */
@@ -110,6 +168,51 @@ public final class RawCoverage {
             }
         }
         return problems;
+    }
+
+    // #245 r2 C97, r4 C120: the nested redeemer lists rule 8 edits (RawContexts' "redeemer values"), by the list the
+    // evaluated arm reads: a governor's approvals; the output registry's send claims and deposit claims the own input makes
+    // (outgoing, matched by the claim's by); its deposit claims into the continuing output (incoming, matched by the output).
+    private final int[] approvals = new int[2], sends = new int[2], depositsOut = new int[2], depositsIn = new int[2];   // {edits, after the match}
+
+    /**
+     * One "redeemer values" edit of a nested list the evaluated arm reads: {@code approvals}, {@code sends},
+     * {@code deposits out} or {@code deposits in}; {@code malformedAfter}: a malformed element inserted after the element the
+     * arm matches.
+     */
+    public synchronized void nested(String category, boolean malformedAfter) {
+        int[] n = switch (category) {
+            case "approvals" -> approvals;
+            case "sends" -> sends;
+            case "deposits out" -> depositsOut;
+            case "deposits in" -> depositsIn;
+            default -> throw new IllegalArgumentException("no nested category " + category);
+        };
+        n[0]++;
+        if (malformedAfter) n[1]++;
+    }
+
+    /**
+     * The nested-list gate (where it applies: the M2 contracts' four-way leg, whose arms take approvals, make claims and
+     * receive deposits): approval edits, outgoing claim edits (sends and deposits made), incoming deposit edits, and
+     * malformed elements after the match of each, counted separately (#245 r4 C120: incoming apart from outgoing).
+     */
+    public synchronized List<String> nestedProblems() {
+        var problems = new ArrayList<String>();
+        if (approvals[0] == 0) problems.add("rule 8: no edited element of an Approvals redeemer's list");
+        if (approvals[1] == 0) problems.add("rule 8: no malformed element after the first of an Approvals redeemer's list");
+        if (sends[0] + depositsOut[0] == 0) problems.add("rule 8: no edited element of an output registry's outgoing claim lists");
+        if (sends[1] + depositsOut[1] == 0) problems.add("rule 8: no malformed element after the match of an output registry's outgoing claim list");
+        if (depositsIn[0] == 0) problems.add("rule 8: no edited element of an incoming deposit list (a receiving call's)");
+        if (depositsIn[1] == 0) problems.add("rule 8: no malformed element after the match of an incoming deposit list");
+        return problems;
+    }
+
+    /** The nested-list line: {@code <prefix> raw nested: approvals A edits (M malformed after the match), sends ...}. */
+    public synchronized String nestedReport(String prefix) {
+        return prefix + " raw nested: approvals " + approvals[0] + " edits (" + approvals[1] + " malformed after the match), sends "
+                + sends[0] + " (" + sends[1] + "), deposits out " + depositsOut[0] + " (" + depositsOut[1] + "), deposits in "
+                + depositsIn[0] + " (" + depositsIn[1] + ")";
     }
 
     /** The report lines ({@code prefix}, e.g. {@code [aiken parity]}): the coverage line, then edits per arm kind and list. */

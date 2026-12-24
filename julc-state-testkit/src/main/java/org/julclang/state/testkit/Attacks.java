@@ -194,6 +194,21 @@ public final class Attacks {
                 out.add(new Attack("send #" + k + " carries this input's payout tag", "I30", t -> mapOutput(t, idx, o ->
                         new TxOut(o.address(), o.value(), new OutputDatum.OutputDatumInline(t.inputs.get(0).outRef().toPlutusData()),
                                 o.referenceScript()))));
+                // #245 r4 (effects.send_matches' fold over the inputs, I30): a send to another script's address that an
+                // input of this transaction is spent from, that input first and others after it, so a fold that kept only
+                // the last input's answer would accept. (A tag in the send's datum cannot reach the fold: the datum is the
+                // send's own, checked first; the own script is refused first by not_own_script.)
+                var sendTo = tx.outputs.get(idx).address();
+                if (sendTo.credential() instanceof Credential.ScriptCredential sc && !java.util.Arrays.equals(sc.hash().hash(), h.policy())) {
+                    out.add(new Attack("send #" + k + " to a script an input is spent from (that input first)", "I30", t -> {
+                        var c = t.copy();
+                        var ref = new TxOutRef(new TxId(StateHarness.fill(32, 0x01)), BigInteger.ZERO);
+                        c.inputs.add(0, new TxInInfo(ref, new TxOut(sendTo, Value.lovelace(BigInteger.valueOf(3_000_000)),
+                                new OutputDatum.OutputDatumInline(PlutusData.integer(0)), Optional.empty())));
+                        c.spendRedeemers.put(ref, PlutusData.integer(0));
+                        return c;
+                    }));
+                }
             }
             out.add(new Attack("output registry absent", "I29", t -> {
                 var c = t.copy();
@@ -498,14 +513,38 @@ public final class Attacks {
         return new PlutusData.ConstrData(redeemer.tag(), rf);
     }
 
+    /**
+     * #245 r4 C116: what runs around each evaluation of {@link #assertAllRejected(StateHarness, TxModel, Around)}, given the
+     * transaction it evaluates (a second backend's leg binds that transaction's own-script references there).
+     */
+    public interface Around {
+        <T> T run(TxModel tx, java.util.function.Supplier<T> evaluation);
+
+        Around NONE = new Around() {
+            @Override
+            public <T> T run(TxModel tx, java.util.function.Supplier<T> evaluation) {
+                return evaluation.get();
+            }
+        };
+    }
+
     /** Evaluates every applicable attack; fails listing the ones that were accepted. */
     public static int assertAllRejected(StateHarness<?> h, TxModel accepted) {
-        h.assertAccepted(accepted);
+        return assertAllRejected(h, accepted, Around.NONE);
+    }
+
+    /** The same, each evaluation (the accepted transaction's, each attack's) run inside {@code around} with its transaction. */
+    public static int assertAllRejected(StateHarness<?> h, TxModel accepted, Around around) {
+        around.run(accepted, () -> {
+            h.assertAccepted(accepted);
+            return null;
+        });
         var attacks = applicable(h, accepted);
         var accepted2 = new ArrayList<String>();
         var ids = new ArrayList<Long>();
         for (Attack a : attacks) {
-            var j = h.judge(a.mutate().apply(accepted));
+            TxModel mutated = a.mutate().apply(accepted);
+            var j = around.run(mutated, () -> h.judge(mutated));
             if (j.verdict().accepted()) {
                 accepted2.add(a.name() + " (" + a.invariant() + ")");
                 for (long id : j.ids()) ids.add(id);

@@ -134,6 +134,99 @@ class ScriptContextsTest {
     }
 
     /**
+     * ADR-0026 M2: the runtime fills the own policy into a call redeemer's wire values (assetsIn) and into a withdrawal
+     * redeemer's Approvals; those are renamed (and the value put in ledger order), a bytes argument is not.
+     */
+    @Test
+    void retargetWithRuntime_renamesWireValuesAndApprovals_notBytesArguments() {
+        PlutusData wire = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(A),
+                new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[]{1}), PlutusData.integer(3)))))));
+        PlutusData call = PlutusData.constr(1, PlutusData.bytes(A), PlutusData.integer(3), wire);
+        PlutusData approvals = PlutusData.constr(0, new PlutusData.ListData(List.of(
+                PlutusData.constr(0, PlutusData.bytes(A), PlutusData.bytes(new byte[32]), PlutusData.integer(3)))));
+        PlutusData ctx = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(call).buildPlutusData();
+        var sc = (PlutusData.ConstrData) ScriptContexts.retargetWithRuntime(ctx, A, B);
+        var r = (PlutusData.ConstrData) sc.fields().get(1);
+        assertEquals(PlutusData.bytes(A), r.fields().get(0), "a bytes argument holding the same bytes is user data");
+        assertEquals(0, count(r.fields().get(2), A));
+        assertEquals(1, count(r.fields().get(2), B));
+        var renamed = (PlutusData.ConstrData) ScriptContexts.runtimeRedeemer(approvals, A, B);
+        assertEquals(0, count(renamed, A));
+        assertEquals(1, count(renamed, B));
+        // A redeemer that is neither is carried unchanged; to itself is the identity.
+        assertSame(call, ScriptContexts.runtimeRedeemer(call, OTHER, B));
+        assertEquals(ctx, ScriptContexts.retargetWithRuntime(ctx, A, A.clone()), "to itself is the identity (#253 C132)");
+    }
+
+    /**
+     * #245 r4 C117 (Codex's case): an Approvals-shaped redeemer is retargeted only in its authorisation role, the redeemer of
+     * a Rewarding purpose of a script this transaction withdraws from. A Minting look-alike, and a Rewarding redeemer of a
+     * script not withdrawn from, keep the policy (so the leg refuses them as untranslated, never renames them).
+     */
+    @Test
+    void retargetWithRuntime_approvals_onlyInTheirAuthorisationRole() {
+        PlutusData approvals = PlutusData.constr(0, new PlutusData.ListData(List.of(
+                PlutusData.constr(0, PlutusData.bytes(A), PlutusData.bytes(new byte[32]), PlutusData.integer(3)))));
+        var gov = new org.julclang.ledger.Credential.ScriptCredential(new org.julclang.ledger.ScriptHash(OTHER));
+        PlutusData lookAlike = ScriptContextTestBuilder.minting(new PolicyId(A))
+                .redeemerEntry(new org.julclang.ledger.ScriptPurpose.Minting(new PolicyId(OTHER)), approvals).buildPlutusData();
+        assertEquals(1, count(redeemers(ScriptContexts.retargetWithRuntime(lookAlike, A, B)), A), "a Minting look-alike is not renamed");
+        PlutusData notWithdrawn = ScriptContextTestBuilder.minting(new PolicyId(A))
+                .redeemerEntry(new org.julclang.ledger.ScriptPurpose.Rewarding(gov), approvals).buildPlutusData();
+        assertEquals(1, count(redeemers(ScriptContexts.retargetWithRuntime(notWithdrawn, A, B)), A), "no withdrawal, no authorisation role");
+        PlutusData approving = ScriptContextTestBuilder.minting(new PolicyId(A)).withdrawal(gov, BigInteger.ZERO)
+                .redeemerEntry(new org.julclang.ledger.ScriptPurpose.Rewarding(gov), approvals).buildPlutusData();
+        PlutusData moved = redeemers(ScriptContexts.retargetWithRuntime(approving, A, B));
+        assertEquals(0, count(moved, A));
+        assertEquals(1, count(moved, B));
+        // The script's own redeemer, shaped as Approvals, evaluated as a Minting: kept.
+        PlutusData own = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(approvals).buildPlutusData();
+        assertEquals(approvals, ((PlutusData.ConstrData) ScriptContexts.retargetWithRuntime(own, A, B)).fields().get(1));
+    }
+
+    static PlutusData redeemers(PlutusData context) {
+        return ((PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(0)).fields().get(9);
+    }
+
+    /**
+     * #245 r1 (#253's retarget rules carried to the runtime's positions): a call redeemer's wire value out of ledger order is
+     * not re-sorted: naming the script as a policy it is refused, else it is carried as it is (a token name is not renamed).
+     */
+    @Test
+    void retargetWithRuntime_wireValuesNeverResorted() {
+        PlutusData one = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[]{1}), PlutusData.integer(1))));
+        byte[] high = StateHarness.fill(28, 0xFF);
+        PlutusData unsortedNamingA = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(high), one), new PlutusData.Pair(PlutusData.bytes(A), one)));
+        PlutusData ctxA = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(PlutusData.constr(1, PlutusData.integer(3), unsortedNamingA)).buildPlutusData();
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retargetWithRuntime(ctxA, A, B));
+        PlutusData nameA = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(A), PlutusData.integer(1))));
+        PlutusData unsortedNameOnly = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(high), nameA), new PlutusData.Pair(PlutusData.bytes(OTHER), one)));
+        PlutusData ctxName = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(PlutusData.constr(1, PlutusData.integer(3), unsortedNameOnly)).buildPlutusData();
+        var r = (PlutusData.ConstrData) ((PlutusData.ConstrData) ScriptContexts.retargetWithRuntime(ctxName, A, B)).fields().get(1);
+        assertEquals(unsortedNameOnly, r.fields().get(1), "not re-sorted, and a token name is not renamed");
+    }
+
+    /**
+     * #234 r13 C194 (on M2): a call redeemer of any constructor tag (2^31, 2^40: opaque data) is read by its full tag: its
+     * wire value naming the script is renamed and the tag kept, never an ArithmeticException of the Approvals check.
+     */
+    @Test
+    void retargetWithRuntime_aRedeemerOfAnyTag_isReadWhole() {
+        PlutusData one = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[]{1}), PlutusData.integer(1))));
+        PlutusData namingA = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(A), one)));
+        for (BigInteger tag : List.of(BigInteger.ONE.shiftLeft(31), BigInteger.ONE.shiftLeft(40))) {
+            PlutusData redeemer = new PlutusData.ConstrData(tag, List.of(PlutusData.integer(3), namingA));
+            PlutusData ctx = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(redeemer).buildPlutusData();
+            var r = (PlutusData.ConstrData) ((PlutusData.ConstrData) ScriptContexts.retargetWithRuntime(ctx, A, B)).fields().get(1);
+            assertEquals(tag, r.constructorTag(), "the tag kept whole");
+            assertEquals(new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(B), one))), r.fields().get(1), "the wire value renamed");
+            PlutusData empty = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(new PlutusData.ConstrData(tag, List.of())).buildPlutusData();
+            assertEquals(new PlutusData.ConstrData(tag, List.of()),
+                    ((PlutusData.ConstrData) ScriptContexts.retargetWithRuntime(empty, A, B)).fields().get(1));
+        }
+    }
+
+    /**
      * #253 V602: a value out of ledger order is never re-sorted. Naming the script as a policy, it is refused: whether it is
      * in order depends on the hash's bytes, so no context of the other script has the same malformation. Not naming it, it
      * is carried as it is.

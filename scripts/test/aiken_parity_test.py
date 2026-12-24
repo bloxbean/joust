@@ -29,7 +29,13 @@ def raw(who):
             ' alone in a D12 refuse-more class; 0 problems\n'
             + ''.join(f'[aiken {who}]   raw list {l}: 100 edits, 99 equal, 0 accepted by Aiken alone, 1 refused by Aiken alone\n' for l in LISTS)
             + f'[aiken {who}] raw coverage: 40 expected arms of 7 contracts (from their descriptions), 40 covered, 0 missing\n'
-            + ''.join(f'[aiken {who}]   raw arm kind {k} list {l}: 50 edits\n' for k in ('MINT', 'SPEND') for l in LISTS))
+            + ''.join(f'[aiken {who}]   raw arm kind {k} list {l}: 50 edits\n' for k in ('MINT', 'SPEND') for l in LISTS)
+            + (NESTED if who == 'leg' else ''))
+
+
+# #245 r2 C97: the leg's nested redeemer lists.
+NESTED = ('[aiken leg]   raw list redeemer values: 40 edits, 40 equal, 0 accepted by Aiken alone, 0 refused by Aiken alone\n'
+          '[aiken leg] raw nested: approvals 12 edits (3 malformed after the match), sends 20 (4), deposits out 6 (2), deposits in 9 (2)\n')
 
 
 RULE9 = '[aiken parity] rule 9: 49 reader sites, 49 allow-list entries, 0 problems\n'
@@ -53,16 +59,45 @@ def suite(directory, name, tests=1, failures=0, skipped=0, out='', file=None, ca
 
 
 class ParityTest(unittest.TestCase):
-    def run_with(self, overrides=None, traced=False, mutants=True, out=LEGS + MUTANTS + SITES):
+    # #245 r7 C232: the mutation test's own case, which must have run and passed in a run with mutants.
+    MUTATION_CASES = {'everyAikenCheckIsKilledBySomeScenario()': 'ran', 'literalFalseProof_holdsOnCoinsAndDex_andOnNothingElse()': 'ran'}
+
+    def run_with(self, overrides=None, traced=False, mutants=True, out=LEGS + MUTANTS + SITES, m2=False, m1=False):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root) / 'examples/dsl-aiken/build/test-results/test'
             d.mkdir(parents=True)
             for name in check.NEED:
-                kw = (overrides or {}).get(name, {})
+                kw = (overrides or {}).get(name, {} if name != 'AikenMutationTest' else {'cases': self.MUTATION_CASES})
                 if kw is None:
                     continue
-                suite(d, name, out=out if name == 'AikenParityTest' else '', **kw)
-            return check.check_parity(root, traced=traced, mutants=mutants)[0]
+                suite(d, 'state.examples.dsl.' + name if name == 'AikenMutationTest' else name, out=out if name == 'AikenParityTest' else '', **kw)
+            return check.check_parity(root, traced=traced, mutants=mutants, m2=m2, m1=m1)[0]
+
+    def test_theM1OnlyRun_needsTheMutationTest_scopeM1_andOnlyTheM2OnlySkips(self):
+        # #245 r7 C232 (Codex): the M1-only step's gate: everyAikenCheckIsKilledBySomeScenario ran and passed, the run
+        # printed one 'scope: M1' line, and only the two M2-only checks skipped.
+        m1 = '[aiken mutants] scope: M1, 23 contracts (0 on the toolchain\'s four-way tests), 9 support modules\n'
+        m2only = dict(self.MUTATION_CASES, **{'typedOnlyAddressHelpers_takeOnlyDecodedInputs()': 'skipped',
+                                              'adapterReachability_crossesSupportModules()': 'skipped'})
+        ok = {'AikenMutationTest': {'cases': m2only}}
+        self.assertEqual([], self.run_with(ok, out=LEGS + MUTANTS + SITES + m1, m1=True))
+        # Without --m1 those skips fail (the M2 runs skip nothing).
+        self.assertTrue(any('skipped' in p for p in self.run_with(ok, out=LEGS + MUTANTS + SITES + m1)))
+        # The scope: missing, M1+M2, or two lines.
+        self.assertTrue(any('scope lines' in p for p in self.run_with(ok, m1=True)))
+        both = '[aiken mutants] scope: M1+M2, 39 contracts, 16 support modules\n'
+        self.assertTrue(any('scope lines' in p for p in self.run_with(ok, out=LEGS + MUTANTS + SITES + both, m1=True)))
+        self.assertTrue(any('scope lines' in p for p in self.run_with(ok, out=LEGS + MUTANTS + SITES + m1 + m1, m1=True)))
+        # The mutation test skipped by its assumption, failed, or missing.
+        for state in ('skipped', 'failed'):
+            cases = dict(m2only, **{'everyAikenCheckIsKilledBySomeScenario()': state})
+            self.assertTrue(any('everyAikenCheckIsKilledBySomeScenario() did not run and pass' in p
+                                for p in self.run_with({'AikenMutationTest': {'cases': cases}}, out=LEGS + MUTANTS + SITES + m1, m1=True)), state)
+        gone = {k: v for k, v in m2only.items() if not k.startswith('every')}
+        self.assertTrue(any('not reported' in p for p in self.run_with({'AikenMutationTest': {'cases': gone}}, out=LEGS + MUTANTS + SITES + m1, m1=True)))
+        # Another test's skip is still a problem in the M1 run.
+        other = dict(m2only, **{'somethingElse()': 'skipped'})
+        self.assertTrue(any('somethingElse' in p for p in self.run_with({'AikenMutationTest': {'cases': other}}, out=LEGS + MUTANTS + SITES + m1, m1=True)))
 
     def test_aCompleteRun_passes(self):
         self.assertEqual([], self.run_with())
@@ -118,12 +153,29 @@ class ParityTest(unittest.TestCase):
             suite(d, 'ProbeAikenTest', file='TEST-again.xml')
             self.assertTrue(any('twice' in p for p in check.check_parity(root)[0]))
 
+    def test_anM2Run_needsItsScopeAndEveryM2ContractReached(self):
+        rows = '; '.join(f"{c} 1 tests/10 evaluations" for c in sorted(check.M2_CONTRACTS))
+        scope = '[aiken mutants] scope: M1+M2, 39 contracts, 16 support modules\n'
+        base = f'[aiken mutants] four-way scenarios (toolchain), unmutated: {rows}\n'
+        self.assertEqual([], self.run_with(out=LEGS + MUTANTS + SITES + scope + base, m2=True))
+        self.assertEqual([], self.run_with(out=LEGS + MUTANTS + SITES + scope + base))
+        self.assertTrue(any('did not run' in p for p in self.run_with(out=LEGS + MUTANTS + SITES + base, m2=True)))
+        self.assertTrue(any('did not run' in p for p in self.run_with(out=LEGS + MUTANTS + SITES + '[aiken mutants] scope: M1\n' + base, m2=True)))
+        self.assertTrue(any('baseline' in p for p in self.run_with(out=LEGS + MUTANTS + SITES + scope, m2=True)))
+        for bad in ('Coins 0 tests/10 evaluations', 'Coins 1 tests/0 evaluations', ''):
+            b = base.replace('Coins 1 tests/10 evaluations', bad)
+            self.assertTrue(any("['Coins']" in p for p in self.run_with(out=LEGS + MUTANTS + SITES + scope + b, m2=True)), bad)
+        # An M2 run's survivors are held to the M1 rule: every one listed as equivalent.
+        self.assertTrue(any('not listed' in p for p in self.run_with(out=LEGS + SITES + MUTANTS.replace('(40 equivalent)', '(39 equivalent)')
+                                                                    + scope + base, m2=True)))
+
     def test_bothBuilds_needComparedClassesAndSites(self):
         # #230 review round 4 (D7): the default build traces the require keys too.
         for traced in (False, True):
             self.assertEqual([], self.run_with(traced=traced, out=LEGS + MUTANTS + SITES))
             self.assertTrue(any('.jsc site' in p for p in self.run_with(traced=traced, out=LEGS + MUTANTS)))
             self.assertTrue(any('trace class' in p for p in self.run_with(traced=traced, out=LEGS.replace('60 trace', '0 trace') + MUTANTS + SITES)))
+
 
     def test_d10_needsItsLine_everyGroupKilledByAVerdict_andNoProblem(self):
         self.assertTrue(any('D10 line' in p for p in self.run_with(out=LEGS + MUTANTS.splitlines(True)[0])))
@@ -273,6 +325,25 @@ class LegTest(unittest.TestCase):
         self.assertTrue(any('accepted by the Aiken' in p for p in self.leg(out=self.OUT.replace('0 accepted by the Aiken', '1 accepted by the Aiken'))))
 
 
+    def test_theNestedRedeemerLists_areGatedOnTheLeg(self):
+        # #245 r2 C97: redeemer values, approvals and registry claims, each with a malformed element after the first.
+        values = '[aiken leg]   raw list redeemer values: 40 edits'
+        nested = '[aiken leg] raw nested: approvals 12 edits (3 malformed after the match), sends 20 (4), deposits out 6 (2), deposits in 9 (2)'
+        self.assertEqual([], self.leg())
+        self.assertTrue(any('redeemer values' in p for p in self.leg(out=self.OUT.replace(values, values.replace('40 edits', '0 edits')))))
+        self.assertTrue(any('nested-list line' in p for p in self.leg(out=self.OUT.replace(nested, ''))))
+        self.assertTrue(any('approvals' in p for p in self.leg(out=self.OUT.replace(nested, nested.replace('approvals 12', 'approvals 0')))))
+        self.assertTrue(any('approvals' in p for p in self.leg(out=self.OUT.replace(nested, nested.replace('(3 malformed', '(0 malformed')))))
+        # #245 r4 C120: outgoing claims (sends and deposits made, together) and incoming deposits, each gated.
+        no_out = nested.replace('sends 20 (4)', 'sends 0 (0)').replace('deposits out 6 (2)', 'deposits out 0 (0)')
+        self.assertTrue(any('outgoing' in p for p in self.leg(out=self.OUT.replace(nested, no_out))))
+        none_after = nested.replace('sends 20 (4)', 'sends 20 (0)').replace('deposits out 6 (2)', 'deposits out 6 (0)')
+        self.assertTrue(any('outgoing' in p for p in self.leg(out=self.OUT.replace(nested, none_after))))
+        self.assertEqual([], self.leg(out=self.OUT.replace(nested, nested.replace('sends 20 (4)', 'sends 0 (0)'))), "deposits made alone")
+        self.assertTrue(any('incoming' in p for p in self.leg(out=self.OUT.replace(nested, nested.replace('deposits in 9 (2)', 'deposits in 0 (0)')))))
+        self.assertTrue(any('incoming' in p for p in self.leg(out=self.OUT.replace(nested, nested.replace('deposits in 9 (2)', 'deposits in 9 (0)')))))
+        self.assertTrue(any('nested-list line' in p for p in self.leg(out=self.OUT.replace(nested, nested.replace(', deposits in 9 (2)', '')))))
+
     def test_theToolchainParity_isRequired(self):
         self.assertTrue(any('AikenToolchainParityTest did not run' in p for p in self.leg(parity=None)))
         self.assertTrue(any('AikenToolchainParityTest' in p for p in self.leg(parity={'skipped': 1})))
@@ -292,6 +363,7 @@ class FiveWayTest(unittest.TestCase):
                   'savedReplays_neverCountAsGeneratedSeedCoverage()': 'ran',
                   'overlappingRunsOfOneProgram_countOnlyTheirOwnContexts()': 'ran',
                   'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()': 'ran',
+                  'illTypedVectors_judgedByTheSharedDecisions_intoTheFiveWayGate()': 'ran',
                   '[1] plan=control-seed-11.plan': 'ran'}
 
     def five(self, line=LINE, corpus=CORPUS, drop=(), untr=UNTR, regression=REGRESSION, **kw):
@@ -373,7 +445,9 @@ class FiveWayTest(unittest.TestCase):
         c171 = dict(self.REGRESSION, **{'savedReplays_neverCountAsGeneratedSeedCoverage()': 'skipped'})
         self.assertTrue(any('savedReplays_neverCountAsGeneratedSeedCoverage() did not run' in p for p in self.five(regression=c171)))
         # #242 r13: the C200 and C202 regressions must have run too (skipped or missing fails).
-        for must in ('overlappingRunsOfOneProgram_countOnlyTheirOwnContexts()', 'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()'):
+        # #245 r7 C230: and the ill-typed vectors' judging regression.
+        for must in ('overlappingRunsOfOneProgram_countOnlyTheirOwnContexts()', 'seedCoverageGate_rejectsOverflowAndNonPositiveCounts()',
+                     'illTypedVectors_judgedByTheSharedDecisions_intoTheFiveWayGate()'):
             self.assertTrue(any(must + ' did not run' in p for p in self.five(regression=dict(self.REGRESSION, **{must: 'skipped'}))), must)
             gone = {k: v for k, v in self.REGRESSION.items() if k != must}
             self.assertTrue(any(must + ' did not run' in p for p in self.five(regression=gone)), must)
