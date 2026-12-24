@@ -155,6 +155,9 @@ class ParityTest(unittest.TestCase):
                 problems = self.run_with(out=out)
                 self.assertTrue(any('summar' in p for p in problems), (extra, problems))
         self.assertIn(good, MUTANTS)
+        # The inventory line ('N mutants: ...') that precedes the summary in every mutation run is no summary.
+        inventory = '[aiken mutants] 332 mutants: 165 validator checks, 93 support-library checks, 53 transition requires\n'
+        self.assertEqual([], self.run_with(out=LEGS + inventory + MUTANTS + SITES))
 
     def test_deferredSurvivors_areReconciledWithThePins(self):
         # #253 r5 C198: 120 deferred against four pins, a count without its survivor lines, a line naming no pin, a pin
@@ -393,6 +396,44 @@ class LegTest(unittest.TestCase):
         self.assertTrue(any('AikenToolchainParityTest did not run' in p for p in self.leg(parity=None)))
         self.assertTrue(any('AikenToolchainParityTest' in p for p in self.leg(parity={'skipped': 1})))
         self.assertTrue(any('AikenToolchainParityTest' in p for p in self.leg(parity={'failures': 1})))
+
+
+class M3NativeTest(unittest.TestCase):
+    # #253 r7 (C218, the coordinator's (a)): the native pass ran and passed, paired evaluations with no mismatch, and the
+    # undescribed constructors are exactly the reviewed set.
+    OUT = ('[aiken native m3] total: 18487 evaluations paired (6104 accepted, 12383 refused; 12078 malformed values); refusals with'
+           ' equal whole trace lists 12378 of 12383 (D12 refuse-more 5, I8 exceptions 0); mismatches 0\n'
+           '[aiken native m3] C218: rule-8 vectors on 30 stakeSelf arms {StakedVault WITHDRAW #0=900}, 1 undescribed constructors\n'
+           '[aiken native m3] C218 UNDESCRIBED CONSTRUCTOR\tStakedVault WITHDRAW #1\n')
+
+    def native(self, out=OUT, present=True, **kw):
+        with tempfile.TemporaryDirectory() as d:
+            if present:
+                suite(Path(d), 'state.toolchain.AikenLegM3NativeTest', out=out, **kw)
+            return check.check_m3_native(d)[0]
+
+    def test_aCleanRun_passes(self):
+        self.assertEqual([], self.native())
+
+    def test_aMissingFailedOrSkippedRun_fails(self):
+        self.assertTrue(any('did not run' in p for p in self.native(present=False)))
+        self.assertTrue(self.native(failures=1))
+        self.assertTrue(self.native(skipped=1))
+        self.assertTrue(self.native(tests=0))
+
+    def test_theUndescribedConstructors_areExactlyTheReviewedSet(self):
+        line = '[aiken native m3] C218 UNDESCRIBED CONSTRUCTOR\tStakedVault WITHDRAW #1\n'
+        extra = '[aiken native m3] C218 UNDESCRIBED CONSTRUCTOR\tStakedVault WITHDRAW #2\n'
+        self.assertTrue(self.native(out=self.OUT.replace(line, '')), 'one missing')
+        self.assertTrue(self.native(out=self.OUT.replace('1 undescribed', '2 undescribed') + extra), 'a new one')
+        self.assertTrue(self.native(out=self.OUT + line), 'listed twice')
+        self.assertTrue(self.native(out=self.OUT.replace('1 undescribed', '2 undescribed')), 'the count disagrees')
+        self.assertTrue(self.native(out=self.OUT.replace('[aiken native m3] C218: rule-8', 'C218: rule-8')), 'no summary line')
+
+    def test_theTotal_needsPairedEvaluationsAndNoMismatch(self):
+        self.assertTrue(self.native(out=self.OUT.replace('mismatches 0', 'mismatches 1')))
+        self.assertTrue(self.native(out=self.OUT.replace('total: 18487', 'total: 0')))
+        self.assertTrue(self.native(out=self.OUT.split('\n', 1)[1]))
 
 
 class FiveWayTest(unittest.TestCase):

@@ -52,8 +52,10 @@ NEED = {'AikenParityTest', 'AikenHashFixtureTest', 'AikenMutationTest', 'M1Vecto
 MUTATION = re.compile(r'^\s*\[aiken mutants\] (\d+) mutants, (\d+) killed, (\d+) survived \((\d+) equivalent'
                       r'(?:, (\d+) deferred to aikenLegM3NativeTest as pinned M3-only, (\d+) unexplained)?\), (\d+) did not compile,'
                       r' (\d+) broken runs\s*$', re.M)
-# #253 r6 C220: the summary's prefix up to 'mutants' and a word boundary, whatever follows (a truncated '300 mutants,').
-MUTATION_START = re.compile(r'\[aiken mutants\] \d+ mutants\b')
+# #253 r6 C220: the summary's prefix up to 'mutants' and a word boundary, whatever follows (a truncated '300 mutants,'),
+# but not the inventory line AikenMutationTest prints first ('332 mutants: 165 validator checks, ...'), the one form with a
+# colon after 'mutants'.
+MUTATION_START = re.compile(r'\[aiken mutants\] \d+ mutants\b(?!:)')
 # #253 r5 C198: a deferred survivor's line (AikenMutationTest: "(deferred: pinned M3-only, <reason>)"), reconciled against the
 # pinned list, the one file both runs read.
 DEFERRED_SURVIVOR = re.compile(r'^\s*\[aiken mutants\]   SURVIVED: (.*) \(deferred: pinned M3-only, (.*)\)\s*$', re.M)
@@ -537,6 +539,46 @@ def check_leg(root):
                       + raw_summary)
 
 
+# #253 r7 (C218, the coordinator's (a)): the redeemer constructors the M3 native replay evaluated that no description arm
+# names, each refused by both validators on every evaluation (so no rule-8 base exists). Matched as an exact set: a new
+# one needs review. StakedVault WITHDRAW #1: JscV2M3cAttackTest's "Rewards under constructor 1".
+EXPECTED_UNDESCRIBED_M3 = ['StakedVault WITHDRAW #1']
+UNDESCRIBED = re.compile(r'^\s*\[aiken native m3\] C218 UNDESCRIBED CONSTRUCTOR\t(.+?)\s*$', re.M)
+UNDESCRIBED_COUNT = re.compile(r'^\s*\[aiken native m3\] C218: rule-8 vectors on (\d+) stakeSelf arms .*, (\d+) undescribed constructors\s*$', re.M)
+NATIVE_TOTAL = re.compile(r'^\s*\[aiken native m3\] total: (\d+) evaluations paired .*; mismatches (\d+)\s*$', re.M)
+
+
+def check_m3_native(directory):
+    """The problems of one aikenLegM3NativeTest run (its result directory), and a one-line summary."""
+    try:
+        s = suites(directory)
+    except ValueError as e:
+        return [str(e)], "aikenLegM3NativeTest: ambiguous reports"
+    t = s.get('org.julclang.state.toolchain.AikenLegM3NativeTest')
+    if t is None:
+        return [f"aikenLegM3NativeTest did not run (no results in {directory})"], "aikenLegM3NativeTest: no results"
+    tests, failed, skipped, out = t
+    problems = []
+    if tests == 0 or failed or skipped:
+        problems.append(f"AikenLegM3NativeTest: {tests} tests, {failed} failed, {len(skipped)} skipped")
+    totals = NATIVE_TOTAL.findall(out)
+    if len(totals) != 1:
+        problems.append(f"the native total line: {len(totals)} found, not one")
+    elif int(totals[0][0]) == 0 or int(totals[0][1]) != 0:
+        problems.append(f"the native pass: {totals[0][0]} evaluations paired, {totals[0][1]} mismatches")
+    listed = UNDESCRIBED.findall(out)
+    counts = UNDESCRIBED_COUNT.findall(out)
+    if len(counts) != 1:
+        problems.append(f"the C218 summary line: {len(counts)} found, not one")
+    elif int(counts[0][0]) == 0 or int(counts[0][1]) != len(listed):
+        problems.append(f"C218: {counts[0][0]} stakeSelf arms, {counts[0][1]} undescribed constructors counted, {len(listed)} listed")
+    if sorted(listed) != sorted(EXPECTED_UNDESCRIBED_M3):
+        problems.append(f"C218: the undescribed constructors {sorted(listed)} are not exactly the reviewed {sorted(EXPECTED_UNDESCRIBED_M3)}")
+    return problems, (f"aikenLegM3NativeTest: {tests} tests, {failed} failed, {len(skipped)} skipped; "
+                      + (f"{totals[0][0]} evaluations paired, {totals[0][1]} mismatches; " if len(totals) == 1 else "")
+                      + f"undescribed constructors {sorted(listed)}")
+
+
 def check_milestone_exit(root):
     """#226 F22: at a milestone's exit every pending list is empty."""
     problems, lists = [], 0
@@ -559,6 +601,11 @@ def main(argv):
         problems, summary = check_leg(root)
     elif '--five-way' in argv:
         problems, summary = check_five_way(root)
+    elif '--m3-native' in argv:
+        i = argv.index('--m3-native')
+        d = argv[i + 1] if i + 1 < len(argv) and not argv[i + 1].startswith('--') else os.path.join(
+            root, 'julc-state-toolchain/build/test-results/aikenLegM3NativeTest')
+        problems, summary = check_m3_native(d)
     else:
         if '--m1' in argv and ('--m2' in argv or '--no-mutants' in argv):
             print("::error::--m1 is the M1 mutants alone: not with --m2 or --no-mutants")
