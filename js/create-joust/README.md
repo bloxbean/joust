@@ -10,6 +10,7 @@ npm create joust@latest my-app                                      # a Node scr
 npm create joust@latest my-app -- --lang java                       # the contract in Java
 npm create joust@latest my-app -- --template web                    # a browser page with wallets
 npm create joust@latest my-app -- --template web --lang java
+npm create joust@latest my-app -- --onchain aiken                   # the validator built with Aiken (.jsc only)
 ```
 
 | Option | Values | Default |
@@ -17,6 +18,7 @@ npm create joust@latest my-app -- --template web --lang java
 | `[dir]` | the directory to create, new or empty; the new `package.json` takes its `name` from it | `joust-app` |
 | `--template`, `-t` | `node`: a Node script (`index.js`) that deploys and calls the contract<br>`web`: a browser page with CIP-30 wallets | `node` |
 | `--lang`, `-l` | `jsc`: the contract in JOUST's `.jsc` language, a preview (`contracts/app/Counter.jsc`, with its ABI manifest `Counter.abi.json`)<br>`java`: the contract in Java (`contracts/app/Counter.java`) | `jsc` |
+| `--onchain` | `julc`: the validator compiled by JuLC<br>`aiken`: the validator generated as an Aiken project and compiled by the pinned Aiken compiler (`@aiken-lang/aiken` 1.1.23, a dev dependency with `@julclang/joust-aiken`, installed by `npm install`; `.jsc` contracts only; ADR-0026). The client, the description and the commands are the same | `julc` |
 
 With `npm create`, options go after `--`. Both languages give the same contract: `joust build` generates the same
 description and the same JavaScript client from either, so `index.js`, the page and the test are the same too.

@@ -828,11 +828,13 @@ jobs:
           # #130 r1 (design D3): migrate was removed with .jsc v1 (#111); M5d's fmt and write-regular run here.
           # #254 C153: the npm build's Aiken step (aiken, pairing) and its end-to-end build (aiken-build: the Aiken engine
           # packed above and the compiler installed above, required: a missing one fails, never skips). dev-vite: joust dev
-          # with the project's Vite (#254 C168), which only setup-js installs.
-          (cd js/joust && JOUST_AIKEN_REQUIRED=true ../../scripts/node-test.sh joust --test-concurrency=1 test/abi.test.js test/cold-engine.test.js test/coverage-cli.test.js test/explore.test.js test/scenario-cli.test.js \
+          # with the project's Vite (#254 C168), which only setup-js installs. #254 V710: manifest (C174's mirror of the runtime
+          # engine's ProgramManifest), required: a missing fixture or engine fails. V711: a hung file fails by name after 15
+          # minutes (aiken-build's C147 case takes about 4 minutes in CI), not at the job's timeout.
+          (cd js/joust && JOUST_AIKEN_REQUIRED=true JOUST_MANIFEST_REQUIRED=true ../../scripts/node-test.sh joust --test-concurrency=1 --test-timeout=900000 test/abi.test.js test/cold-engine.test.js test/coverage-cli.test.js test/explore.test.js test/scenario-cli.test.js \
             test/fmt.test.js test/libraries.test.js test/offline-ledger.test.js test/record-transitions.test.js test/sources.test.js test/visualize.test.js test/worker-limits.test.js \
-            test/write-regular.test.js test/aiken.test.js test/aiken-build.test.js test/pairing.test.js test/dev-vite.test.js)
-          (cd js/joust-runtime && ../../scripts/node-test.sh joust-runtime --test-concurrency=1 test/compat.test.js \
+            test/write-regular.test.js test/aiken.test.js test/aiken-build.test.js test/pairing.test.js test/dev-vite.test.js test/manifest.test.js)
+          (cd js/joust-runtime && ../../scripts/node-test.sh joust-runtime --test-concurrency=1 --test-timeout=900000 test/compat.test.js \
             test/exnref.test.js test/keyed-window.test.js test/manifest.test.js test/messages.test.js \
             test/mirror.test.js test/mpf.test.js test/reference-scripts.test.js)
 
