@@ -13,6 +13,21 @@ import static org.junit.jupiter.api.Assertions.*;
  * {@link AikenMutationTest#literalFalseProof_holdsOnCoinsAndDex_andOnNothingElse}.
  */
 class LiteralFalseProofTest {
+    /** #253 r11 C380: the walk takes every .ak file under the root but build/, in any directory, and marks every link. */
+    @Test
+    void files_walkTheWholeRoot_butItsBuildOutput(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+        for (String f : List.of("lib/a.ak", "env/default.ak", "notes/deep/n.ak", "validators/v.ak", "build/packages/x/lib/s.ak", "aiken.toml", "README.md")) {
+            var p = root.resolve(f);
+            java.nio.file.Files.createDirectories(p.getParent());
+            java.nio.file.Files.writeString(p, "pub fn f() { True }\n");
+        }
+        java.nio.file.Files.createSymbolicLink(root.resolve("lib/l.ak"), root.resolve("lib/a.ak"));
+        java.nio.file.Files.createSymbolicLink(root.resolve("linked"), root.resolve("notes"));
+        assertEquals(List.of("<symlink> lib/l.ak", "<symlink> linked", "aiken.toml", "env/default.ak", "lib/a.ak", "notes/deep/n.ak", "validators/v.ak"),
+                List.copyOf(LiteralFalseProof.files(root).keySet()));
+        assertThrows(AikenMutationTest.Unprovable.class, () -> LiteralFalseProof.provedReach(LiteralFalseProof.files(root), "f"), "not the pinned project");
+    }
+
     @Test
     void regions_areEveryTopLevelItem_constantsAndCodeAfterTheTestsMarkerIncluded() {
         String text = "use joust/instance\n\nconst c = instance.f\n\n/// doc\npub fn g() {\n  c(1)\n}\n\n// ---- tests\n\npub fn h() { g() }\n\ntest t() { h() }\n";

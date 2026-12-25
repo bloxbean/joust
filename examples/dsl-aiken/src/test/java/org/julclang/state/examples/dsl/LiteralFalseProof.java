@@ -22,9 +22,11 @@ import java.util.stream.Stream;
  * #253 r10 C367 (the coordinator's ruling): the literal-False proof, over-approximating by construction. It resolves no
  * scope and parses no expression:
  * <ul>
- *   <li><b>Files.</b> Every {@code .ak} file under the kept project's {@code lib/} and {@code validators/}, recursively,
- *   must be a pinned one ({@link #SUPPORT_FILES}, and each built contract's validator, {@code types.ak} and
- *   {@code transitions.ak}, {@link #CONTRACT_MODULES}); any other file fails the proof.</li>
+ *   <li><b>Files.</b> Every {@code .ak} file under the kept project's root, recursively, in any directory but the root's
+ *   {@code build/} (Aiken also compiles {@code env/}, #253 r11 C380), must be a pinned one ({@link #SUPPORT_FILES}, and
+ *   each built contract's validator, {@code types.ak} and {@code transitions.ak}, {@link #CONTRACT_MODULES}); any other
+ *   file, a missing one or a symbolic link anywhere fails the proof. {@code aiken.toml} must be the pinned one
+ *   ({@link #PINNED_TOML}), so no field of it can add a source or change what is compiled.</li>
  *   <li><b>Regions.</b> Each file's code (comments and literal contents blanked, {@link AikenMutationTest#code}) is cut
  *   into its top-level regions at every line that starts with a top-level keyword ({@code use}, {@code fn},
  *   {@code const}, {@code type}, {@code test}, {@code bench}, {@code validator}, after {@code pub}/{@code opaque}):
@@ -113,19 +115,64 @@ final class LiteralFalseProof {
 
     /** The project's {@code .ak} files under {@code lib/} and {@code validators/}, by relative path, recursively. */
     static Map<String, String> files(Path project) {
+        // #253 r11 C380: the whole project root (Aiken compiles env/ too), but the root's build output; a symbolic link is
+        // an entry of its own (never followed), which no pinned set holds; aiken.toml is an entry too.
         var out = new TreeMap<String, String>();
-        for (String dir : List.of("lib", "validators")) {
-            Path root = project.resolve(dir);
-            if (!Files.isDirectory(root)) continue;
-            try (Stream<Path> s = Files.walk(root)) {
-                for (Path f : s.filter(p -> Files.isRegularFile(p) && p.toString().endsWith(".ak")).toList()) {
-                    out.put(project.relativize(f).toString().replace('\\', '/'), Files.readString(f, StandardCharsets.UTF_8));
-                }
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
+        Path build = project.resolve("build");
+        try (Stream<Path> s = Files.walk(project)) {
+            for (Path f : s.filter(p -> !p.equals(project) && !p.startsWith(build)).toList()) {
+                String rel = project.relativize(f).toString().replace('\\', '/');
+                if (Files.isSymbolicLink(f)) out.put(SYMLINK + rel, "");
+                else if (Files.isRegularFile(f) && (rel.endsWith(".ak") || rel.equals(TOML))) out.put(rel, Files.readString(f, StandardCharsets.UTF_8));
             }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
         return out;
+    }
+
+    /** The marker of a symbolic link among {@link #files} (no pinned file starts with it). */
+    static final String SYMLINK = "<symlink> ";
+    static final String TOML = "aiken.toml";
+
+    /**
+     * The generated aiken.toml, its whole-line comments and blank lines left out (the same in both builds; the trace
+     * level is a command-line flag). Any other text (a field, a dependency or a source more or changed) fails the proof.
+     */
+    static final String PINNED_TOML = String.join("\n", "name = \"joust/contracts\"", "version = \"0.0.0\"", "compiler = \"v1.1.23\"",
+            "plutus = \"v3\"", "[[dependencies]]", "name = \"aiken-lang/stdlib\"", "version = \"v3.0.0\"", "source = \"github\"", "[config]");
+
+    static String toml(String text) {
+        var out = new ArrayList<String>();
+        for (String line : text.split("\n", -1)) {
+            String t = line.strip();
+            if (!t.isEmpty() && !t.startsWith("#")) out.add(t);
+        }
+        return String.join("\n", out);
+    }
+
+    /**
+     * #253 r11 C380: why {@code files} is not the pinned project (its file set, its aiken.toml), or null. {@link #provedReach}
+     * and {@link #reliefProblem} prove nothing on any other.
+     */
+    static String projectProblem(Map<String, String> files) {
+        var expected = expectedFiles();
+        if (!files.keySet().equals(expected)) {
+            var more = new TreeSet<>(files.keySet());
+            more.removeAll(expected);
+            var less = new TreeSet<>(expected);
+            less.removeAll(files.keySet());
+            return "the files are not the pinned ones (more " + more + ", missing " + less + ")";
+        }
+        if (!toml(files.get(TOML)).equals(PINNED_TOML)) return "aiken.toml is not the pinned one: " + toml(files.get(TOML)).replace("\n", " | ");
+        return null;
+    }
+
+    /** {@link #reach} on the pinned project only: on any other, nothing is proved. */
+    static Reach provedReach(Map<String, String> files, String target) {
+        String why = projectProblem(files);
+        if (why != null) throw new AikenMutationTest.Unprovable(why);
+        return reach(files, target);
     }
 
     /** The files a built contract's module owns: its validator, and its types and transitions. */
@@ -138,6 +185,7 @@ final class LiteralFalseProof {
         var out = new TreeSet<String>();
         for (String f : SUPPORT_FILES) out.add("lib/joust/" + f + ".ak");
         for (String m : CONTRACT_MODULES) out.addAll(contractFiles(m));
+        out.add(TOML);
         return out;
     }
 
@@ -201,6 +249,7 @@ final class LiteralFalseProof {
         var modules = new TreeSet<String>();
         for (String f : files.keySet()) if (f.startsWith("validators/") && f.endsWith(".ak")) modules.add(f.substring("validators/".length(), f.length() - 3));
         for (var e : files.entrySet()) {
+            if (!e.getKey().endsWith(".ak")) continue;
             Matcher m = USE.matcher(AikenMutationTest.code(e.getValue()));
             while (m.find()) {
                 if (modules.contains(m.group(1))) return e.getKey() + " imports the validator module " + m.group(1)
@@ -234,7 +283,9 @@ final class LiteralFalseProof {
         String imported = validatorImport(files);
         if (imported != null) throw new AikenMutationTest.Unprovable(imported);
         var all = new ArrayList<Region>();
-        files.forEach((f, t) -> all.addAll(regions(f, t)));
+        files.forEach((f, t) -> {
+            if (f.endsWith(".ak")) all.addAll(regions(f, t));
+        });
         var names = new TreeSet<String>(List.of("*|" + target));
         var words = new LinkedHashMap<Region, Set<String>>();
         for (Region r : all) words.put(r, words(r.text()));
@@ -285,14 +336,8 @@ final class LiteralFalseProof {
      */
     static String reliefProblem(Map<String, String> files) {
         try {
-            var expected = expectedFiles();
-            if (!files.keySet().equals(expected)) {
-                var more = new TreeSet<>(files.keySet());
-                more.removeAll(expected);
-                var less = new TreeSet<>(expected);
-                less.removeAll(files.keySet());
-                return "the files are not the pinned ones (more " + more + ", missing " + less + ")";
-            }
+            String project = projectProblem(files);
+            if (project != null) return project;
             Reach reach = reach(files, TARGET);
             var lib = librarySites(reach);
             if (!lib.equals(PINNED_LIBRARY_SITES)) return "the support library's sites are not the pinned ones: " + diff(PINNED_LIBRARY_SITES, lib);

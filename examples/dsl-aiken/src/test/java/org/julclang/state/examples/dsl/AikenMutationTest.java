@@ -924,6 +924,18 @@ class AikenMutationTest {
         probes.put("a validator importing a name from coins", unqualified);
         String txs = LiteralFalseProof.CONTRACTS_DIR + "/wards/transitions.ak";
         probes.put("a library module importing a validator module", edit(files, txs, files.get(txs), "use dex\n" + files.get(txs)));
+        // #253 r11 C380 (Fable's probe): Aiken compiles env/*.ak too; a wrapper there, imported by Coins, claims nothing.
+        var env = new TreeMap<>(files);
+        env.put("env/default.ak", "use cardano/address.{Address}\nuse cardano/assets.{PolicyId}\nuse joust/instance\n\n"
+                + "pub fn dest_true(address: Address, policy: PolicyId) -> Bool {\n  instance.is_state_address_of(address, policy, True)\n}\n");
+        env.put(coins, "use env\n" + files.get(coins) + "\nfn x(i, policy) {\n  env.dest_true(i.output.address, policy)\n}\n");
+        probes.put("r11 an env module imported by Coins", env);
+        var elsewhere = new TreeMap<>(files);
+        elsewhere.put("scripts/extra.ak", "pub fn nothing() {\n  True\n}\n");
+        probes.put("r11 an .ak file in an unexpected directory", elsewhere);
+        var toml = new TreeMap<>(files);
+        toml.put(LiteralFalseProof.TOML, files.get(LiteralFalseProof.TOML) + "\n[[dependencies]]\nname = \"x/y\"\nversion = \"main\"\nsource = \"github\"\n");
+        probes.put("r11 a changed aiken.toml", toml);
         var unknown = new TreeMap<>(files);
         unknown.put("lib/joust/extra.ak", "pub fn nothing() {\n  True\n}\n");
         probes.put("an unpinned file", unknown);
@@ -1402,10 +1414,11 @@ class AikenMutationTest {
                     // contract; and, after the build, whether the mutant changes an M1 contract's compiled script at all.
                     M3_ONLY_SEEN.add(sm.id());
                     // #253 r10 C367: the word-level reach (LiteralFalseProof.reach: every occurrence of a tracked name in every
-                    // region of the project's files); a reach not proved counts as every contract's (no exemption, no relief).
+                    // region of the project's files), r11 C380 on the pinned project only (provedReach: its whole .ak file set
+                    // and aiken.toml); a reach not proved counts as every contract's (no exemption, no relief).
                     List<String> reachedBy;
                     try {
-                        var modules = LiteralFalseProof.reach(lfFiles, sm.fn()).reachedBy();
+                        var modules = LiteralFalseProof.provedReach(lfFiles, sm.fn()).reachedBy();
                         reachedBy = contracts.stream().filter(c -> modules.contains(AikenParityTest.module(c))).toList();
                     } catch (Unprovable e) {
                         reachedBy = List.copyOf(contracts);
