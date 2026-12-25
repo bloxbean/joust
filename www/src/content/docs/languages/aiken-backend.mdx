@@ -1,6 +1,6 @@
 ---
 title: The Aiken backend
-description: Build a .jsc contract's validator with the Aiken compiler instead of JuLC - same clients, same wire format, smaller scripts - and what it builds today.
+description: Build a .jsc contract's validator with the Aiken compiler instead of JuLC (Gradle or npm) - same clients, same wire format, smaller scripts - and what it builds today.
 ---
 
 import { Aside, CardGrid, LinkCard } from '@astrojs/starlight/components';
@@ -16,11 +16,13 @@ JOUST is pre-release software, and the Aiken backend is newer still. It is optio
 now (see [What it builds](#what-it-builds)). A contract outside that subset is refused at build time with `JSC1400`, naming the
 feature. JOUST never falls back to JuLC on its own.
 
-The option is in the Gradle plugin only, for now. The npm toolchain, `joust dev` and the playground always build with
-JuLC.
+It is available in the Gradle plugin and in npm projects (`joust build`, `joust dev`). The playground, pages and page
+workers never build with Aiken: `joust playground` refuses an `"onchain": "aiken"` project.
 </Aside>
 
 ## Turn it on
+
+### Gradle
 
 ```groovy
 plugins { id 'org.julclang.joust' version '<version>' }
@@ -44,6 +46,24 @@ does not depend on them. It runs
 `aiken --version`, which must exit 0 within 30 seconds and print the pinned version. A missing compiler, a wrong
 version or a failing probe fails the build with `JSC1401`. The binary itself is a build input, so replacing it with
 another build of v1.1.23 rebuilds the contracts.
+
+### npm
+
+```bash
+npm create joust@latest my-app -- --onchain aiken
+```
+
+This adds `"onchain": "aiken"` to `joust.config.json`. It also adds two dev dependencies: the compiler,
+`@aiken-lang/aiken@1.1.23`, and the Aiken engine, `@julclang/joust-aiken`, at the project's `@julclang/joust` version.
+The Aiken backend builds `.jsc` contracts only, so `--lang java` is refused with it. To add the backend to an existing
+project, install the two packages with `npm i -D` and add the config line.
+
+`joust build` runs the real binary that `@aiken-lang/aiken` installs, never its launcher script. Don't install it with
+`--ignore-scripts`: its install script fetches the binary. Without the package, `joust build` uses `aiken` on `PATH`,
+which must be the v1.1.23 binary. A missing engine, a missing compiler or another version fails the build with
+`JSC1401` before anything runs. The engine generates the validator and checks the compiler's run as the Gradle build
+does. The Aiken project it compiled is kept in `.joust/aiken/` for audit. Each build record is in the contract's
+`built.onchain` entry of `build/joust/contracts.json` and in `joust.lock.json`.
 
 The Aiken standard library is not downloaded. JOUST ships a vendored copy (aiken-lang/stdlib v3.0.0) and checks its
 tree hash before and after every compile (`JSC1403`). Builds run offline.
@@ -97,6 +117,11 @@ The runtime then loads an Aiken contract's script only from its build:
 - The dev host protocol's verifiers (the page's publication check, its host-result check and the conformance kit's
   reference checker) refuse anchors that are not one build in the same way (`notVerifiable/onchain`). Only the
   contract's own policy is compared, never a shared verifier's hash.
+- `joust dev` checks each Aiken description in `build/joust` against the script beside it before it deploys a build,
+  and serves pages only the checked snapshot. `vite build` checks the bundle it inlines in the same way.
+
+The [reference](https://github.com/bloxbean/joust/blob/main/docs/reference/aiken-backend.md) explains how to audit a build
+step by step, and lists every check made around the compiler.
 
 ## What it builds
 
@@ -146,6 +171,7 @@ refuses past them with `JSC1400` ("nesting too deep" or
 | `build/generated/aiken/lib/<package path>/<contract>/` | The Aiken modules `generateJsc` writes for each contract: `types.ak` and `transitions.ak` |
 | `build/generated/aiken/bindings/<package>.<Contract>.aiken.json` | How each `.jsc` name maps to Aiken (schema `joust.aiken.binding/1`), with each generated file's SHA-256 |
 | `build/aiken/project-<random>/` | The hermetic Aiken project of the last build, assembled by the annotation processor: the validators it generates (`validators/<contract>.ak`), your modules, the support library (`lib/joust/`), the vendored stdlib and Aiken's `plutus.json`. Emptied before each build |
+| `.joust/aiken/project-<random>/` (npm) | The same project for `joust build`: the last successful one is kept, and a failed one is kept and named in the error |
 | `META-INF/joust/onchain/…` | The build records above, in your jar |
 
 JOUST never deletes `build/generated/aiken` recursively. A manifest beside the output, `.joust-aiken-out`, lists the files
@@ -167,7 +193,7 @@ smaller, and most calls cost less CPU and memory. The tables, with the run they 
 
 | Symptom | Cause and fix |
 |---|---|
-| `JSC1401` | No compiler found, or not v1.1.23, or `aiken --version` failed. Install the pinned version, or point `-Pjoust.aiken` at it |
+| `JSC1401` | No compiler found, or not v1.1.23, or `aiken --version` failed. Install the pinned version, or point `-Pjoust.aiken` at it. In an npm project: `@julclang/joust-aiken` or `@aiken-lang/aiken@1.1.23` is missing or at another version, or `@aiken-lang/aiken` was installed without its install script (`npm rebuild @aiken-lang/aiken`) |
 | `JSC1400 … is not supported by the Aiken backend yet` | A feature outside the subset above. Build that contract with `onchain = 'julc'` until the named milestone |
 | `JSC1402` | A `java:` import. Build with `onchain = 'julc'` |
 | `JSC1403` | The vendored stdlib does not match its pinned tree hash: a modified or partial JOUST installation |
@@ -183,4 +209,5 @@ smaller, and most calls cost less CPU and memory. The tables, with the run they 
 <LinkCard title=".jsc guide" description="The language, by example." href="/languages/jsc/" />
 <LinkCard title=".jsc standard library" description="The modules a contract imports, and what each function does." href="/languages/jsc-std/" />
 <LinkCard title="Gradle builds" description="The plugin, its options and the build files by hand." href="/apps/gradle-builds/" />
+<LinkCard title="CLI and projects" description="npm projects: joust build, joust dev and create-joust." href="/apps/cli-and-projects/" />
 </CardGrid>

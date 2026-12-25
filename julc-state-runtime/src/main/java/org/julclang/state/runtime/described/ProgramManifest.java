@@ -34,11 +34,15 @@ import java.util.TreeSet;
  *   "script": "<hash of the unapplied validator script's CBOR bytes>",
  *   "description": "<hash of the description's canonical JSON (CanonicalJson: RFC 8785), UTF-8>",
  *   "inputs": ["target", "shared", "args", "ctx"],
- *   "libraries": { "<fqcn>": "<hash of the library source compiled into the programs, UTF-8>", ... },
+ *   "libraries": { "<fqcn>": "<hash of the library's source as written, UTF-8>", ... },
  *   "substituted": ["org.julclang.state.api.MerkleMaps", "org.julclang.state.api.Require"],
  *   "programs": { "<transition>": { "hash": "<hash of the program's CBOR bytes>", "args": ["$params", "qty"] }, ... }
  * }
  * }</pre>
+ * A library's source as written is the one compiled into the programs, with one exception: a contract built with the
+ * Aiken backend is hashed as generated, with its {@code @OnchainBinding} line, which JuLC does not admit and is given
+ * without (ADR-0026, #254 C140, #242 r8 C160); the line names the binding, not the programs' code. A substituted
+ * library is hashed as its variant.
  * {@code compiler} is read from the {@code CompilerOptions} the toolchain compiled with. {@code programs} names each entry
  * point (the transition, run with the four {@code inputs}) with the layout of its args record, in the description's
  * {@code transitionArgs} vocabulary. {@code substituted} lists the libraries compiled from a transition-program variant

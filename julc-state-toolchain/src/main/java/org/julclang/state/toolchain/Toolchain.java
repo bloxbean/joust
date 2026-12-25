@@ -127,6 +127,130 @@ public final class Toolchain {
     private Toolchain() {
     }
 
+    /** The processor option naming the on-chain backend ({@code julc}, the default, or {@code aiken}; ADR-0026 D1). */
+    public static final String ONCHAIN = "joust.onchain";
+
+    /**
+     * How a build lowers its {@code .jsc} files and treats each contract's validator (ADR-0026 D6): JuLC's ({@link #JULC},
+     * every public {@code build}) or the Aiken backend's ({@code AikenToolchain}, JVM only). Nothing of the Aiken backend
+     * is named here, so the Web Image, which reaches only {@link #JULC}, cannot reach it (Q5).
+     */
+    interface Onchain {
+        /** Lowers one {@code .jsc} file of the build. */
+        JscMain.Lowered lower(String text, String base, String id, org.julclang.state.dsl.v2.JscModules modules,
+                              org.julclang.state.dsl.v2.JavaLibraries javaLibraries);
+
+        /** Generates one {@code @StateContract} inside the attribution query; empty when the reader reported errors. */
+        java.util.Optional<JoustGenerators.Generated> generate(AttributedEnvironment env, TypeElement type, JoustGenerators.Options options);
+
+        /** Whether JuLC compiles the validator of {@code g} (false for a contract built with Aiken: its holder is no validator). */
+        boolean julcValidator(JoustGenerators.Generated g);
+
+        /**
+         * A contract whose script is attached later ({@code AikenToolchain.attachScripts}): its transition programs'
+         * manifest, written over the script and the description with the script's hash (#230 D38) once they are known.
+         */
+        void pending(JoustGenerators.Generated g, java.util.function.BiFunction<String, String, String> manifest);
+
+        /**
+         * Whether this backend builds a contract marked {@code @OnchainBinding} (only the Aiken backend's); a JuLC build
+         * refuses every marked type before dispatch.
+         */
+        default boolean buildsMarked() {
+            return false;
+        }
+
+        /**
+         * The source of the project's library {@code fqcn} given to JuLC's transition-program compile, and to it only (#254
+         * C140): the Aiken backend gives a contract it verified without its {@code @OnchainBinding}, which JuLC does not
+         * admit. Throws when it cannot.
+         */
+        default String transitionSource(String fqcn, String text) {
+            return text;
+        }
+
+        /**
+         * Whether a transition program that does not compile fails the build (#254 C140, #242 r8 C161): under the Aiken
+         * backend, for every contract of the build (its runtime runs them, D2/D3); JuLC builds warn.
+         */
+        default boolean requiresPrograms() {
+            return false;
+        }
+    }
+
+    /**
+     * Reports every class declared in {@code unit} that is not top-level (a member at any depth, a local class, record or
+     * interface in a method or initializer) and carries {@code @StateContract}: the processor's rule, "@StateContract must
+     * be on a top-level class" ({@code ContractReader}), with the Aiken mark's refusal named too when it carries
+     * one (reviews C23, C30 on #242). Walks the attributed trees, so local declarations are found as members are.
+     */
+    static void refuseNonTopLevelContracts(AttributedEnvironment env, com.sun.source.util.Trees trees, CompilationUnitTree unit) {
+        new com.sun.source.util.TreePathScanner<Void, Void>() {
+            @Override
+            public Void visitClass(ClassTree node, Void unused) {
+                if (trees.getElement(getCurrentPath()) instanceof TypeElement t && t.getNestingKind() != javax.lang.model.element.NestingKind.TOP_LEVEL
+                        && isStateContract(t)) {
+                    String name = t.getQualifiedName().isEmpty() ? t.getSimpleName().toString() : t.getQualifiedName().toString();
+                    String refusal = julcRefusal(t);
+                    env.report(env.diagnostic(Severity.ERROR, "@StateContract must be on a top-level class: " + name + " is "
+                            + (t.getNestingKind() == javax.lang.model.element.NestingKind.MEMBER ? "a member" : "a local class") + " of "
+                            + t.getEnclosingElement() + (refusal == null ? "" : " (and " + refusal + ")"), t, "joust",
+                            refusal == null ? null : BINDING));
+                }
+                return super.visitClass(node, unused);
+            }
+        }.scan(new TreePath(unit), null);
+    }
+
+    /** A refused contract lowered for Aiken, or one marked where nothing builds a mark (ADR-0026 D3a). */
+    static final String BINDING = "JSC1405";
+
+    /**
+     * Why a JuLC build refuses {@code type}, or null: it is annotated {@code @OnchainBinding} (well formed or not), so it was
+     * lowered for the Aiken backend (ADR-0026 r9 D3a: the mark is read through javac's model, never from the Javadoc).
+     */
+    static String julcRefusal(TypeElement type) {
+        var mark = org.julclang.state.processor.OnchainBindings.read(type);
+        if (!mark.present()) return null;
+        return type.getQualifiedName() + " is annotated @OnchainBinding (it was lowered for the Aiken backend"
+                + (mark.problem() == null ? "" : "; the annotation " + mark.problem()) + "), but this build compiles validators with"
+                + " JuLC: its Java is output of generateJsc with onchain = aiken; build it with onchain = aiken, or regenerate it"
+                + " with onchain = julc";
+    }
+
+    /** JuLC's backend: every validator compiled by JuLC; a build that asks for another backend is refused at each file. */
+    static final Onchain JULC = new Onchain() {
+        @Override
+        public JscMain.Lowered lower(String text, String base, String id, org.julclang.state.dsl.v2.JscModules modules,
+                                     org.julclang.state.dsl.v2.JavaLibraries javaLibraries) {
+            return JscMain.lowerWithWarnings(text, base, id, modules, javaLibraries);
+        }
+
+        @Override
+        public java.util.Optional<JoustGenerators.Generated> generate(AttributedEnvironment env, TypeElement type, JoustGenerators.Options options) {
+            // ADR-0026 I7 (reviews C11/R14 on #242; r9 D3a): a contract annotated @OnchainBinding was lowered for Aiken and
+            // never builds with JuLC, under the default as under onchain = julc: the processor's rule, read through the
+            // backend-neutral OnchainBindings (javac's model, inside the attribute query) so that the Web Image reaches no
+            // Aiken class. JoustGenerators.generate refuses it too; this reports it with its code.
+            String refusal = julcRefusal(type);
+            if (refusal != null) {
+                env.report(env.diagnostic(Severity.ERROR, refusal, type, "joust", BINDING));
+                return java.util.Optional.empty();
+            }
+            return JoustGenerators.generate(env, type, options);
+        }
+
+        @Override
+        public boolean julcValidator(JoustGenerators.Generated g) {
+            return true;
+        }
+
+        @Override
+        public void pending(JoustGenerators.Generated g, java.util.function.BiFunction<String, String, String> manifest) {
+            throw new IllegalStateException("JuLC's backend attaches no script later");
+        }
+    };
+
     /**
      * Builds every {@code @StateContract} in {@code files} (name → text; {@code .java} or {@code .jsc}).
      * {@code options} are JOUST's processor options ({@code joust.traces}, ...).
@@ -168,10 +292,27 @@ public final class Toolchain {
     /** As above, with {@code compilerOptionsChange} applied to JuLC's options before compiling (ADR-0020 D8's tests). */
     static Result build(Map<String, String> files, Map<String, String> options, Map<String, String> javaLibrarySources,
                         Map<String, String> packages, java.util.function.Consumer<CompilerOptions> compilerOptionsChange) {
+        String onchain = options.getOrDefault(ONCHAIN, "julc");
+        if (!onchain.equals("julc")) {
+            // ADR-0026 D6, D11, Q5: the Aiken backend's two phases run on the JVM (AikenToolchain) or in the Node-only Aiken
+            // engine with `joust build` (#254 V706), never in this engine or a page.
+            return new Result(false, List.of(), List.of(new Diagnostic(Severity.ERROR, ONCHAIN + "=" + onchain + ": this build compiles"
+                    + " validators with JuLC only; " + (onchain.equals("aiken") ? "the Aiken backend builds on the JVM, with the pinned"
+                    + " Aiken compiler (AikenToolchain.build, then AikenToolchain.attachScripts; ADR-0026 D6), or with `joust build` in an"
+                    + " npm project whose joust.config.json says \"onchain\": \"aiken\" (the Node-only engine @julclang/joust-aiken and"
+                    + " the compiler, D11), and never in a page or the Wasm engine (no Aiken compiler there, Q5)"
+                    : "the on-chain backend is julc or aiken"), null, -1, -1, "toolchain", "JSC1401")));
+        }
+        return build(files, options, javaLibrarySources, packages, compilerOptionsChange, JULC);
+    }
+
+    /** As above, with the on-chain backend {@code onchain} (AikenToolchain's phase one passes the Aiken backend). */
+    static Result build(Map<String, String> files, Map<String, String> options, Map<String, String> javaLibrarySources,
+                        Map<String, String> packages, java.util.function.Consumer<CompilerOptions> compilerOptionsChange, Onchain onchain) {
         var generated = new ArrayList<Generated>();
         Result r;
         try {
-            r = build(files, options, javaLibrarySources, packages, generated, compilerOptionsChange);
+            r = build(files, options, javaLibrarySources, packages, generated, compilerOptionsChange, onchain);
         } catch (StackOverflowError e) {
             // A safety net past the front end (javac, the processor, JuLC): the build fails with a diagnostic, it does not
             // crash its caller (the npm CLI's engine, an editor) (ADR-0018 J18, review S2).
@@ -393,16 +534,23 @@ public final class Toolchain {
 
     private static Result build(Map<String, String> files, Map<String, String> options, Map<String, String> javaLibrarySources,
                                 Map<String, String> packages, List<Generated> generatedOut,
-                                java.util.function.Consumer<CompilerOptions> compilerOptionsChange) {
+                                java.util.function.Consumer<CompilerOptions> compilerOptionsChange, Onchain onchain) {
         var diagnostics = new ArrayList<Diagnostic>();
         // 1. .jsc → Java. A .jsc 2 file's ./x.jsc imports name other files of the build, by path (ADR-0018 D9, M4); its
         //    java: imports name certified Java libraries (M4b), certified once, when the first one is needed.
         // A lowered file and a handwritten one must never compete for the same sources entry (#199).
         // Check before lowering so neither input order can leave an accepted manifest or a partial build.
-        var origins = new java.util.HashMap<java.nio.file.Path, String>();
+        // One lexical identity for a file name, the ABI manifests' too (review C28 on #242): canonicalPath.
+        var origins = new java.util.HashMap<String, String>();
         for (String name : new java.util.TreeSet<>(files.keySet())) {
             if (!name.endsWith(".java") && !name.endsWith(".jsc")) continue;
-            var unit = java.nio.file.Path.of(name.replace('\\', '/').replaceFirst("\\.jsc$", ".java")).normalize();
+            String canonical = canonicalPath(name);
+            if (canonical == null) {
+                diagnostics.add(new Diagnostic(Severity.ERROR, name + " is not a relative path inside the build (a '..' leads out of it, or"
+                        + " the name is empty).", name, 1, 1, "toolchain", null));
+                continue;
+            }
+            var unit = canonical.replaceFirst("\\.jsc$", ".java");
             String previous = origins.putIfAbsent(unit, name);
             if (previous != null) {
                 diagnostics.add(new Diagnostic(Severity.ERROR, previous + " and " + name
@@ -425,7 +573,7 @@ public final class Toolchain {
                     // The bare file name, as Gradle's generateJsc passes it: the lowering embeds it. Its name
                     // must be [A-Za-z0-9][A-Za-z0-9._-]* (else a 1:1 error, security S3).
                     String base = name.substring(Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1);
-                    var lowered = JscMain.lowerWithWarnings(text, base, name.replace('\\', '/'), modules, javaLibraries);
+                    var lowered = onchain.lower(text, base, name.replace('\\', '/'), modules, javaLibraries);
                     sources.put(name.replaceAll("\\.jsc$", ".java"), lowered.java());
                     generatedOut.add(new Generated(name, javaPath(lowered.java(), name), lowered.java(), lowered.sourceMapJson(), lowered.abiJson(),
                             lowered.irJson(), lowered.libraries()));
@@ -578,12 +726,15 @@ public final class Toolchain {
             }
             if (!attribution.result().isAccepted() || attribution.trees() == null) return false;
             var env = new AttributedEnvironment(attribution.elements(), attribution.types(), attribution.trees(), options, diagnostics);
-            // ADR-0026 D3a (r9, r11): the toolchain builds with JuLC only. Every mark is refused before any dispatch, on any
-            // class at any depth (a plain validator's included, #230 r5 D18; a nested type's, r7 D30); and so is every class JuLC
-            // would compile whose final resolved references reach a marked type, through the library pool too (the dependency
-            // closure: r6 D22-D26, r7 D33, D35); each as a JSC1405 diagnostic, before any validator or transition program is
-            // compiled. This runs over JuLC's finished attribution (no annotation-processing rounds here, so r7 D32 cannot
-            // arise); the pool's units are not listed by JuLC's attribution API, so it runs whether or not a mark is present.
+            // ADR-0026 D3a (r9, r11): a class marked @OnchainBinding is built only by the Aiken backend (AikenToolchain's
+            // onchain), so in a JuLC build every mark is refused before any dispatch, on any class at any depth (r7 D30). In
+            // either build a misplaced mark is refused: one on a plain validator, an on-chain library or a class that is not
+            // a @StateContract (#230 r5 D18, D23). So is every class JuLC would compile whose final resolved references
+            // reach a marked type, through the library pool too (the dependency closure: r6 D22-D26, r7 D33, D35), and every
+            // @StateContract that is not top-level (reviews C23, C30 on #242). Each is a JSC1405 diagnostic, given before any
+            // validator or transition program is compiled. This runs over JuLC's finished attribution (no annotation
+            // processing rounds here, so r7 D32 cannot arise). JuLC's attribution API does not list the pool's units, so it
+            // runs whether or not a mark is present.
             int before = diagnostics.size();
             // The units surveyed: the roots, then every source-pool unit their on-chain classes reach, transitively (#230
             // final pass D41: a pool unit's own declarations, nested ones included, follow the roots' placement rules).
@@ -604,6 +755,9 @@ public final class Toolchain {
                 }
             }
             for (CompilationUnitTree unit : units) {
+                // A @StateContract on a type that is not top-level (a member, a local class in a method) is refused, as the
+                // processor's ContractReader refuses it, never left out of a build that then succeeds (reviews C23, C30).
+                refuseNonTopLevelContracts(env, attribution.trees(), unit);
                 for (Tree decl : unit.getTypeDecls()) {
                     if (!(decl instanceof ClassTree)) continue;
                     if (!(attribution.trees().getElement(new TreePath(new TreePath(unit), decl)) instanceof TypeElement top)) continue;
@@ -611,10 +765,14 @@ public final class Toolchain {
                         Tree at = attribution.trees().getTree(type) == null ? decl : attribution.trees().getTree(type);
                         if (OnchainBindings.read(type).present()) {
                             String message = OnchainBindings.misplaced(type) ? OnchainBindings.misplacedMessage(type)
+                                    : onchain.buildsMarked() ? null
                                     : "error[JSC1405]: " + type.getQualifiedName() + " is annotated @OnchainBinding: it was lowered for the"
-                                    + " Aiken backend (ADR-0026 D3a), and the toolchain builds with JuLC only; regenerate its Java with onchain = julc";
-                            diagnostics.add(new Diagnostic(Severity.ERROR, message, unit.getSourceFile().getName(),
-                                    line(attribution.trees(), unit, at), -1, "joust", "JSC1405"));
+                                    + " Aiken backend (ADR-0026 D3a), and this build compiles validators with JuLC; build it with onchain ="
+                                    + " aiken, or regenerate its Java with onchain = julc";
+                            if (message != null) {
+                                diagnostics.add(new Diagnostic(Severity.ERROR, message, unit.getSourceFile().getName(),
+                                        line(attribution.trees(), unit, at), -1, "joust", "JSC1405"));
+                            }
                         }
                         if (OnchainBindings.julcCompiles(type)) {
                             var chains = OnchainBindings.reach(attribution.trees(), type);
@@ -664,7 +822,7 @@ public final class Toolchain {
                         // Transition programs are on unless asked otherwise: the runtime engine runs them (D3).
                         o = new JoustGenerators.Options(o.traces(), o.javaClient(),
                                 !"false".equals(options.get("joust.transitions")));
-                        JoustGenerators.generate(env, type, o).ifPresent(generated::add);
+                        onchain.generate(env, type, o).ifPresent(generated::add);
                     } catch (RuntimeException e) {
                         diagnostics.add(new Diagnostic(Severity.ERROR, "JOUST could not generate " + type.getSimpleName() + ": " + e,
                                 null, -1, "joust"));
@@ -688,6 +846,25 @@ public final class Toolchain {
             if (l != null) libraryPool.put(l.fqcn(), l);
         }
         libraryPool.putAll(project);
+        // #254 C140: the transition programs' pool, with each project source as the backend gives it to that compile (the
+        // Aiken backend: a verified contract without its mark). The validators and plain validators keep libraryPool.
+        Map<String, LibrarySource> transitionPool = new LinkedHashMap<>(libraryPool);
+        // #242 r8 C160: the sources given to JuLC in another form; the manifests hash them as written.
+        Map<String, LibrarySource> asWritten = new LinkedHashMap<>();
+        for (var e : project.entrySet()) {
+            String text;
+            try {
+                text = onchain.transitionSource(e.getKey(), e.getValue().source());
+            } catch (RuntimeException ex) {
+                diagnostics.add(new Diagnostic(Severity.ERROR, "JOUST could not prepare the transition programs of " + e.getKey() + ": "
+                        + ex.getMessage(), e.getKey(), -1, "joust"));
+                return new Result(false, List.of(), diagnostics);
+            }
+            if (!text.equals(e.getValue().source())) {
+                transitionPool.put(e.getKey(), LibrarySourceResolver.librarySource(text));
+                asWritten.put(e.getKey(), e.getValue());
+            }
+        }
         var compilerOptions = OptimizationConfiguration.apply(new CompilerOptions().setTarget(CompilerTarget.PLUTUS_V3_PV11),
                 OptimizationLevel.DEFAULT_PROFILE_ID, null);
         compilerOptions.setJarLibrarySources(LibrarySourceResolver.jarSourceTexts(libraryPool, classpathLibraries));
@@ -695,25 +872,9 @@ public final class Toolchain {
         var compiler = new JulcCompiler(StdlibRegistry.defaultRegistry(), compilerOptions);
         var contracts = new ArrayList<Contract>();
         for (var g : generated) {
-            var resolved = LibrarySourceResolver.resolveLibrarySources(g.validatorSource(), libraryPool);
-            if (Boolean.getBoolean("joust.toolchain.debug")) {
-                System.err.println("[toolchain] " + g.validatorName() + " libraries: " + resolved.stream().map(LibrarySource::fqcn).toList());
-            }
-            org.julclang.compiler.CompileResult result;
-            try {
-                result = compiler.compileContract(g.validatorSource(), resolved.stream().map(LibrarySource::source).toList())
-                        .compileResult();
-            } catch (RuntimeException e) {
-                // JuLC reports some problems by throwing (a method declared twice, F7): a diagnostic, not a crash.
-                diagnostics.add(new Diagnostic(Severity.ERROR, "JuLC could not compile " + g.validatorName() + ": " + e.getMessage(),
-                        g.validatorName(), -1, "julc"));
-                continue;
-            }
-            if (result.hasErrors()) {
-                result.diagnostics().forEach(d -> diagnostics.add(new Diagnostic(Severity.ERROR, String.valueOf(d), g.validatorName(), -1, "julc")));
-                continue;
-            }
-            var program = result.program();
+            boolean julc = onchain.julcValidator(g);
+            org.julclang.compiler.CompileResult result = julc ? compileValidator(compiler, g, libraryPool, diagnostics) : null;
+            if (julc && result == null) continue;
             // Transition programs (D3): each transition method compiled on its own over the same pool.
             var transitions = new LinkedHashMap<String, String>();
             String transitionsSource = null;
@@ -721,7 +882,7 @@ public final class Toolchain {
             var substituted = new ArrayList<String>();
             if (g.transitions() != null) {
                 transitionsSource = g.transitions().source();
-                libs = discovery(LibrarySourceResolver.resolveLibrarySources(transitionsSource, libraryPool), substituted);
+                libs = discovery(LibrarySourceResolver.resolveLibrarySources(transitionsSource, transitionPool), substituted);
                 var offList = substituted.stream().filter(f -> !Manifests.SUBSTITUTABLE.contains(f)).toList();
                 if (!offList.isEmpty()) {
                     // ADR-0020 D8: only the allowlisted variants may replace a library in the programs.
@@ -730,24 +891,45 @@ public final class Toolchain {
                             + " may be substituted", g.contractName(), -1, "joust"));
                     continue;
                 }
+                // #254 C140, #242 r8 C161: under the Aiken backend a transition that does not compile is an error, for
+                // every contract of the build, hand-written Java included (the runtime runs the programs, D2/D3: an empty
+                // map would only fail later, at the first call); JuLC's builds keep their warning.
+                Severity missing = onchain.requiresPrograms() ? Severity.ERROR : Severity.WARNING;
                 for (String m : g.transitions().methods()) {
                     try {
                         var tr = compiler.compileMethod(transitionsSource, m, sources(libs));
                         if (tr.hasErrors()) {
-                            tr.diagnostics().forEach(d -> diagnostics.add(new Diagnostic(Severity.WARNING,
+                            tr.diagnostics().forEach(d -> diagnostics.add(new Diagnostic(missing,
                                     "transition " + m + " not compiled: " + d, g.contractName(), -1, "julc")));
                         } else {
                             transitions.put(m, JulcScriptAdapter.fromProgram(tr.program()).getCborHex());
                         }
                     } catch (RuntimeException e) {
-                        diagnostics.add(new Diagnostic(Severity.WARNING, "transition " + m + " not compiled: " + e.getMessage(),
+                        diagnostics.add(new Diagnostic(missing, "transition " + m + " not compiled: " + e.getMessage(),
                                 g.contractName(), -1, "julc"));
                     }
                 }
             }
+            // #242 r8 C160: the manifest names each library as written (a verified contract with its mark), never the form
+            // only JuLC's compile was given; a discovery variant stays as substituted.
+            List<LibrarySource> manifestLibs = libs.stream()
+                    .map(l -> substituted.contains(l.fqcn()) ? l : asWritten.getOrDefault(l.fqcn(), l)).toList();
+            if (!julc) {
+                // ADR-0026 D6, phase one: everything but the script, which AikenToolchain.attachScripts attaches, writing the
+                // manifest over it then.
+                var programLibs = manifestLibs;
+                var programTransitions = Map.copyOf(transitions);
+                onchain.pending(g, (script, description) -> g.transitions() == null ? null : Manifests.write(g.packageName() + "."
+                        + g.contractName(), script, description, programLibs, substituted, programTransitions, g.transitions().args(),
+                        compilerOptions));
+                contracts.add(new Contract(g.contractName(), g.packageName(), g.validatorName(), g.validatorSource(), "", "", 0,
+                        g.descriptionJson(), transitionsSource, transitions, null));
+                continue;
+            }
+            var program = result.program();
             String scriptCborHex = JulcScriptAdapter.fromProgram(program).getCborHex();
             String manifest = g.transitions() == null ? null : Manifests.write(g.packageName() + "." + g.contractName(),
-                    scriptCborHex, g.descriptionJson(), libs, substituted, transitions, g.transitions().args(), compilerOptions);
+                    scriptCborHex, g.descriptionJson(), manifestLibs, substituted, transitions, g.transitions().args(), compilerOptions);
             contracts.add(new Contract(g.contractName(), g.packageName(), g.validatorName(), g.validatorSource(),
                     scriptCborHex, result.isParameterized() ? "" : JulcScriptAdapter.scriptHash(program),
                     result.scriptSizeBytes(), g.descriptionJson(), transitionsSource, transitions, manifest));
@@ -769,6 +951,30 @@ public final class Toolchain {
                     List.copyOf(params)));
         }
         return new Result(!hasErrors(diagnostics), contracts, validators, diagnostics, List.of(), List.copyOf(javaUses.values()));
+    }
+
+    /** JuLC's compilation of {@code g}'s validator, or null after reporting why it failed. */
+    private static org.julclang.compiler.CompileResult compileValidator(JulcCompiler compiler, JoustGenerators.Generated g,
+                                                                        Map<String, LibrarySource> libraryPool, List<Diagnostic> diagnostics) {
+        var resolved = LibrarySourceResolver.resolveLibrarySources(g.validatorSource(), libraryPool);
+        if (Boolean.getBoolean("joust.toolchain.debug")) {
+            System.err.println("[toolchain] " + g.validatorName() + " libraries: " + resolved.stream().map(LibrarySource::fqcn).toList());
+        }
+        org.julclang.compiler.CompileResult result;
+        try {
+            result = compiler.compileContract(g.validatorSource(), resolved.stream().map(LibrarySource::source).toList())
+                    .compileResult();
+        } catch (RuntimeException e) {
+            // JuLC reports some problems by throwing (a method declared twice, F7): a diagnostic, not a crash.
+            diagnostics.add(new Diagnostic(Severity.ERROR, "JuLC could not compile " + g.validatorName() + ": " + e.getMessage(),
+                    g.validatorName(), -1, "julc"));
+            return null;
+        }
+        if (result.hasErrors()) {
+            result.diagnostics().forEach(d -> diagnostics.add(new Diagnostic(Severity.ERROR, String.valueOf(d), g.validatorName(), -1, "julc")));
+            return null;
+        }
+        return result;
     }
 
     /** {@code a/b/Name.java} for generated Java: its package and its public class. */
@@ -823,6 +1029,25 @@ public final class Toolchain {
     private static boolean isStateContract(TypeElement type) {
         return type.getAnnotationMirrors().stream().anyMatch(a ->
                 ((TypeElement) a.getAnnotationType().asElement()).getQualifiedName().contentEquals(STATE_CONTRACT));
+    }
+
+    /**
+     * The canonical form of a file name of the build, the one identity sources and ABI manifests are compared by (review
+     * C28 on #242): '/'-separated (a '\\' is a separator), no leading '/', no empty or "." segment, each ".." resolved
+     * against the segment before it. Null when a ".." leads out of the build or nothing is left.
+     */
+    static String canonicalPath(String name) {
+        var segments = new java.util.ArrayDeque<String>();
+        for (String seg : name.replace('\\', '/').split("/", -1)) {
+            if (seg.isEmpty() || seg.equals(".")) continue;
+            if (seg.equals("..")) {
+                if (segments.isEmpty()) return null;
+                segments.removeLast();
+                continue;
+            }
+            segments.addLast(seg);
+        }
+        return segments.isEmpty() ? null : String.join("/", segments);
     }
 
     private static long line(com.sun.source.util.Trees trees, CompilationUnitTree unit, Tree decl) {

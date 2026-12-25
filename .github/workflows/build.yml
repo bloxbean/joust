@@ -10,7 +10,8 @@ name: Build
 #   devnet    the DevKit tests (@Tag("devnet")), sharded by .github/ci/devnet-shards.txt: each shard runs on its own runner
 #             against its own Yaci DevKit, so shards share neither a devnet nor its faucet.
 #   plan      checks that every module with DevKit tests is in exactly one shard, and hands the shards to devnet.
-#   engines   the npm packages' Wasm engines, and the create-joust templates built with them. Publishes `engines` (both
+#   engines   the npm packages' Wasm engines (and the Node-only Aiken engine, tested in Node with the pinned compiler),
+#             and the create-joust templates built with them. Publishes `engines` (both
 #             engines and their SHA-256 digests, engines.sha256).
 #   cli       the native joust (ADR-0017 D8), end to end with this commit's modules, plugin and engines.
 #   vscode    the VS Code extension (ADR-0021), packaged with this commit's engine and tested in VS Code. Publishes
@@ -111,7 +112,7 @@ jobs:
   aiken:
     if: ${{ !inputs.fuzz_minutes }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -203,6 +204,15 @@ jobs:
           python3 .github/ci/check-aiken-parity.py --leg
           ./gradlew --no-watch-fs :julc-state-gradle-plugin:test --tests '*AikenConsumerTest*' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
 
+      # ADR-0026 M2c (#242 review C2/C3/R2): the five-way target's Aiken leg on generated programs (its seeds replayed,
+      # each program's Aiken script from the toolchain's two phases), the toolchain's parity with the processor path for
+      # M1 and M2 at both trace levels, and its phase tests, with the compiler required; then the check that the leg ran
+      # (required=true reached the test JVM, programs and contexts on both validators, ill-typed vectors, no mismatch).
+      - name: Five-way Aiken leg on generated programs, and the toolchain's M2 parity
+        run: |
+          ./gradlew --no-watch-fs :julc-state-toolchain:test --tests '*FiveWayFuzzTest' --tests '*AikenToolchainCorpusParityTest' --tests '*AikenToolchainPhasesTest' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 .github/ci/check-aiken-parity.py --five-way
+
       - name: Upload the test results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -213,6 +223,8 @@ jobs:
             ${{ runner.temp }}/dsl-aiken/untraced/*.xml
             examples/dsl-aiken/build/test-results/test/*.xml
             julc-state-toolchain/build/test-results/aikenLegTest/*.xml
+            julc-state-toolchain/build/test-results/test/*.xml
+            julc-state-toolchain/build/fuzz/*.txt
           if-no-files-found: warn
 
   # #244 r9: the processor suite with the compiler required, in its own jobs. Its M3 mutation runs (every mutant of each
@@ -405,7 +417,9 @@ jobs:
           ln -sfn ../../state-client js/node_modules/@julclang/state-client
           ln -sfn ../../joust-runtime js/node_modules/@julclang/joust-runtime
           node --test js/mutation/timing.test.mjs
-          (cd js/joust && ../../scripts/node-test.sh joust-cli test/cli.test.js test/dev-stage.test.js test/upgrade.test.js test/deploy.test.js test/transitions.test.js test/coverage.test.js test/costs.test.js)
+          # A test that hangs, or leaves a server open, fails its file after five minutes with its name, not the job at 90
+          # (#254: a dev server left open kept dev-stage.test.js running). The whole list takes seconds.
+          (cd js/joust && ../../scripts/node-test.sh joust-cli --test-timeout=300000 test/cli.test.js test/dev-stage.test.js test/upgrade.test.js test/deploy.test.js test/transitions.test.js test/coverage.test.js test/costs.test.js)
           # Unlinked again: npm installing into js/node_modules below would reify through the links and prune the
           # client's own node_modules, which the dApp page's build needs.
           rm -r js/node_modules/@julclang
@@ -513,7 +527,7 @@ jobs:
   engines:
     if: ${{ !inputs.fuzz_minutes }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75   # the Aiken engine's image and its Node test too
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -586,7 +600,7 @@ jobs:
       - name: Build the engines
         run: >-
           ./gradlew :julc-state-runtime-wasm:runtimeWasm :julc-state-toolchain:toolchainWasm
-          -PgraalvmHome="$GRAALVM_HOME" --stacktrace
+          :julc-state-toolchain:toolchainAikenWasm -PgraalvmHome="$GRAALVM_HOME" --stacktrace
 
       # The digests are written before anything runs the engines, from the files the build wrote.
       - name: Pack the packages with their engines
@@ -601,6 +615,13 @@ jobs:
           { echo '### Engines'; echo '```'; cat js/engines.sha256; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           ls -l js/joust-runtime/engine js/joust/engine
           for p in state-client joust-runtime joust create-joust; do (cd "js/$p" && npm pack --dry-run --ignore-scripts); done
+          # ADR-0026 D11 r24: @julclang/joust-aiken, the Node-only Aiken engine (release.yml publishes it with the others).
+          # Its digest is in the summary only: no later job uses it, so it is not uploaded.
+          mkdir -p js/joust-aiken/engine
+          cp julc-state-toolchain/build/wasm-aiken/{joust-toolchain-aiken.js,joust-toolchain-aiken.js.wasm,package.json} js/joust-aiken/engine/
+          { echo '### Aiken engine (@julclang/joust-aiken)'; echo '```'; (cd js && sha256sum joust-aiken/engine/*); echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          ls -l js/joust-aiken/engine
+          (cd js/joust-aiken && npm pack --dry-run --ignore-scripts)
 
       # Uploaded at once (before the steps below run the engines), for the cli and vscode jobs and for reviewers.
       - name: Upload the engines
@@ -614,6 +635,16 @@ jobs:
             js/engines.head
           if-no-files-found: error
           retention-days: 14
+
+      # ADR-0026 D11 r24: the Aiken engine in Node, driven by the npm build's own compiler step, builds examples/dsl-aiken
+      # as Gradle does and refuses every tampered compiler report (julc-state-toolchain/src/test/js/aiken-in-node.mjs).
+      - name: Install Aiken v1.1.23
+        run: .github/ci/install-aiken.sh
+
+      - name: Test the Aiken engine in Node
+        run: >-
+          ./gradlew --no-watch-fs :julc-state-toolchain:toolchainAikenWasmTest -Pjoust.aiken.required=true
+          -Pjoust.aiken="$AIKEN_BIN" -Djoust.mapStore=memory -PgraalvmHome="$GRAALVM_HOME" --stacktrace
 
       # Every create-joust template, built by the toolchain engine just built: the .jsc and Java counters must give the
       # same description and client. This repository's packages are linked beside js/joust (no registry).
@@ -697,10 +728,15 @@ jobs:
           bash scripts/setup-js.sh
           ./gradlew :julc-state-host:nodeHostConformance
           # #130 r1 (design D3): migrate was removed with .jsc v1 (#111); M5d's fmt and write-regular run here.
-          (cd js/joust && ../../scripts/node-test.sh joust --test-concurrency=1 test/abi.test.js test/cold-engine.test.js test/coverage-cli.test.js test/explore.test.js test/scenario-cli.test.js \
+          # #254 C153: the npm build's Aiken step (aiken, pairing) and its end-to-end build (aiken-build: the Aiken engine
+          # packed above and the compiler installed above, required: a missing one fails, never skips). dev-vite: joust dev
+          # with the project's Vite (#254 C168), which only setup-js installs. #254 V710: manifest (C174's mirror of the runtime
+          # engine's ProgramManifest), required: a missing fixture or engine fails. V711: a hung file fails by name after 15
+          # minutes (aiken-build's C147 case takes about 4 minutes in CI), not at the job's timeout.
+          (cd js/joust && JOUST_AIKEN_REQUIRED=true JOUST_MANIFEST_REQUIRED=true ../../scripts/node-test.sh joust --test-concurrency=1 --test-timeout=900000 test/abi.test.js test/cold-engine.test.js test/coverage-cli.test.js test/explore.test.js test/scenario-cli.test.js \
             test/fmt.test.js test/libraries.test.js test/offline-ledger.test.js test/record-transitions.test.js test/sources.test.js test/visualize.test.js test/worker-limits.test.js \
-            test/write-regular.test.js)
-          (cd js/joust-runtime && ../../scripts/node-test.sh joust-runtime --test-concurrency=1 test/compat.test.js \
+            test/write-regular.test.js test/aiken.test.js test/aiken-build.test.js test/pairing.test.js test/dev-vite.test.js test/manifest.test.js)
+          (cd js/joust-runtime && ../../scripts/node-test.sh joust-runtime --test-concurrency=1 --test-timeout=900000 test/compat.test.js \
             test/exnref.test.js test/keyed-window.test.js test/manifest.test.js test/messages.test.js \
             test/mirror.test.js test/mpf.test.js test/reference-scripts.test.js)
 

@@ -153,9 +153,19 @@ class AikenParityTest {
             assertEquals(jm.get("messages"), am.get("messages"), c + ".jscmap.json messages");
             assertEquals(jm.get("source"), am.get("source"), c);
             int shift = (int) aiken.lines().filter(l -> l.contains(MARKER)).count();
-            assertEquals(jm.get("lines").size(), am.get("lines").size(), c);
+            // #242 r8 V411 (M4a): the mark's own line maps too, where the @StateContract line's comment below it does, so the
+            // Aiken map has exactly one entry more, at the mark's line, before the JuLC map's entries moved down by two.
+            String[] al0 = aiken.split("\n", -1);
+            int markLine = 0;
+            for (int i = 0; i < al0.length; i++) if (al0[i].startsWith("@org.julclang.state.api.OnchainBinding(")) markLine = i + 1;
+            assertTrue(markLine > 0, c);
+            assertEquals(jm.get("lines").size() + 1, am.get("lines").size(), c + ".jscmap.json: the mark's line and the JuLC map's");
+            JsonNode mark = am.get("lines").get(0), first = jm.get("lines").get(0);
+            assertEquals(markLine, mark.get(0).asInt(), c + ".jscmap.json: the mark's line first");
+            assertEquals(first.get(1), mark.get(1), c + ": the mark maps where the @StateContract line does");
+            assertEquals(first.get(2), mark.get(2), c);
             for (int i = 0; i < jm.get("lines").size(); i++) {
-                JsonNode jl = jm.get("lines").get(i), al = am.get("lines").get(i);
+                JsonNode jl = jm.get("lines").get(i), al = am.get("lines").get(i + 1);
                 assertEquals(jl.get(0).asInt() + shift, al.get(0).asInt(), c + ".jscmap.json line " + i);
                 assertEquals(jl.get(1), al.get(1), c);
                 assertEquals(jl.get(2), al.get(2), c);

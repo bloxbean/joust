@@ -4,7 +4,14 @@ import { sha256 } from './abi.js';
 
 // The npm build publishes flat client and script paths. Preflight them as a set before accepting
 // any manifest or writing any output. Keep builds portable across case-sensitive and insensitive filesystems.
-const portableName = (name) => name.normalize('NFC').toLowerCase();
+export const portableName = (name) => name.normalize('NFC').toLowerCase();
+
+/**
+ * The base names a build gives its flat outputs (<Name>.js, .d.ts, .json, .plutus): a contract's or validator's simple
+ * name: letters, digits and marks of any script, currency symbols ('$') and connector punctuation ('_'), as in Java
+ * identifiers. One rule for the writer and every checker (pairing.js; #254 C163).
+ */
+export const FLAT_NAME = /^[\p{L}\p{N}\p{M}\p{Sc}\p{Pc}]+$/u;
 
 export function outputCollision(contracts, validators = []) {
   const names = new Map([['contracts.json', 'the contract bundle'], ['validators.json', 'the validator list']]);
@@ -33,6 +40,8 @@ export function outputCollision(contracts, validators = []) {
 export function artifactWriter(dir, log) {
   const outputs = {};
   function write(name, text) {
+    const flat = /^(.+?)\.(?:js|d\.ts|json|plutus)$/u.exec(name);
+    if (!flat || !FLAT_NAME.test(flat[1])) throw new Error(`${name} is not a flat output name (letters, digits, marks, currency symbols and connector punctuation)`);
     writeFileSync(join(dir, name), text);
     outputs[name] = sha256(text);
   }
@@ -55,7 +64,8 @@ export function pruneOutputs(dir, outputs, log, remove = unlinkSync) {
   const current = new Map(Object.keys(outputs).map((name) => [portableName(name), name]));
   for (const [name, digest] of Object.entries(previous)) {
     if (Object.hasOwn(outputs, name)) continue;
-    if (!/^[\p{L}\p{N}\p{M}_$]+\.(?:js|d\.ts|json|plutus)$/u.test(name)
+    const flat = /^(.+?)\.(?:js|d\.ts|json|plutus)$/u.exec(name);
+    if (!flat || !FLAT_NAME.test(flat[1])
       || /^(contracts|validators)\.json$/i.test(name) || !/^[a-f0-9]{64}$/.test(digest)) continue;
     const file = join(dir, name);
     const st = lstatSync(file, { throwIfNoEntry: false });
