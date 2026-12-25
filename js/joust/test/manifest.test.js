@@ -40,6 +40,11 @@ function recorded(group) {
 }
 const x = recorded('vault');
 const skip = !x ? 'no fixtures/m3/vault' : !existsSync(ENGINE) ? 'no runtime engine' : false;
+// #254 V710: CI runs this file with JOUST_MANIFEST_REQUIRED=true, where a missing fixture or engine fails instead of
+// skipping, so the comparison with the runtime engine can never drop out unseen.
+test('JOUST_MANIFEST_REQUIRED: the fixtures and the runtime engine are present', { skip: process.env.JOUST_MANIFEST_REQUIRED === 'true' ? false : 'not required' }, () => {
+  assert.equal(!all.length ? 'no fixtures/m3' : skip, false);
+});
 
 test('each mismatch is reported as the runtime engine reports it', { skip, timeout: 300_000 }, async () => {
   const { loadEngine } = await import('@julclang/joust-runtime');
