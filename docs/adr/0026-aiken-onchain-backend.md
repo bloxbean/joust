@@ -1,6 +1,6 @@
 # ADR-0026: An optional Aiken on-chain backend for `.jsc` contracts
 
-**Status:** Proposed (r6: responds to review round 5, F38–F40; revised through r36, see the revision history).
+**Status:** Proposed (r6: responds to review round 5, F38–F40; revised through r37, see the revision history).
 **Date:** 2026-12-20
 **Requested by:** the maintainer (2026-12-20): "an adapter for Aiken, so instead of the JuLC validator, the Aiken
 validator will be generated", as an **optional** adapter, for `.jsc` contracts (option (b) of the discussion: `.jsc`
@@ -434,9 +434,11 @@ Diagnostic codes JSC1400–1419 are reserved for the backend (§7).
        An arm with no jointly accepted context has no base and is uncovered. *(r35, #253 r7)* A context on which the renaming
        is not one-to-one over the pair's byte strings is not a base. Such a context's own data holds a value the
        renaming targets, for example the other build's hash as an argument (#234 C5). It is found by that predicate,
-       never by a list. It is no coverage. *(r36, F63)* Each build evaluates its own edits of it, as in the unpaired
-       set: JuLC refusing and Aiken accepting stops the milestone, any other difference fails the gate, and equal
-       verdicts are counted. The set is pinned per leg and build by base digest, so a new one fails until reviewed,
+       never by a list. It is no coverage. *(r36, F63; r37, F67)* Each build evaluates its own edits of it, on its
+       own context: JuLC refusing and Aiken accepting stops the milestone; JuLC accepting and Aiken refusing is
+       admitted only at an exact D12 position of that build's own context; where both refuse, the same checks or a
+       listed crossed case; where both accept, equal complete traces. Any other difference, of verdict or trace,
+       fails the gate. Results are counted, never as coverage. The set is pinned per leg and build by base digest, so a new one fails until reviewed,
        and the arm still needs a base. *(r36, F63)* A context with a negative quantity in any input's or output's
        value is not a base either, since no ledger builds it (#234 V208). Its count is printed per leg and pinned.
        The mutation runs (rules 1–4) take one ledger base per arm, kept apart from off-ledger contexts, for their
@@ -609,7 +611,11 @@ argument the ledger would not build) Aiken-only refusals are pinned, never admit
 still an I2 failure:
 1. **The entry check** (`#params:`, `#read:`): a params field read only on a branch not taken; a part of a field copied
    whole; a Key or Hash params field of another length read in an action (JuLC checks params keys only in an init);
-   for read states, a never-read field, an extra field, a wrong tag. *Reason:* params are the deployer's own data (an
+   for read states, a never-read field, an extra field, a wrong tag. *(r37, #253 r8 C345)* Only a params field the
+   arm's method reads has a position. The expected trace is the emitted decode's, computed from the field and the
+   vector, never from the observed refusal: untraced where a builtin fails, the arm's `#params:` key where a guard
+   fails. This holds in both builds, since every build keeps the `fail` keys and the transitions module is the same
+   in both. *Reason:* params are the deployer's own data (an
    init checks them, and an honest deployment is well-formed); a read state is written by a JOUST validator, whose
    outputs are deep-checked (ADR-0018 D5), and only `.jsc` contracts can be read (JSC0741).
 2. **Typed decodes of states a JOUST validator writes:** a foreign read state with a malformed unread field; the own
@@ -629,23 +635,32 @@ still an I2 failure:
      owned types, its datum carries the arm's `Holding_<Type>` tag.
    - **No own-state position** on any other arm: a keyed call (`0x4B`), an intent call, InBatch, CancelIntent, or a
      constructor that resolves to no single kind. This fails closed.
-   - **The admitted place sets for the own state and a Holding:** the input's payload alone; with the same edit set
-     in the script info's Spending datum argument; with the same edit, at the same path, in the arm's resolved
-     continuing output's payload, where the value at that path equals the spent one (an unused field carried
-     through by the method); or with both. An edit of the argument or the output alone has no position. Nothing
+   - **The admitted place sets for the own state and a Holding** *(r37, F66)*: the input's payload with the same
+     edit set in the script info's Spending datum argument, as the ledger builds it. Optionally, the same edit at the
+     same path in the arm's resolved continuing output's payload, where the value at that path equals the spent one
+     (an unused field carried through by the method). Both validators decode the spent input's resolved datum
+     (`ownOut`'s inline datum), not the argument. An edit of the input alone leaves the argument unequal to the
+     input's datum, so it is off-ledger by rule 8's reason (c): pinned, never a position. An edit of the argument or
+     the output alone has no position. The edit families on the spent input set the argument alike. Nothing
      else in the context may differ. Each two-position row has a spent-only twin, which Aiken refuses at the same
      point (the same failure and trace), so the refusal is the input's typed decode. The output edit only decides
      whether JuLC refuses at `continues`.
-   - **A read state** (class 1 or 2): the reference input at the read contract's state address whose read-contract
-     policy tokens are exactly its 32-byte instance token, of quantity 1, and it is the instance the entry check
-     resolves.
-   - **The redeemer:** any edit inside the arm's own redeemer.
-   - **A migrate's prior state:** the input both validators select as the prior, by its script credential.
+   - **A read state** (class 1 or 2) *(r37, F69)*: the only reference input under its out-ref, at the read
+     contract's state address, whose read-contract policy tokens are exactly its 32-byte instance token, of quantity
+     1, the instance the entry check resolves.
+   - **The redeemer** *(r37, F68)*: the contract arm's own typed redeemer, never a governor's Approvals and never
+     another script's entry in the redeemers map. Rule 8 admits no redeemer position: its edits are of the context's
+     inputs. The redeemer's class-2 cases are pinned by D10's typed-decode tests.
+   - **A migrate's prior state** *(r37, F69)*: the input the redeemer's seed names (the last under that out-ref), at
+     the address of the instance the migrate's read names, holding its single 32-byte instance token, as both
+     validators select it (by its script credential, as the generated accessors read it).
    - **A move's destination:** the destination input both validators select: its state address, the destination
      instance token of quantity 1, the admit constructor and the object argument. Any other input has no position.
-   - **A shared or arriving object state:** the input the generated arm resolves for it, by that arm's own identity
-     check.
-   - **r30's two positions:** below, each with its own match.
+   - **An owned call's shared state** *(r37, F69)*: the first reference input at the state address that holds
+     exactly one token of the instance the held object names, as both validators read it. Rule 8 admits no
+     arriving-object position.
+   - **r30's two positions:** below, each with its own match. The creation's instance state uses the shared state's
+     selection.
    The datum edits that count include, but are not limited to, an unused field of the wrong type, a trailing field
    and a field under another constructor: any edit inside the matched payload counts.
    *(r30, from rule 8 over M3 on #253)* Two more positions, each matched exactly and tested in both directions
@@ -1127,3 +1142,8 @@ original, check by check, in the PR that ports it.
   Non-injective contexts are evaluated per build, as in the unpaired set. Negative-quantity contexts are no base,
   and the mutation base is a ledger base. The processor gate's wording is tightened, and the pairing orientation
   and self-test are stated. Class 4's handler-key crossed case is confirmed (F65) and no longer provisional.
+- **r37** (2026-12-25; Fable's review of r36, F66–F69): the own state's and a Holding's position needs the edit set
+  in the datum argument too, as the ledger builds it. An input-only edit is off-ledger by reason (c). Non-injective
+  contexts follow the full verdict rule. Rule 8 admits no redeemer or arriving-object position. The read-state,
+  migrate-prior and shared-state matches follow the code's selections. Class 1's params trace form follows the
+  emitted decode, not the build (#253 r8 C345).
