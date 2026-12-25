@@ -72,6 +72,85 @@ public final class DataKey {
         return out.toByteArray();
     }
 
+    /** #253 r7 C334: {@code d}'s exact encoding ({@link #encode}), to carry a datum of any depth between JVMs. */
+    public static byte[] bytes(PlutusData d) {
+        return encode(d);
+    }
+
+    /**
+     * #253 r7 C334: the data {@link #bytes} encoded, decoded with an explicit stack (any depth); malformed or trailing bytes
+     * are refused.
+     */
+    public static PlutusData decode(byte[] b) {
+        record Frame(char kind, BigInteger tag, int n, java.util.List<PlutusData> items) {}
+        var stack = new ArrayDeque<Frame>();
+        int[] at = {0};
+        while (true) {
+            if (at[0] >= b.length) throw new IllegalArgumentException("truncated data encoding at " + at[0]);
+            char kind = (char) (b[at[0]++] & 0xff);
+            PlutusData done;
+            switch (kind) {
+                case 'C', 'L', 'M' -> {
+                    BigInteger tag = kind == 'C' ? readInteger(b, at) : null;
+                    int n = readLength(b, at);
+                    int children = kind == 'M' ? Math.multiplyExact(n, 2) : n;
+                    if (children > 0) {
+                        stack.push(new Frame(kind, tag, children, new java.util.ArrayList<>(Math.min(children, 1 << 16))));
+                        continue;
+                    }
+                    done = node(kind, tag, java.util.List.of());
+                }
+                case 'I' -> done = new PlutusData.IntData(readInteger(b, at));
+                case 'B' -> done = new PlutusData.BytesData(readBytes(b, at, readLength(b, at)));
+                default -> throw new IllegalArgumentException("not a data encoding: kind " + (int) kind + " at " + (at[0] - 1));
+            }
+            while (true) {
+                if (stack.isEmpty()) {
+                    if (at[0] != b.length) throw new IllegalArgumentException("trailing bytes after the data at " + at[0]);
+                    return done;
+                }
+                Frame f = stack.peek();
+                f.items().add(done);
+                if (f.items().size() < f.n()) break;
+                stack.pop();
+                done = node(f.kind(), f.tag(), f.items());
+            }
+        }
+    }
+
+    private static PlutusData node(char kind, BigInteger tag, java.util.List<PlutusData> items) {
+        return switch (kind) {
+            case 'C' -> new PlutusData.ConstrData(tag, java.util.List.copyOf(items));
+            case 'L' -> new PlutusData.ListData(java.util.List.copyOf(items));
+            default -> {
+                var pairs = new java.util.ArrayList<PlutusData.Pair>(items.size() / 2);
+                for (int i = 0; i < items.size(); i += 2) pairs.add(new PlutusData.Pair(items.get(i), items.get(i + 1)));
+                yield new PlutusData.MapData(pairs);
+            }
+        };
+    }
+
+    private static int readLength(byte[] b, int[] at) {
+        if (at[0] + 4 > b.length) throw new IllegalArgumentException("truncated length at " + at[0]);
+        int n = ((b[at[0]] & 0xff) << 24) | ((b[at[0] + 1] & 0xff) << 16) | ((b[at[0] + 2] & 0xff) << 8) | (b[at[0] + 3] & 0xff);
+        at[0] += 4;
+        if (n < 0) throw new IllegalArgumentException("negative length at " + (at[0] - 4));
+        return n;
+    }
+
+    private static BigInteger readInteger(byte[] b, int[] at) {
+        int n = readLength(b, at);
+        if (n == 0) throw new IllegalArgumentException("an empty integer at " + at[0]);
+        return new BigInteger(readBytes(b, at, n));
+    }
+
+    private static byte[] readBytes(byte[] b, int[] at, int n) {
+        if (at[0] + n > b.length || at[0] + n < at[0]) throw new IllegalArgumentException("truncated bytes at " + at[0]);
+        byte[] out = Arrays.copyOfRange(b, at[0], at[0] + n);
+        at[0] += n;
+        return out;
+    }
+
     private static void integer(ByteArrayOutputStream out, BigInteger v) {
         byte[] b = v.toByteArray();
         length(out, b.length);

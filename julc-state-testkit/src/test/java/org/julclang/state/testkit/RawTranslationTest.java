@@ -601,6 +601,58 @@ class RawTranslationTest {
     }
 
     @Test
+    void c337_theUnaffectedEntries_compareWithTheJulcEditRenamedInPlace() {
+        // Codex r7's case beside the bisect regression: distinct 28-byte keys (by their repeated byte), quantities of one, the
+        // renaming 10 -> 50. JuLC base [1,10,20,30], other base [1,20,30,50]; the JuLC edit replaces key 20 by the integer -7.
+        byte[] k1 = StateHarness.fill(28, 0x01), k10 = StateHarness.fill(28, 0x10), k20 = StateHarness.fill(28, 0x20),
+                k30 = StateHarness.fill(28, 0x30), k50 = StateHarness.fill(28, 0x50);
+        var r = RawTranslation.Renaming.of(k10, k50);
+        PlutusData jb = one(map(at(k1, 1), at(k10, 1), at(k20, 1), at(k30, 1)), 0);
+        assertTrue(RawTranslation.same(RawTranslation.translated(jb, r), one(map(at(k1, 1), at(k20, 1), at(k30, 1), at(k50, 1)), 0)));
+        assertNull(RawTranslation.checkBase(jb, RawTranslation.translated(jb, r), r));
+        var integer = new PlutusData.Pair(new IntData(BigInteger.valueOf(-7)), new IntData(BigInteger.ONE));
+        PlutusData jc = one(new MapData(List.of(at(k1, 1), at(k10, 1), integer, at(k30, 1))), 0);
+        // [1,-7,30,50]: only the renamed entry moves: order-dependent.
+        var moved = RawTranslation.classify(jb, null, jc, one(new MapData(List.of(at(k1, 1), integer, at(k30, 1), at(k50, 1))), 0), r, k10, null);
+        assertEquals(RawTranslation.Kind.ORDER_DEPENDENT, moved.kind(), moved.why());
+        // [1,30,-7,50]: the translation's own form: a pair.
+        var translation = RawTranslation.classify(jb, null, jc, one(new MapData(List.of(at(k1, 1), at(k30, 1), integer, at(k50, 1))), 0), r, k10, null);
+        assertEquals(RawTranslation.Kind.PAIRED, translation.kind(), translation.why());
+        // [1,30,50,-7]: -7 and 30 in the other relative order, which neither the renamed key nor the base's permutation
+        // explains: untranslated (it was order-dependent, compared with the re-sorted translation).
+        var reversed = RawTranslation.classify(jb, null, jc, one(new MapData(List.of(at(k1, 1), at(k30, 1), at(k50, 1), integer)), 0), r, k10, null);
+        assertEquals(RawTranslation.Kind.UNTRANSLATED, reversed.kind(), reversed.why());
+    }
+
+    @Test
+    void c338_theInitialMapping_collidingWithAValueTheBaseHolds_rejectsTheBase() {
+        // Codex r7's case: JuLC base [10,50], other base [50,50], edits [10] and [50], the renaming 10 -> 50 (the initial
+        // mapping itself): two of the base's values translate to one. The base is rejected before any edit is classified.
+        byte[] k10 = StateHarness.fill(28, 0x10), k50 = StateHarness.fill(28, 0x50);
+        PlutusData jb = new PlutusData.ListData(List.of(new PlutusData.BytesData(k10), new PlutusData.BytesData(k50)));
+        PlutusData ob = new PlutusData.ListData(List.of(new PlutusData.BytesData(k50), new PlutusData.BytesData(k50)));
+        PlutusData jc = new PlutusData.ListData(List.of(new PlutusData.BytesData(k10)));
+        PlutusData oc = new PlutusData.ListData(List.of(new PlutusData.BytesData(k50)));
+        var r = RawTranslation.learn(jb, ob, k10, k50);
+        String base = RawTranslation.checkBase(jb, ob, r);
+        assertNotNull(base, "the base pair is no one-to-one translation");
+        assertTrue(base.contains("not one to one on the base's byte strings"), base);
+        var v = RawTranslation.classify(jb, base, jc, oc, r, k10, null);
+        assertEquals(RawTranslation.Kind.UNTRANSLATED, v.kind(), v.why());
+        // A learned mapping colliding with an unchanged value: rejected too.
+        byte[] k20 = StateHarness.fill(28, 0x20), k60 = StateHarness.fill(28, 0x60);
+        var learned = new java.util.LinkedHashMap<String, byte[]>();
+        learned.put(java.util.HexFormat.of().formatHex(k10), k50);
+        learned.put(java.util.HexFormat.of().formatHex(k20), k60);
+        PlutusData held = new PlutusData.ListData(List.of(new PlutusData.BytesData(k10), new PlutusData.BytesData(k20), new PlutusData.BytesData(k60)));
+        assertNotNull(RawTranslation.checkBase(held, RawTranslation.translated(held, new RawTranslation.Renaming(learned)), new RawTranslation.Renaming(learned)));
+        // One to one: accepted.
+        PlutusData fine = new PlutusData.ListData(List.of(new PlutusData.BytesData(k10), new PlutusData.BytesData(k20)));
+        var rf = new RawTranslation.Renaming(learned);
+        assertNull(RawTranslation.checkBase(fine, RawTranslation.translated(fine, rf), rf));
+    }
+
+    @Test
     void c221_aConstructorTagBeyondAnInt_isTranslated() {
         PlutusData big = new ConstrData(BigInteger.TWO.pow(33), List.of(new PlutusData.BytesData(JULC)));
         PlutusData t = RawTranslation.translated(big, JULC, AIKEN);

@@ -538,6 +538,13 @@ class AikenParityTest {
             AikenLegs.offLedgerRows("dsl-aiken").forEach(r -> System.out.println("[aiken parity]   OFF-LEDGER PIN\t" + r));
             new java.util.TreeSet<>(AikenLegs.OFF_LEDGER_REFUSED).forEach(r -> System.out.println("[aiken parity]   OFF-LEDGER REFUSED " + r));
             AikenLegs.RAW_PROBLEMS.addAll(AikenLegs.offLedgerProblems("dsl-aiken"));
+            // #253 r7 C338 (b', the coordinator's ruling): the jointly accepted contexts that are no rule-8 base (the renaming
+            // not one to one over the base pair's byte strings), on their own line, each pinned exactly per build.
+            var nonInjective = AikenLegs.nonInjectiveRows("dsl-aiken");
+            System.out.println("[aiken parity] non-injective bases: " + nonInjective.size()
+                    + " jointly accepted contexts no rule-8 base (C338: no edit, never evaluated, no coverage)");
+            nonInjective.forEach(r -> System.out.println("[aiken parity]   NON-INJECTIVE PIN\t" + r));
+            AikenLegs.RAW_PROBLEMS.addAll(AikenLegs.nonInjectiveProblems("dsl-aiken"));
             // #245 r7: every name an off-ledger base excludes, proved unmintable on every MINT arm of its contract, both builds.
             AikenLegs.RAW_PROBLEMS.addAll(AikenLegs.mintProofs("dsl-aiken", x -> System.out.println("[aiken parity]   " + x)));
             AikenLegs.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken parity]   RAW PROBLEM: " + x));

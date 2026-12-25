@@ -50,7 +50,16 @@ import java.util.List;
 public record RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
                      boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into,
                      boolean creation, boolean batch, int instanceField, PlutusData migrated, int migratedAt, int sharedAt,
-                     String spentKind, int holdingTag) {
+                     String spentKind, int holdingTag, int intoAt) {
+
+    /** #253 r7 C340: an arm with no resolved move destination ({@code intoAt} -1). */
+    public RawArm(String word, List<PlutusData> reads, List<PlutusData> governors, PlutusData outputVerifier, boolean sends,
+                  boolean depositsOut, boolean receives, PlutusData ownRef, int continuing, boolean shared, boolean into,
+                  boolean creation, boolean batch, int instanceField, PlutusData migrated, int migratedAt, int sharedAt,
+                  String spentKind, int holdingTag) {
+        this(word, reads, governors, outputVerifier, sends, depositsOut, receives, ownRef, continuing, shared, into, creation, batch,
+                instanceField, migrated, migratedAt, sharedAt, spentKind, holdingTag, -1);
+    }
 
     /**
      * #253 r7 C-kind: an arm with no spent kind ({@code spentKind} null: no own state's position at its spent input). The
@@ -66,7 +75,7 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
     /** This arm with the spent kind {@code kind} ("own state", "Holding" or null) and the Holding's tag ({@code -1}: any, one owned type). */
     public RawArm withSpent(String kind, int tag) {
         return new RawArm(word, reads, governors, outputVerifier, sends, depositsOut, receives, ownRef, continuing, shared, into,
-                creation, batch, instanceField, migrated, migratedAt, sharedAt, kind, tag);
+                creation, batch, instanceField, migrated, migratedAt, sharedAt, kind, tag, intoAt);
     }
 
     public static final RawArm NONE = new RawArm(null, List.of(), List.of(), null, false, false, false, null, -1, false, false, false, false, -1, null);
@@ -220,10 +229,11 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         int migratedAt = migratedAt(description, x, call, params, ins, sc.fields().get(1));
         PlutusData migrated = migratedAt < 0 ? null : ((ConstrData) ins.get(migratedAt)).fields().get(0);
         String[] spent = purpose == 1 ? spentKind(x, pw, index) : null;
+        int intoAt = purpose == 1 ? destinationAt(x, call, context, staked) : -1;
         return new RawArm(word, reads, governors, ov, ret.path("sends").asBoolean(), ret.path("deposits").asBoolean(),
                 pol.path("receives").asBoolean(), ownRef, continuing, shared, pol.path("into").asBoolean(),
                 creation, false, creation ? instanceField : -1, migrated, migratedAt, sharedAt,
-                spent == null ? null : spent[0], spent == null ? -1 : Integer.parseInt(spent[1]));
+                spent == null ? null : spent[0], spent == null ? -1 : Integer.parseInt(spent[1]), intoAt);
     }
 
     /**
@@ -232,7 +242,8 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
      * DescriptionWriter.action writes them: {@code action} and {@code destroy} the instance ("own state"),
      * {@code ownedAction} and {@code ownedDestroy} an owned object ("Holding"), with its type's tag where the contract's
      * Holding is sealed over several types ({@code x-joust.owned[].multi}: {@code Holding_<Type>}'s constructor), else
-     * {@code -1}. Any other kind (keyed calls, moves, admits, intents), a constructor no call or calls of different kinds
+     * {@code -1}; a move (an {@code ownedAction} with {@code policies.into}) is an owned call (#253 r7 C339, the
+     * coordinator's reversal). Any other kind (keyed calls, intents), a constructor no call or calls of different kinds
      * resolve to, or a Holding whose type the description does not resolve: null (no own state's position).
      */
     static String[] spentKind(JsonNode x, String pw, BigInteger index) {
@@ -244,6 +255,9 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
                 JsonNode rd = a.path("redeemer");
                 if (!rd.path("purpose").asText().equals(pw) || !rd.path("index").asText().equals(index.toString())) continue;
                 calls++;
+                // #253 r7 C339 (the coordinator's reversal of the move exclusion): a move (an ownedAction with
+                // policies.into) spends its object's Holding like any owned call: its kind is the Holding, the destination
+                // is resolved apart (intoAt, C340).
                 String k = switch (a.path("kind").asText()) {
                     case "action", "destroy" -> "own state";
                     case "ownedAction", "ownedDestroy" -> "Holding";
@@ -276,6 +290,67 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         if (match == null || !match.path("tag").canConvertToInt()) return null;
         if (match.path("multi").asBoolean()) return new String[]{kind, String.valueOf(match.path("tag").asInt())};
         return owned == 1 ? new String[]{kind, "-1"} : null;
+    }
+
+    /**
+     * #253 r7 C340: the input a move's arm reads as its destination, exactly as both validators select it
+     * (ValidatorGenerator's {@code admittedBy_<T>(tx, policy, r.into(), id)}, Aiken's {@code objects.admitted_by}): the first
+     * input holding exactly one {@code into} token (the redeemer's field 0) under the own policy
+     * ({@code ValuesLib.assetOf} / {@code ledger_quantity}: the first entry of each key) at the state address
+     * ({@code x-joust.stakeSelf}: staked to the own script), whose spend redeemer (the first under its out-ref in the
+     * redeemer map) is an {@code @Admits} action for the moved type ({@code policies.admits}) naming the moved object (its
+     * field 0: the spent input's one own-policy token, {@code id}). -1 for a call that is no move, or with none.
+     */
+    static int destinationAt(JsonNode x, JsonNode call, PlutusData context, boolean staked) {
+        if (x == null || call == null || !call.path("policies").path("into").asBoolean(false)) return -1;
+        var sc = (ConstrData) context;
+        var info = (ConstrData) sc.fields().get(0);
+        int spent = spentAt(context);
+        if (spent < 0 || info.fields().size() <= 9 || !(info.fields().get(9) instanceof MapData redeemers)) return -1;
+        List<PlutusData> ins = ((ListData) info.fields().get(0)).items();
+        var so = (ConstrData) ((ConstrData) ins.get(spent)).fields().get(1);
+        byte[] policy = scriptHash(so);
+        byte[] object = policy == null ? null : singleToken(so, policy);
+        if (object == null || !TokenNames.object(object)) return -1;
+        if (!(sc.fields().get(1) instanceof ConstrData r) || r.fields().isEmpty() || !(r.fields().get(0) instanceof BytesData into)) return -1;
+        // The admit constructors for the moved type (ValidatorGenerator: an @Admits bound to that owned type).
+        String type = call.path("owned").asText();
+        var tags = new java.util.HashSet<BigInteger>();
+        for (JsonNode a : x.path("actions")) {
+            String admits = a.path("policies").path("admits").asText("");
+            if (admits.isEmpty() || a.path("policies").path("admits").isNull() || !a.path("redeemer").path("purpose").asText().equals("spend")) continue;
+            if (type.equals(admits) || type.endsWith("." + admits)) tags.add(new BigInteger(a.path("redeemer").path("index").asText()));
+        }
+        if (tags.isEmpty()) return -1;
+        for (int i = 0; i < ins.size(); i++) {
+            var in = (ConstrData) ins.get(i);
+            var o = (ConstrData) in.fields().get(1);
+            if (!quantity(o, policy, into.value()).equals(BigInteger.ONE) || !isStateAddress(o, policy, staked)) continue;
+            PlutusData spending = PlutusData.constr(1, in.fields().get(0));
+            PlutusData rd = null;
+            for (var e : redeemers.entries()) {
+                if (RawTranslation.same(e.key(), spending)) {
+                    rd = e.value();
+                    break;
+                }
+            }
+            if (rd instanceof ConstrData c && tags.contains(c.constructorTag()) && !c.fields().isEmpty()
+                    && c.fields().get(0) instanceof BytesData named && Arrays.equals(named.value(), object)) return i;
+        }
+        return -1;
+    }
+
+    /** The one token of {@code policy} a TxOut holds (its first entry for the policy: exactly one name, quantity 1), or null. */
+    static byte[] singleToken(ConstrData txOut, byte[] policy) {
+        if (txOut.fields().size() < 2 || !(txOut.fields().get(1) instanceof MapData v)) return null;
+        for (var p : v.entries()) {
+            if (p.key() instanceof BytesData k && Arrays.equals(k.value(), policy)) {
+                if (!(p.value() instanceof MapData ts) || ts.entries().size() != 1) return null;
+                var t = ts.entries().get(0);
+                return t.key() instanceof BytesData n && t.value() instanceof PlutusData.IntData q && q.value().equals(BigInteger.ONE) ? n.value() : null;
+            }
+        }
+        return null;
     }
 
     /**
@@ -553,7 +628,21 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         for (int i = 0; i < ins.size(); i++) if (((ConstrData) ins.get(i)).fields().get(0).equals(ref)) last = i;
         if (last < 0) return -1;
         var o = (ConstrData) ((ConstrData) ins.get(last)).fields().get(1);
-        return Arrays.equals(scriptHash(o), previous.value()) && holdsOnlyInstance(o, previous.value()) ? last : -1;
+        return Arrays.equals(priorScriptHash(o), previous.value()) && holdsOnlyInstance(o, previous.value()) ? last : -1;
+    }
+
+    /**
+     * #253 r7 (2b, the coordinator's ruling): the prior's payment script hash as both validators read it at the adoption
+     * (JuLC's {@code AddressLib.credentialHash}: the credential's tag picks the arm, a ScriptCredential's field 0 is the
+     * hash as bytes, extra fields are not read; Aiken's priorOk accepts the same shapes:
+     * AikenMigrationEvaluationTest.credentialsOfEveryShape's "priorOk script, extra field"). A key credential, another tag,
+     * or a hash that is not bytes: null. {@link #scriptHash} (exactly one field) stays every other position's reading.
+     */
+    static byte[] priorScriptHash(ConstrData txOut) {
+        if (txOut.fields().isEmpty() || !(txOut.fields().get(0) instanceof ConstrData a) || a.fields().isEmpty()
+                || !(a.fields().get(0) instanceof ConstrData pc) || !pc.constructorTag().equals(BigInteger.ONE) || pc.fields().isEmpty()
+                || !(pc.fields().get(0) instanceof BytesData h)) return null;
+        return h.value();
     }
 
     /**

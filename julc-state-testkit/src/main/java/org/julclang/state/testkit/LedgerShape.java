@@ -122,8 +122,9 @@ public final class LedgerShape {
         int at = RawArm.spentAt(context);
         if (at < 0) return null;
         var info = (ConstrData) sc.fields().get(0);
-        var in = (ConstrData) ((ListData) info.fields().get(0)).items().get(at);
-        return in.fields().get(1) instanceof ConstrData o && o.fields().size() == 4 ? RawArm.scriptHash(o) : null;
+        // #253 r7 (2c): a malformed input (no resolved output) holds no own policy; never a crash.
+        return ((ListData) info.fields().get(0)).items().get(at) instanceof ConstrData in && in.fields().size() >= 2
+                && in.fields().get(1) instanceof ConstrData o && o.fields().size() == 4 ? RawArm.scriptHash(o) : null;
     }
 
     /**
@@ -161,7 +162,9 @@ public final class LedgerShape {
         for (int l = 0; l < lists.length; l++) {
             List<PlutusData> xs = ((ListData) info.fields().get(l)).items();
             for (int i = 0; i < xs.size(); i++) {
-                PlutusData o = l == 2 ? xs.get(i) : ((ConstrData) xs.get(i)).fields().get(1);
+                // #253 r7 (2c, the coordinator's approval): a malformed entry (an input or reference input that is no
+                // TxInInfo of two fields, as a one-field TxInInfo) holds no token to judge: skipped, never a crash.
+                PlutusData o = l == 2 ? xs.get(i) : xs.get(i) instanceof ConstrData in && in.fields().size() >= 2 ? in.fields().get(1) : null;
                 if (!(o instanceof ConstrData t) || t.fields().size() != 4 || !(t.fields().get(1) instanceof MapData value)) continue;
                 for (var p : value.entries()) {
                     if (!(p.key() instanceof BytesData k) || !Arrays.equals(k.value(), own) || !(p.value() instanceof MapData ts)) continue;

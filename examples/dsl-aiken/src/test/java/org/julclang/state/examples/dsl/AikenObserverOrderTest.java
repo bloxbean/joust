@@ -560,4 +560,45 @@ class AikenObserverOrderTest {
         assertTrue(sink.runs().stream().allMatch(AikenLegs.Run::agree), "no disagreement: never a kill");
         assertTrue(sink.verdicts().isEmpty(), sink.verdicts().toString());
     }
+
+    /**
+     * #253 r7 C338 (b', the coordinator's ruling), in a mutation run (the mutant: the unmutated Aiken script): a jointly
+     * accepted context on which the renaming is not one to one (M1VectorsAikenTest's own-policy argument) is no rule-8
+     * base. It is counted, generates no edit, takes no slot of its arm, and breaks nothing; the arm's next, translatable
+     * context (a 28-byte argument equal to no script hash) takes the slot, and its edits are compared.
+     */
+    @Test
+    void aNonInjectiveContext_inAMutationRun_takesNoSlot_andBreaksNothing() {
+        org.julclang.stdlib.Builtins.setCryptoProvider(new org.julclang.state.runtime.CclCryptoProvider());
+        var sink = new AikenLegs.Sink();
+        AikenLegs.MUTANT.set(new AikenLegs.Mutant("Vectors", VectorsClient.SPEC.scriptCborHex(), sink));
+        try {
+            StateHarness<Vectors.State> h = AikenLegs.of(VectorsClient.SPEC);
+            var s = M1VectorsAikenTest.vs();
+            var live = h.live(s, BigInteger.ZERO);
+            byte[] policy = h.policy();
+            h.evaluate(h.act(live, new VectorsValidator.Pick(policy, BigInteger.ZERO), Vectors.pick(s, policy, BigInteger.ZERO), null, null));
+            assertEquals(1, sink.runs().size());
+            assertTrue(sink.runs().get(0).aiken() && sink.runs().get(0).julc(), "accepted on both legs");
+            assertEquals(1, sink.nonInjective().get(), "the own-policy argument's context: no rule-8 base");
+            assertEquals(0, sink.rawPending().size(), "it generates no edit and takes no slot");
+            assertTrue(sink.rawDone().isEmpty(), "no slot taken: " + sink.rawDone());
+            byte[] arg = new byte[28];
+            for (int i = 0; i < arg.length; i++) arg[i] = (byte) (0x3C + 7 * i);
+            assertFalse(java.util.Arrays.equals(arg, policy));
+            h.evaluate(h.act(live, new VectorsValidator.Pick(arg, BigInteger.ZERO), Vectors.pick(s, arg, BigInteger.ZERO), null, null));
+            assertEquals(1, sink.nonInjective().get(), "a translatable context is a base");
+            assertEquals(1, sink.rawPending().size(), "the translatable context takes the arm's slot");
+            sink.runRaw();
+        } finally {
+            AikenLegs.MUTANT.remove();
+        }
+        assertEquals(List.of(), sink.translationErrors(), "no broken run");
+        assertEquals(List.of(), sink.observerErrors());
+        assertTrue(sink.complete(), sink.started() + " started, " + sink.completed() + " completed");
+        assertFalse(sink.uncompared());
+        long raw = sink.runs().stream().filter(r -> r.key().startsWith("raw ")).count();
+        assertTrue(raw > 10, raw + " edits compared");
+        assertTrue(sink.runs().stream().allMatch(AikenLegs.Run::agree), "no disagreement: never a kill");
+    }
 }

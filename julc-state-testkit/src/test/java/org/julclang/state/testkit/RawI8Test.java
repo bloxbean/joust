@@ -150,4 +150,36 @@ class RawI8Test {
         assertNull(RawI8.exception(OWN, tip, List.of(), List.of("other: lone", "Tip: settle(tx, own)")), "a helper the arm does not call");
         assertNull(RawI8.exception(OWN, tip, List.of(), List.of("Close: paid")));
     }
+
+    /**
+     * #253 r7 (2a, the coordinator's ruling; pending ADR r35 review, mirroring class 3's r19 rule): class 4's crossed case
+     * also admits JuLC refusing later at one of that handler's own require keys (Aiken untraced: the refuse-more decode runs
+     * before the handler body). Every JuLC trace, a complete string, is the purpose's conjunct or the handler's key; another
+     * handler's key, a traced Aiken refusal, another class, or a key the inventory does not hold: none. A well-typed
+     * control (both refuse at the require, equal lists) is no difference at all.
+     */
+    @Test
+    void classFour_crossedCase_admitsTheHandlersOwnRequireKeys_only() {
+        var p = new RawI8.Position("4", "D12 class 4: this voter's action ids and votes, decoded at entry", "vote0", null, 0);
+        var unit = new RawI8.Inventory(java.util.Set.of("vote: quorum"), true).withHandlerKeys(java.util.Set.of("no abstention", "#params:vote0.0"),
+                java.util.Set.of("no abstention", "cap exceeded", "vote: quorum", "#params:vote0.0"));
+        assertEquals(java.util.Set.of("no abstention"), unit.handlerKeys(), "kept: a key the program traces, never an entry key");
+        String x = RawI8.exception(p, unit, List.of(), List.of("no abstention"));
+        assertNotNull(x, "the handler's own require, Aiken untraced");
+        assertTrue(x.endsWith(RawI8.HANDLER_REQUIRE), x);
+        assertNotNull(RawI8.exception(p, unit, List.of(), List.of("vote: quorum", "no abstention")), "a conjunct, then the require");
+        assertFalse(RawI8.exception(p, unit, List.of(), List.of("vote: quorum")).endsWith(RawI8.HANDLER_REQUIRE), "a conjunct alone: as before");
+        // Negatives.
+        assertNull(RawI8.exception(p, unit, List.of(), List.of("cap exceeded")), "another handler's key");
+        assertNull(RawI8.exception(p, unit, List.of("no abstention"), List.of("no abstention", "x")), "Aiken traced");
+        assertNull(RawI8.exception(p, unit, List.of("vote: quorum"), List.of("no abstention")), "Aiken traced at a conjunct");
+        assertNull(RawI8.exception(p, unit, List.of(), List.of("no abstention ")), "a complete string only");
+        assertNull(RawI8.exception(p, new RawI8.Inventory(java.util.Set.of("vote: quorum"), true), List.of(), List.of("no abstention")),
+                "no handler keys: as before");
+        var two = new RawI8.Position("2", "D12 class 2: the own state's typed decode", "vote0", null, 0);
+        var arm = new RawI8.Inventory(java.util.Set.of("vote: quorum")).withHandlerKeys(java.util.Set.of("no abstention"), java.util.Set.of("no abstention"));
+        assertNull(RawI8.exception(two, arm, List.of(), List.of("no abstention")), "class 4 only");
+        // The well-typed control: both refuse at the require with equal lists (no difference, nothing to admit).
+        assertNull(RawI8.exception(p, unit, List.of("no abstention"), List.of("no abstention")));
+    }
 }

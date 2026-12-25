@@ -236,7 +236,12 @@ jobs:
       - name: Rule 8 on generated programs, independent of the classes run before it
         run: |
           ./gradlew --no-watch-fs :julc-state-toolchain:test --tests '*AikenLegGeneratedRawTest' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          # #253 r7 C342: each invocation's own report: every declared test ran and passed (none skipped).
+          mkdir -p "$RUNNER_TEMP/generated-raw" && cp julc-state-toolchain/build/test-results/test/TEST-*AikenLegGeneratedRawTest.xml "$RUNNER_TEMP/generated-raw/"
+          python3 .github/ci/check-aiken-parity.py --junit "$RUNNER_TEMP/generated-raw" AikenLegGeneratedRawTest 3
           ./gradlew --no-watch-fs :julc-state-toolchain:test --tests '*AikenLegGeneratedRawOrderTest' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          mkdir -p "$RUNNER_TEMP/generated-raw-order" && cp julc-state-toolchain/build/test-results/test/TEST-*AikenLegGeneratedRawOrderTest.xml "$RUNNER_TEMP/generated-raw-order/"
+          python3 .github/ci/check-aiken-parity.py --junit "$RUNNER_TEMP/generated-raw-order" AikenLegGeneratedRawOrderTest 1
 
       # ADR-0026 M3c: the M3 contracts' four-way tests with the Aiken validator as a further leg (verdicts; refusals' keys,
       # whole trace lists in the traced build; budgets), their size table on both backends, and the toolchain's two phases

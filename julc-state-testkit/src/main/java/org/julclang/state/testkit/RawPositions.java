@@ -77,12 +77,11 @@ public final class RawPositions {
             if (at != spent || RawArm.ownStateAt(context, at, kinds, arm) == null) return null;
             return new RawI8.Position("2", "D12 class 2: the own state's typed decode", arm.word(), null, 0);
         }
-        // #245 r4 (M3): a move's destination (policies.into): the input at the own address holding the own instance token the
-        // redeemer's field 0 names (D12 class 2, "a move's destination").
+        // #245 r4 (M3): a move's destination (policies.into; D12 class 2, "a move's destination"). #253 r7 C340: only the
+        // input both validators select (RawArm.destinationAt: exactly one into token at the state address, spent with an
+        // @Admits action for the moved type naming the object), never a decoy holding the token otherwise.
         var o = (PlutusData.ConstrData) in.fields().get(1);
-        if (arm.into() && own != null && sc.fields().get(1) instanceof PlutusData.ConstrData r && !r.fields().isEmpty()
-                && r.fields().get(0) instanceof PlutusData.BytesData into && Arrays.equals(RawArm.scriptHash(o), own)
-                && Arrays.equals(RawArm.instanceName(o, own), into.value())) {
+        if (arm.into() && arm.intoAt() >= 0 && arm.intoAt() == at) {
             return new RawI8.Position("2", "D12 class 2: a move's destination (M3)", arm.word(), null, 0);
         }
         // #245 r4 (M3, coordinator r30 (b)): an intent's datum on the batch arm: an input at the own address holding an own

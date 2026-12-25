@@ -131,12 +131,13 @@ public final class AikenLegs {
     record Sink(List<Run> runs, List<String> verdicts, List<String> orders, List<String> all, List<String> traces,
                 Map<String, String> confirmed, java.util.Set<String> sameKeys, java.util.Set<String> rawDone, List<Runnable> rawPending,
                 org.julclang.state.testkit.Untranslated untranslated, List<String> translationErrors, List<String> observerErrors,
-                java.util.concurrent.atomic.AtomicLong started, java.util.concurrent.atomic.AtomicLong completed) {
+                java.util.concurrent.atomic.AtomicLong started, java.util.concurrent.atomic.AtomicLong completed,
+                java.util.concurrent.atomic.AtomicLong nonInjective) {
         Sink() {
             this(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ConcurrentHashMap<>(),
                     ConcurrentHashMap.newKeySet(), ConcurrentHashMap.newKeySet(), new ArrayList<>(), new org.julclang.state.testkit.Untranslated(),
                     java.util.Collections.synchronizedList(new ArrayList<>()), java.util.Collections.synchronizedList(new ArrayList<>()),
-                    new java.util.concurrent.atomic.AtomicLong(), new java.util.concurrent.atomic.AtomicLong());
+                    new java.util.concurrent.atomic.AtomicLong(), new java.util.concurrent.atomic.AtomicLong(), new java.util.concurrent.atomic.AtomicLong());
         }
 
         /**
@@ -222,6 +223,12 @@ public final class AikenLegs {
     static final java.util.Set<String> RAW_DONE = ConcurrentHashMap.newKeySet();
     /** #253 ADR r34 F56: the bases taken (org.julclang.state.testkit.RawBases: every distinct jointly accepted context). */
     static final org.julclang.state.testkit.RawBases.Taken RAW_BASES = new org.julclang.state.testkit.RawBases.Taken();
+    /**
+     * #253 r7 C338 (b', the coordinator's ruling): the jointly accepted contexts that are no rule-8 base (the renaming not
+     * one to one over the base pair's byte strings): no edits, never evaluated, no coverage; pinned exactly per build in
+     * {@code /aiken-raw-non-injective.tsv}. A mutation run counts its own in its sink ({@link Sink#nonInjective}).
+     */
+    static final org.julclang.state.testkit.NonInjectiveBases RAW_NON_INJECTIVE = new org.julclang.state.testkit.NonInjectiveBases();
     static final java.util.concurrent.atomic.AtomicLong RAW_CLASSIFIED = new java.util.concurrent.atomic.AtomicLong();
     static final Map<String, int[]> RAW_TALLY = new ConcurrentHashMap<>();
     static final List<String> RAW_PROBLEMS = java.util.Collections.synchronizedList(new ArrayList<>());
@@ -386,6 +393,22 @@ public final class AikenLegs {
     /** #245 r7, r8 C234: this run's off-ledger bases as pin rows ({@link org.julclang.state.testkit.OffLedgerBases#rows}). */
     static List<String> offLedgerRows(String leg) {
         return OFF_LEDGER.rows(leg, TRACES ? "traced" : "default", OFF_LEDGER_REFUSALS, RAW_DONE::contains);
+    }
+
+    /** #253 r7 C338 (b'): this run's non-injective contexts as pin rows ({@link org.julclang.state.testkit.NonInjectiveBases#rows}). */
+    static List<String> nonInjectiveRows(String leg) {
+        return RAW_NON_INJECTIVE.rows(leg, TRACES ? "traced" : "default");
+    }
+
+    /** #253 r7 C338 (b'): the problems of this run's non-injective contexts against {@code /aiken-raw-non-injective.tsv} (exact, per build). */
+    static List<String> nonInjectiveProblems(String leg) {
+        try (var in = AikenLegs.class.getResourceAsStream("/aiken-raw-non-injective.tsv")) {
+            if (in == null) return List.of("non-injective pins: no /aiken-raw-non-injective.tsv on the class path");
+            return org.julclang.state.testkit.NonInjectiveBases.problems(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8), leg,
+                    TRACES ? "traced" : "default", nonInjectiveRows(leg));
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
     }
 
     /** #245 r7: the problems of this run's off-ledger bases against {@code /aiken-offledger.tsv}'s pins for {@code leg} and this build. */
@@ -768,10 +791,18 @@ public final class AikenLegs {
                     // LedgerShape.mutationSlot: it never takes the ledger base's place, in either order). C234: every name an
                     // off-ledger context excludes is collected for the proofs.
                     String off = org.julclang.state.testkit.LedgerShape.offLedger(description(contract), julcContext);
-                    if (sink == null && off == null) BASES.computeIfAbsent(arm, k -> ConcurrentHashMap.newKeySet()).add(org.julclang.state.testkit.DataKey.of(julcContext));
-                    boolean take = sink != null ? sink.rawDone().add(org.julclang.state.testkit.LedgerShape.mutationSlot(arm, off))
+                    // #253 r7 C338 (b', the coordinator's ruling): a context on which the renaming is not one to one over the
+                    // base pair's byte strings (its own data holds the value the renaming targets) is no rule-8 base, decided by
+                    // the predicate on the pair before any edit: no edits, never evaluated, no coverage, and it takes no
+                    // mutation run's slot (the arm's next base does). Pinned per build (RAW_NON_INJECTIVE); a mutation run
+                    // counts it (never a broken run).
+                    boolean nonInjective = sink == null ? RAW_NON_INJECTIVE.excluded(arm, julcContext, aikenContext, julc.policy(), aikenPolicy)
+                            : org.julclang.state.testkit.RawTranslation.nonInjectiveBase(julcContext, aikenContext, julc.policy(), aikenPolicy) != null;
+                    if (nonInjective && sink != null) sink.nonInjective().incrementAndGet();
+                    if (sink == null && off == null && !nonInjective) BASES.computeIfAbsent(arm, k -> ConcurrentHashMap.newKeySet()).add(org.julclang.state.testkit.DataKey.of(julcContext));
+                    boolean take = !nonInjective && (sink != null ? sink.rawDone().add(org.julclang.state.testkit.LedgerShape.mutationSlot(arm, off))
                             : off == null ? RAW_BASES.take(arm, julcContext)
-                            : OFF_LEDGER.take(contract, arm, julcContext, off, org.julclang.state.testkit.LedgerShape.unmintableNames(description(contract), julcContext));
+                            : OFF_LEDGER.take(contract, arm, julcContext, off, org.julclang.state.testkit.LedgerShape.unmintableNames(description(contract), julcContext)));
                     if (take) {
                         if (sink == null) (off == null ? RAW_DONE : OFF_LEDGER_DONE).add(arm);
                         Runnable r = () -> raw(contract, arm, run.call(), julc, julcContext, aiken.program(), aikenPolicy, aikenContext, spec, params, sink,
@@ -1025,6 +1056,11 @@ public final class AikenLegs {
     private static Leg julcLeg(ContractSpec<?> spec, Object params) {
         String key = spec.name() + (params == null ? "" : "|" + StateHarness.data(params));
         return JULC.computeIfAbsent(key, k -> leg(withScript(spec, julcCborHex(spec.name())), params, false));
+    }
+
+    /** The JuLC build's script hash of {@code spec} (no params; a test's check that a value is no script hash). */
+    static byte[] julcPolicy(ContractSpec<?> spec) {
+        return julcLeg(spec, null).policy().clone();
     }
 
     /** The program and hash of {@code spec}'s script with {@code params} applied. */

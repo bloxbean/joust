@@ -118,6 +118,14 @@ final class FourWay {
     /** The JuLC program's strings (what it can trace), once ({@link org.julclang.state.testkit.RawI8#strings}). */
     private java.util.Set<String> programStrings;
 
+    private java.util.Map<String, java.util.Set<String>> paramsEntryKeys;
+
+    /** #253 r7 C-params: the Aiken backend's params entry keys by arm, from the exported IR, once. */
+    synchronized java.util.Map<String, java.util.Set<String>> paramsEntryKeys() {
+        if (paramsEntryKeys == null) paramsEntryKeys = org.julclang.state.dsl.v2.JscV2.aikenParamsEntryKeys(irJson);
+        return paramsEntryKeys;
+    }
+
     synchronized java.util.Set<String> programStrings() {
         if (programStrings == null) programStrings = org.julclang.state.testkit.RawI8.strings(harness.program());
         return programStrings;

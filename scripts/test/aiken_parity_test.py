@@ -19,6 +19,7 @@ LEGS = '  total       4644, mismatches 0; 12 contexts out of ledger order were e
 MUTANTS = '[aiken mutants] 300 mutants, 260 killed, 40 survived (40 equivalent), 0 did not compile, 0 broken runs\n' \
           '[aiken mutants] baseline untranslated: 0 contexts skipped in the unmutated run (retarget refuses them)\n' \
           '[aiken mutants] untranslated: 0 contexts skipped in the baseline and mutant runs (retarget refuses them)\n' \
+          '[aiken mutants] non-injective bases: 4 contexts skipped in the mutant runs (C338: no rule-8 base; never a broken run)\n' \
           '[aiken mutants] D10: 200 killed by a verdict, 60 by a trace class alone (I8), 4 by a support-library unit test alone (F21 boundary); 3 group mutants, 3 killed by a verdict\n'
 # #253 r5 C198: a pinned list, and the two deferred survivor lines a summary with 2 deferred needs.
 PINS = (('instance.f: a == b', 'reached only by M3 contracts'), ('instance.g: c', 'reached only by M3 stakeSelf contracts'),
@@ -48,7 +49,9 @@ PROBE = '[aiken parity probe] rule 9: 50 reader sites, 49 allow-list entries, 2 
 UNTRANSLATED = '[aiken parity] untranslated: 0 contexts skipped (retarget refuses them)\n'
 SKIP = ' Branches | BranchesTest#spend | spend Branches.take | not retargeted: malformed: a credential of another shape | run 7\n'
 # The rule-9 summary is AikenReaderAllowListTest's (run_with's rule9), never read from AikenParityTest's output.
-LEGS = LEGS + raw('parity') + UNTRANSLATED
+# #253 r7 C338 (b'): the contexts no rule-8 base, on their own line (none pinned in the default fixture).
+NON_INJECTIVE = '[aiken parity] non-injective bases: 0 jointly accepted contexts no rule-8 base (C338: no edit, never evaluated, no coverage)\n'
+LEGS = LEGS + raw('parity') + UNTRANSLATED + NON_INJECTIVE
 SITES = '[aiken parity] I8 sites: 900 traced refusals tied to their one .jsc site through the message map; 0 keys repeat\n'
 
 
@@ -69,7 +72,8 @@ class ParityTest(unittest.TestCase):
     # #245 r7 C232: the mutation test's own case, which must have run and passed in a run with mutants.
     MUTATION_CASES = {'everyAikenCheckIsKilledBySomeScenario()': 'ran', 'literalFalseProof_holdsOnCoinsAndDex_andOnNothingElse()': 'ran'}
 
-    def run_with(self, overrides=None, traced=False, mutants=True, out=LEGS + MUTANTS + SITES, rule9=PROBE + RULE9 + PROBE, m2=False, m1=False):
+    def run_with(self, overrides=None, traced=False, mutants=True, out=LEGS + MUTANTS + SITES, rule9=PROBE + RULE9 + PROBE, m2=False, m1=False,
+                 ni_pins=''):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root) / 'examples/dsl-aiken/build/test-results/test'
             d.mkdir(parents=True)
@@ -82,6 +86,7 @@ class ParityTest(unittest.TestCase):
             pins = Path(root) / check.PINNED_M3
             pins.parent.mkdir(parents=True)
             pins.write_text('# pins\n' + ''.join(f'{i}\t{r}\n' for i, r in PINS))
+            (Path(root) / check.PINNED_NON_INJECTIVE).write_text('# non-injective pins\n' + ni_pins)
             return check.check_parity(root, traced=traced, mutants=mutants, m2=m2, m1=m1)[0]
 
     def test_theM1OnlyRun_needsTheMutationTest_scopeM1_andOnlyTheM2OnlySkips(self):
@@ -295,6 +300,34 @@ class ParityTest(unittest.TestCase):
         twice = '[aiken mutants] baseline untranslated: 0 contexts skipped in the unmutated run (retarget refuses them)\n'
         self.assertTrue(any('2 baseline untranslated lines, not one' in p for p in self.run_with(out=LEGS + MUTANTS + SITES + twice)))
 
+    def test_c338_theNonInjectiveBases_areExactlyThePinnedSetOfTheBuild_onTheirOwnLine(self):
+        # #253 r7 C338 (b', the coordinator's ruling): pinned per build by base digest, arm and colliding value, exactly.
+        row = 'dsl-aiken\tdefault\tVectors SPEND #1\t' + 'ab' * 32 + '\t' + 'cd' * 28
+        trow = row.replace('\tdefault\t', '\ttraced\t')
+        def listing(*rows):
+            return NON_INJECTIVE.replace(': 0 ', f': {len(rows)} ') + ''.join(f'[aiken parity]   NON-INJECTIVE PIN\t{r}\n' for r in rows)
+        one = LEGS.replace(NON_INJECTIVE, listing(row))
+        self.assertEqual([], self.run_with(out=one + MUTANTS + SITES, ni_pins=row + '\n'))
+        # A new one (not pinned, or pinned for the other build only) fails until reviewed.
+        self.assertTrue(any('not pinned' in p for p in self.run_with(out=one + MUTANTS + SITES)))
+        self.assertTrue(any('not pinned' in p for p in self.run_with(out=one + MUTANTS + SITES, ni_pins=trow + '\n')))
+        # A pinned one not seen fails.
+        self.assertTrue(any('not seen' in p for p in self.run_with(ni_pins=row + '\n')))
+        # The traced build reads the traced rows only.
+        self.assertEqual([], self.run_with(out=LEGS.replace(NON_INJECTIVE, listing(trow)) + MUTANTS + SITES, traced=True, ni_pins=row + '\n' + trow + '\n'))
+        self.assertTrue(any('not seen' in p for p in self.run_with(traced=True, ni_pins=trow + '\n')))
+        # The count is its rows'; the line is required, once; a row listed twice fails.
+        self.assertTrue(any('pin rows listed' in p for p in self.run_with(out=one.replace(': 1 ', ': 2 ') + MUTANTS + SITES, ni_pins=row + '\n')))
+        self.assertTrue(any('non-injective lines' in p for p in self.run_with(out=LEGS.replace(NON_INJECTIVE, '') + MUTANTS + SITES)))
+        self.assertTrue(any('non-injective lines' in p for p in self.run_with(out=LEGS + NON_INJECTIVE + MUTANTS + SITES)))
+        twice = LEGS.replace(NON_INJECTIVE, listing(row, row))
+        self.assertTrue(any('listed twice' in p for p in self.run_with(out=twice + MUTANTS + SITES, ni_pins=row + '\n')))
+        # The mutant runs' skipped count: its own line, once.
+        skipped = '[aiken mutants] non-injective bases: 4 contexts skipped in the mutant runs (C338: no rule-8 base; never a broken run)\n'
+        self.assertTrue(any('mutants: 0 non-injective lines' in p for p in self.run_with(out=LEGS + MUTANTS.replace(skipped, '') + SITES)))
+        self.assertTrue(any('mutants: 2 non-injective lines' in p for p in self.run_with(out=LEGS + MUTANTS + skipped + SITES)))
+        self.assertEqual([], self.run_with(out=LEGS + MUTANTS.replace(skipped, '') + SITES, mutants=False))
+
     def test_rule9_needsItsLine_andNoProblem(self):
         self.assertTrue(any('rule 9' in p for p in self.run_with(rule9='')))
         self.assertTrue(any('rule 9' in p for p in self.run_with(rule9=RULE9.replace('0 problems', '2 problems'))))
@@ -418,17 +451,29 @@ class LegTest(unittest.TestCase):
 
 class M3NativeTest(unittest.TestCase):
     # #253 r7 (C218, the coordinator's (a)): the native pass ran and passed, paired evaluations with no mismatch, and the
-    # undescribed constructors are exactly the reviewed set.
+    # undescribed constructors are exactly the reviewed set. C335: the replay's arms are exactly the stakeSelf descriptions'.
     OUT = ('[aiken native m3] total: 18487 evaluations paired (6104 accepted, 12383 refused; 12078 malformed values); refusals with'
            ' equal whole trace lists 12378 of 12383 (D12 refuse-more 5, I8 exceptions 0); mismatches 0\n'
-           '[aiken native m3] C218: rule-8 vectors on 30 stakeSelf arms {StakedVault WITHDRAW #0=900}, 1 undescribed constructors\n'
+           '[aiken native m3] C218: rule-8 vectors on 2 stakeSelf arms {StakedVault MINT #0=7, StakedVault WITHDRAW #0=9}, 1 undescribed constructors\n'
+           '[aiken native m3] C218 ARM\tStakedVault MINT #0\t7\n'
+           '[aiken native m3] C218 ARM\tStakedVault WITHDRAW #0\t9\n'
            '[aiken native m3] C218 UNDESCRIBED CONSTRUCTOR\tStakedVault WITHDRAW #1\n')
 
-    def native(self, out=OUT, present=True, **kw):
-        with tempfile.TemporaryDirectory() as d:
+    STAKED = {'x-joust': {'stakeSelf': True, 'validator': 'V', 'package': 'p', 'creations': [{'redeemer': {'purpose': 'mint', 'index': 0}}],
+                          'actions': [], 'purposes': [{'redeemer': {'purpose': 'withdraw', 'index': 0}}]},
+              'definitions': {'p.V.Lifecycle': {'anyOf': [{'index': 0}]}}}
+    PLAIN = {'x-joust': {'stakeSelf': False, 'validator': 'V', 'package': 'p', 'creations': [{'redeemer': {'purpose': 'mint', 'index': 0}}],
+                         'actions': [], 'purposes': []},
+             'definitions': {'p.V.Lifecycle': {'anyOf': [{'index': 0}]}}}
+
+    def native(self, out=OUT, present=True, staked=STAKED, descriptions=True, **kw):
+        import json
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as dd:
             if present:
                 suite(Path(d), 'state.toolchain.AikenLegM3NativeTest', out=out, **kw)
-            return check.check_m3_native(d)[0]
+            (Path(dd) / 'org.julclang.state.examples.dsl.StakedVault.json').write_text(json.dumps(staked))
+            (Path(dd) / 'org.julclang.state.examples.dsl.Plain.json').write_text(json.dumps(self.PLAIN))
+            return check.check_m3_native(d, dd if descriptions else str(Path(dd) / 'missing'))[0]
 
     def test_aCleanRun_passes(self):
         self.assertEqual([], self.native())
@@ -452,6 +497,45 @@ class M3NativeTest(unittest.TestCase):
         self.assertTrue(self.native(out=self.OUT.replace('mismatches 0', 'mismatches 1')))
         self.assertTrue(self.native(out=self.OUT.replace('total: 18487', 'total: 0')))
         self.assertTrue(self.native(out=self.OUT.split('\n', 1)[1]))
+
+    def test_c335_theArmsAreExactlyTheStakeSelfDescriptions_eachPositive(self):
+        mint = '[aiken native m3] C218 ARM\tStakedVault MINT #0\t7\n'
+        self.assertTrue(any('missing' in p for p in self.native(out=self.OUT.replace(mint, '').replace('on 2 stakeSelf', 'on 1 stakeSelf'))),
+                        'a described arm missing (the counts agree)')
+        self.assertTrue(self.native(out=self.OUT.replace(mint, '')), 'a described arm missing, the count disagreeing')
+        self.assertTrue(self.native(out=self.OUT.replace('MINT #0\t7', 'MINT #0\t0')), 'a zero count')
+        self.assertTrue(self.native(out=self.OUT + mint), 'an arm listed twice')
+        more = dict(self.STAKED, **{'x-joust': dict(self.STAKED['x-joust'], purposes=[{'redeemer': {'purpose': 'withdraw', 'index': 0}},
+                                                                                      {'redeemer': {'purpose': 'publish', 'index': 1}}])})
+        self.assertTrue(any('CERTIFY #1' in p for p in self.native(staked=more)), 'a described arm the run never listed')
+        self.assertTrue(self.native(staked=dict(self.STAKED, **{'x-joust': dict(self.STAKED['x-joust'], stakeSelf=False)})), 'no stakeSelf description')
+        self.assertTrue(any('no stakeSelf descriptions' in p for p in self.native(descriptions=False)), 'no descriptions directory')
+
+
+class JunitTest(unittest.TestCase):
+    """#253 r7 C342: one invocation's report: the class present once, every expected test ran and passed, none skipped."""
+
+    def junit(self, expected=3, **kw):
+        with tempfile.TemporaryDirectory() as d:
+            if kw:
+                suite(Path(d), 'state.toolchain.AikenLegGeneratedRawTest', **kw)
+            return check.check_junit(d, 'AikenLegGeneratedRawTest', expected)
+
+    def test_complete(self):
+        problems, summary = self.junit(tests=3)
+        self.assertEqual([], problems, summary)
+
+    def test_aMissingReport_fails(self):
+        self.assertTrue(self.junit()[0])
+
+    def test_fewerTests_fail(self):
+        self.assertTrue(self.junit(tests=2)[0])
+
+    def test_aSkip_fails(self):
+        self.assertTrue(self.junit(tests=3, skipped=1)[0])
+
+    def test_aFailure_fails(self):
+        self.assertTrue(self.junit(tests=3, failures=1)[0])
 
 
 class FiveWayTest(unittest.TestCase):

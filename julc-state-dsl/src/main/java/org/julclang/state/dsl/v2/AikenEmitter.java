@@ -1254,6 +1254,28 @@ final class AikenEmitter {
         }
     }
 
+    /**
+     * #253 r7 C-params (from #262 seed-04; ADR-0026 D12 class 1, "the entry check ({@code #params:}): a params field read
+     * only on a branch not taken"): each method that reads at least one params field, by its redeemer word
+     * ({@link MessageKeys#redeemer}), with the key its entry decode of those fields fails with ({@link #checkParams}:
+     * {@code #params:<redeemer>.0}; an Int or Bytes field fails bare, untraced). The same condition {@link #method} emits
+     * the decode under; a method that reads no params field is absent.
+     */
+    static Map<String, Set<String>> paramsEntryKeys(Ir.Program p) {
+        var out = new TreeMap<String, Set<String>>();
+        if (p.params() == null) return out;
+        var redeemers = MessageKeys.redeemers(p);
+        for (Ir.Method m : p.methods()) {
+            String word = MessageKeys.redeemer(p, redeemers, m);
+            if (word == null || !Effects.usage(m).params || !Effects.takesParams(p, m)) continue;
+            var read = new HashSet<String>();
+            paramsFields(m.body(), read);
+            read.retainAll(p.record(Ir.PARAMS).fields().keySet());
+            if (!read.isEmpty()) out.put(word, Set.of(MessageKeys.key("params", word, 0)));
+        }
+        return out;
+    }
+
     /** The params fields {@code node} (an IR record, list or block, walked by its components) reads. */
     private static void paramsFields(Object node, Set<String> into) {
         if (node instanceof Ir.ParamsRef r) {

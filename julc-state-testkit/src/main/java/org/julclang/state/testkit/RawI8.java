@@ -51,13 +51,15 @@ public final class RawI8 {
     /**
      * The refuse-more decision (Aiken refuses, JuLC accepts), shared by every leg (#262 r3 V1010/V1011, C324): admitted
      * only at a D12 position ({@code p}, null: none) and only when the Aiken refusal is at the position's entry: untraced
-     * (Aiken's typed decode refuses there, D12), or for a read state (class 1/2) with the read's own entry key alone. A
+     * (Aiken's typed decode refuses there, D12), or for a read state (class 1/2) with the read's own entry key alone, and
+     * for the params' entry check (class 1, #253 r7 C-params) with the arm's own {@code #params:} key alone. A
      * traced Aiken refusal names a later check, downstream of the entry: never refuse-more, whatever the position.
      */
     public static Position refuseMore(Position p, List<String> aikenTraces) {
         if (p == null) return null;
         List<String> a = complete(aikenTraces);
-        boolean entry = a.isEmpty() || "1/2".equals(p.klass()) && p.entryKey() != null && a.equals(List.of(p.entryKey()));
+        // #253 r7 C-params: class 1 (the params' entry check) names its arm's entry key alone, as a read's (1/2) does.
+        boolean entry = a.isEmpty() || ("1/2".equals(p.klass()) || "1".equals(p.klass())) && p.entryKey() != null && a.equals(List.of(p.entryKey()));
         return entry ? p : null;
     }
 
@@ -109,8 +111,11 @@ public final class RawI8 {
         List<String> a = complete(aikenTraces), j = complete(julcTraces);
         if (a.equals(j) || j.isEmpty()) return null;   // no difference; or JuLC names no later check
         // #245 r5 C123: the complete sequence is the arm's: each trace one of its checks (another arm's message, a read the
-        // arm does not make, a check no build of the arm has: no exception).
-        if (!arm.checks().containsAll(j)) return null;
+        // arm does not make, a check no build of the arm has: no exception). #253 r7 (2a, pending ADR r35 review): class 4's
+        // crossed case also admits the handler's own require keys ({@link Inventory#handlerKeys}), and only class 4.
+        var allowed = new java.util.HashSet<>(arm.checks());
+        if ("4".equals(p.klass())) allowed.addAll(arm.handlerKeys());
+        if (!allowed.containsAll(j)) return null;
         // A Unit-redeemer purpose arm's inventory serves class 4's crossed case alone (the coordinator's ruling, #253 r5).
         if (arm.unitPurpose() && !"4".equals(p.klass())) return null;
         boolean entry = switch (p.klass()) {
@@ -118,11 +123,29 @@ public final class RawI8 {
             // ADR-0026 D12's class-4 crossed case (r12, r29): "a malformed ledger-built purpose value on a transaction JuLC
             // refuses later with a key (e.g. certify: allowed); Aiken's typed decode refuses first, untraced". Aiken untraced,
             // and every JuLC trace a conjunct of the arm's own purpose (its inventory holds them, from the generated code).
-            case "4" -> a.isEmpty() && purposeConjuncts(p, j);
+            // #253 r7 (2a, pending ADR r35 review, mirroring class 3's r19 rule): or one of that handler's own require keys
+            // (the refuse-more decode runs before the handler's body, so a later key is not reached on Aiken).
+            case "4" -> a.isEmpty() && purposeConjunctsOrRequires(p, j, arm.handlerKeys());
             case "1/2" -> (a.isEmpty() || a.equals(List.of(p.entryKey()))) && !j.contains(p.entryKey());   // JuLC passed that read
             default -> false;
         };
-        return entry && laterOnArm(p, j.get(j.size() - 1)) ? "a crossed case of " + p.description() : null;
+        if (!entry || !laterOnArm(p, j.get(j.size() - 1))) return null;
+        boolean require = "4".equals(p.klass()) && j.stream().anyMatch(arm.handlerKeys()::contains);
+        return "a crossed case of " + p.description() + (require ? ", " + HANDLER_REQUIRE : "");
+    }
+
+    /** #253 r7 (2a): how a class-4 crossed case through a handler's own require key is described (and pinned by the gate). */
+    public static final String HANDLER_REQUIRE = "JuLC refusing later at a require of the handler (pending ADR r35 review)";
+
+    /**
+     * #253 r7 (2a): class 4's crossed case's JuLC traces: each a conjunct of the arm's purpose ({@link #purposeConjuncts}),
+     * or one of the handler's own require keys ({@code requires}, exact strings).
+     */
+    static boolean purposeConjunctsOrRequires(Position p, List<String> j, Set<String> requires) {
+        String pw = p.word().replaceAll("\\d+$", "");
+        if (pw.isEmpty() || pw.equals("spend") || pw.equals("mint")) return false;
+        for (String k : j) if (k == null || !(k.startsWith(pw + ": ") || requires.contains(k))) return false;
+        return true;
     }
 
     /**
@@ -136,16 +159,33 @@ public final class RawI8 {
      * migration's {@code adopt}), or a conjunct of a validator helper one of those calls ({@code <helper>: <conjunct>}, as
  * {@code settle: valueOk} for {@code Tip: settle(...)}; transitively). {@link #NONE}: no check (no exception on the arm).
      */
-    public record Inventory(Set<String> checks, boolean unitPurpose) {
+    public record Inventory(Set<String> checks, boolean unitPurpose, Set<String> handlerKeys) {
         public static final Inventory NONE = new Inventory(Set.of());
 
         public Inventory {
             checks = Set.copyOf(checks);
+            handlerKeys = Set.copyOf(handlerKeys);
         }
 
         /** An arm's checks (a decoded redeemer's arm). */
         public Inventory(Set<String> checks) {
             this(checks, false);
+        }
+
+        /** An arm's checks, with no handler require keys. */
+        public Inventory(Set<String> checks, boolean unitPurpose) {
+            this(checks, unitPurpose, Set.of());
+        }
+
+        /**
+         * #253 r7 (2a, pending ADR r35 review): this inventory with {@code keys}, the purpose handler's own require keys (from
+         * the generated program, as the caller reads them), kept only where the program can trace them ({@code programStrings}).
+         * Class 4's crossed case alone reads them ({@link #exception}).
+         */
+        public Inventory withHandlerKeys(Set<String> keys, Set<String> programStrings) {
+            var kept = new java.util.LinkedHashSet<String>();
+            for (String k : keys) if (programStrings != null && programStrings.contains(k) && !KEY.matcher(k).matches()) kept.add(k);
+            return new Inventory(checks, unitPurpose, kept);
         }
 
         public static Inventory of(JsonNode description, PlutusData context, JsonNode messages, Set<String> programStrings) {

@@ -191,6 +191,51 @@ public final class RawTranslation {
         return new Renaming(m);
     }
 
+    /**
+     * #253 r7 C338: why the renaming {@code r} (identity elsewhere) is not one to one on the byte strings {@code base}
+     * holds, map keys included, or null: two distinct values with one image.
+     */
+    static String notOneToOne(PlutusData base, Renaming r) {
+        Collision c = collision(base, r);
+        return c == null ? null : c.why();
+    }
+
+    /**
+     * #253 r7 C338: two distinct byte strings of a base ({@code first}, {@code second}, hex) with one image under the
+     * renaming ({@code image}, hex).
+     */
+    public record Collision(String first, String second, String image) {
+        public String why() {
+            return "untranslated: the renaming is not one to one on the base's byte strings (the base contexts): " + hexBrief(first) + " and "
+                    + hexBrief(second) + " both translate to " + hexBrief(image);
+        }
+    }
+
+    /** {@link #notOneToOne}'s collision (the first, in the byte strings' sorted order), or null. */
+    static Collision collision(PlutusData base, Renaming r) {
+        var images = new java.util.HashMap<String, String>();
+        for (String x : new java.util.TreeSet<>(byteStrings(base))) {
+            byte[] to = r.pairs().get(x);
+            String image = to == null ? x : HexFormat.of().formatHex(to);
+            String prev = images.putIfAbsent(image, x);
+            if (prev != null && !prev.equals(x)) return new Collision(prev, x, image);
+        }
+        return null;
+    }
+
+    /**
+     * #253 r7 C338 (b', the coordinator's ruling): the predicate that a jointly accepted base pair is no rule-8 base: the
+     * C338 check on the base pair, before any edit (the renaming {@link #learn} finds on it, the script hash {@code from}
+     * renamed {@code to} included, not one to one over the JuLC base's byte strings). The collision, or null for a base.
+     */
+    public static Collision nonInjectiveBase(PlutusData julcBase, PlutusData otherBase, byte[] from, byte[] to) {
+        return collision(julcBase, learn(julcBase, otherBase, from, to));
+    }
+
+    private static String hexBrief(String hex) {
+        return hex.length() > 16 ? hex.substring(0, 16) + "…" : hex;
+    }
+
     /** Every byte string {@code d} holds, map keys included, as hex (an iterative walk). */
     static java.util.Set<String> byteStrings(PlutusData d0) {
         var out = new java.util.HashSet<String>();
@@ -356,6 +401,11 @@ public final class RawTranslation {
 
     /** The base pair's half of {@link #check} (once per arm), with the renaming {@link #learn} found on it. */
     public static String checkBase(PlutusData julcBase, PlutusData otherBase, Renaming r) {
+        // #253 r7 C338: the complete effective renaming (the script hash's, the learned ones', and every byte string it
+        // leaves as itself) one to one on the base's whole byte-string domain, before any edit is classified: two of the
+        // base's values translated to one would let a pair hide a difference the JuLC base holds.
+        String collision = notOneToOne(julcBase, r);
+        if (collision != null) return collision;
         PlutusData t;
         try {
             t = translated(julcBase, r);
@@ -599,7 +649,16 @@ public final class RawTranslation {
             for (var e : xs.entries()) {
                 if (e.key() instanceof BytesData b && r.renames(b.value())) moved.add(HexFormat.of().formatHex(r.apply(b.value())));
             }
-            return others(x, moved).equals(others(y, moved));
+            // #253 r7 C337: the unaffected entries against the JuLC edit renamed in place (each entry translated, the edit's
+            // order kept), never against its translation, whose re-sorting of the byte-string keys in their slots can move
+            // an unaffected entry past one of another kind (and so lose the in-place correspondence).
+            var inPlace = new ArrayList<PlutusData.Pair>(xs.entries().size());
+            try {
+                for (var e : xs.entries()) inPlace.add(new PlutusData.Pair(translated(e.key(), r, true), translated(e.value(), r, true)));
+            } catch (IllegalArgumentException e) {
+                return false;
+            }
+            return others(new MapData(inPlace), moved).equals(others(y, moved));
         }
         if (xb == null || xb.entries().size() != xs.entries().size() || !renamesAKey(xb, r) || orderKept(xb, r)) return false;
         for (int i = 0; i < xs.entries().size(); i++) {

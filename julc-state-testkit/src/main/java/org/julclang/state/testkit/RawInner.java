@@ -56,12 +56,15 @@ public final class RawInner {
     private static PlutusData.ConstrData withInlineDatum(PlutusData.ConstrData o, PlutusData d) {
         var fs = new ArrayList<>(o.fields());
         fs.set(2, new PlutusData.ConstrData(2, List.of(d)));
-        return new PlutusData.ConstrData(o.constructorTag().intValueExact(), fs);
+        return new PlutusData.ConstrData(o.constructorTag(), fs);
     }
 
     /**
      * The base {@code context} with input {@code at}'s inline datum and the script info's datum argument as {@code r}, and
-     * output {@code out}'s inline datum too when {@code out >= 0}.
+     * output {@code out}'s inline datum too when {@code out >= 0}. #253 r7 C341 (#272): every other constructor and field
+     * of the base is kept as it is (the context's, the tx info's, the input's, the output's and the purpose's constructor
+     * tags at their full width, every field beside the replaced ones), so the reconstruction differs from the base at the
+     * permitted positions only.
      */
     public static PlutusData retagged(PlutusData context, int at, int out, PlutusData r) {
         var sc = (PlutusData.ConstrData) context;
@@ -70,7 +73,9 @@ public final class RawInner {
         var in = (PlutusData.ConstrData) ins.get(at);
         var o = (PlutusData.ConstrData) in.fields().get(1);
         PlutusData to = java.util.Objects.requireNonNull(r);
-        ins.set(at, new PlutusData.ConstrData(in.constructorTag().intValueExact(), List.of(in.fields().get(0), withInlineDatum(o, to))));
+        var inFields = new ArrayList<>(in.fields());
+        inFields.set(1, withInlineDatum(o, to));
+        ins.set(at, new PlutusData.ConstrData(in.constructorTag(), inFields));
         var fs = new ArrayList<>(info.fields());
         fs.set(0, new PlutusData.ListData(ins));
         if (out >= 0) {
@@ -80,9 +85,12 @@ public final class RawInner {
         }
         var purpose = (PlutusData.ConstrData) sc.fields().get(2);
         var pf = new ArrayList<>(purpose.fields());
-        pf.set(1, new PlutusData.ConstrData(0, List.of(to)));
-        return new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(info.constructorTag().intValueExact(), fs), sc.fields().get(1),
-                new PlutusData.ConstrData(purpose.constructorTag().intValueExact(), pf)));
+        BigInteger some = pf.get(1) instanceof PlutusData.ConstrData sd && sd.fields().size() == 1 ? sd.constructorTag() : BigInteger.ZERO;
+        pf.set(1, new PlutusData.ConstrData(some, List.of(to)));
+        var scFields = new ArrayList<>(sc.fields());
+        scFields.set(0, new PlutusData.ConstrData(info.constructorTag(), fs));
+        scFields.set(2, new PlutusData.ConstrData(purpose.constructorTag(), pf));
+        return new PlutusData.ConstrData(sc.constructorTag(), scFields);
     }
 
     /** Why ruling 4 does not admit the edit (null: it does); reported with an unclassified refusal. */
