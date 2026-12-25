@@ -413,8 +413,12 @@ public final class RawContextsExtra {
                 // which other datums equal the spent one is the fixture's coincidence, not a position.
                 final int input = at.input(), tag = t;
                 add(out, "inputs", "inputs " + input + ": resolved datum inner constructor " + t, c -> spentAndContinuingRetagged(c, input, tag));
-                // The same retag of the spent input's datum (and the script info's datum argument) only.
-                add(out, "inputs", "inputs " + input + ": resolved datum inner constructor " + t + " (the spent input only)", c -> spentRetagged(c, input, tag));
+                // The same retag of the spent input's datum only, the continuing output untouched; the script info's datum
+                // argument alike where it is Some of that datum. #253 r8 F70: the label says what the edit does on this
+                // context: "and its datum argument" where it sets the argument too, "only" where it cannot (the argument
+                // is not that datum: such a context is off-ledger by (c), its base's own reason).
+                String twin = argumentIsDatum(sc, input, at.datum()) ? SPENT_AND_ARGUMENT : SPENT_ONLY;
+                add(out, "inputs", "inputs " + input + ": resolved datum inner constructor " + t + " (" + twin + ")", c -> spentRetagged(c, input, tag));
             }
         }
     }
@@ -455,6 +459,15 @@ public final class RawContextsExtra {
      * {@code c} with input {@code at}'s inline datum under constructor {@code tag} (its fields kept), and the spending script
      * info's datum argument with it; {@code c} itself when that input or datum is not there.
      */
+    /** #253 r8 F70: the twin's labels (RawInner.INNER matches both). */
+    public static final String SPENT_AND_ARGUMENT = "the spent input and its datum argument", SPENT_ONLY = "the spent input only";
+
+    /** #253 r8 F70: whether {@link #spentRetagged} sets {@code c}'s datum argument too: a spend whose argument is Some({@code d}). */
+    static boolean argumentIsDatum(PlutusData c, int at, PlutusData d) {
+        return c instanceof ConstrData sc && sc.fields().size() == 3 && sc.fields().get(2) instanceof ConstrData p && tagIs(p, 1) && p.fields().size() == 2
+                && p.fields().get(1) instanceof ConstrData sd && tagIs(sd, 0) && sd.fields().size() == 1 && RawTranslation.same(sd.fields().get(0), d);
+    }
+
     static PlutusData spentRetagged(PlutusData c, int at, int tag) {
         if (!(c instanceof ConstrData sc) || sc.fields().size() != 3 || !(sc.fields().get(0) instanceof ConstrData info)
                 || info.fields().isEmpty() || !(info.fields().get(0) instanceof ListData ins) || at >= ins.items().size()

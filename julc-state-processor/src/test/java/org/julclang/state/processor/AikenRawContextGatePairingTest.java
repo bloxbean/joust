@@ -86,10 +86,13 @@ class AikenRawContextGatePairingTest {
     @Test
     void anOffLedgerBase_neverStandsInForALedgerShapedOne_ofTheSameShape() throws Exception {
         // #253 r7 C332 (Codex's reproduction): two accepting validators whose traces differ, a dishonest spend (the datum
-        // argument 8, the input holding 7: off-ledger, verdicts only) and then an honest one (7, 7). The honest base has
-        // the same purpose skeleton: it must still be trace-compared, and so fail.
+        // argument 8, the input holding 7: off-ledger) and then an honest one (7, 7). The honest base has the same purpose
+        // skeleton: it must still be trace-compared, and so fail. #253 r8 (ADR-0026 r36/r37 rule 8, F61): an off-ledger
+        // context's complete traces are compared where both accept too, so the dishonest base fails as well.
         Program[] p = pair("Dedup", "check: ok", "check: other");
-        assertDoesNotThrow(() -> spend(p, context(8, 7)), "off-ledger: verdicts only");
+        var off = assertThrows(AssertionError.class, () -> spend(p, context(8, 7)));
+        assertTrue(off.getMessage().contains("[base]: both accept with different complete trace lists") && off.getMessage().contains("an off-ledger base"),
+                off.getMessage());
         var e = assertThrows(AssertionError.class, () -> spend(p, context(7, 7)));
         assertTrue(e.getMessage().contains("[base]: both accept with different complete trace lists"), e.getMessage());
     }

@@ -152,7 +152,7 @@ class RawI8Test {
     }
 
     /**
-     * #253 r7 (2a, the coordinator's ruling; pending ADR r35 review, mirroring class 3's r19 rule): class 4's crossed case
+     * #253 r7 (2a, the coordinator's ruling, mirroring class 3's r19 rule; confirmed by ADR r36 review F65): class 4's crossed case
      * also admits JuLC refusing later at one of that handler's own require keys (Aiken untraced: the refuse-more decode runs
      * before the handler body). Every JuLC trace, a complete string, is the purpose's conjunct or the handler's key; another
      * handler's key, a traced Aiken refusal, another class, or a key the inventory does not hold: none. A well-typed

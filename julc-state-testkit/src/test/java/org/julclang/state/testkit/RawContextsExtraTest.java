@@ -103,7 +103,7 @@ class RawContextsExtraTest {
     void theSpentDatumEdit_leavesAnEqualContinuingDatumAlone() {
         var state = c(0, n(1), new BytesData(fill(4, 9)));
         PlutusData sc = spend(JULC, state, state, JULC);
-        PlutusData edited = variant(sc, "inputs 0: resolved datum inner constructor 1 (the spent input only)").edit().apply(sc, k -> k);
+        PlutusData edited = variant(sc, "inputs 0: resolved datum inner constructor 1 (" + RawContextsExtra.SPENT_AND_ARGUMENT + ")").edit().apply(sc, k -> k);
         assertEquals(c(1, n(1), new BytesData(fill(4, 9))), inlineDatum(spentOut(edited)));
         assertEquals(c(1, n(1), new BytesData(fill(4, 9))), datumArgument(edited));
         assertEquals(state, inlineDatum(nextOut(edited)), "the continuing output's equal datum is not the spent input's");
@@ -120,7 +120,7 @@ class RawContextsExtraTest {
     void theSpentDatumEdit_retagsTheTranslatedDatum() {
         PlutusData listed = spend(JULC, c(0, new BytesData(JULC)), c(0, new BytesData(JULC)), JULC);
         PlutusData translated = spend(AIKEN, c(0, new BytesData(AIKEN)), c(0, new BytesData(AIKEN)), AIKEN);
-        PlutusData edited = variant(listed, "inputs 0: resolved datum inner constructor 3 (the spent input only)").edit()
+        PlutusData edited = variant(listed, "inputs 0: resolved datum inner constructor 3 (" + RawContextsExtra.SPENT_AND_ARGUMENT + ")").edit()
                 .apply(translated, RawContexts.renaming(JULC, AIKEN));
         assertEquals(c(3, new BytesData(AIKEN)), inlineDatum(spentOut(edited)));
         assertEquals(c(3, new BytesData(AIKEN)), datumArgument(edited));

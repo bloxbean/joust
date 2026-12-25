@@ -231,7 +231,13 @@ class AikenLegM4FourWayTest {
         });
         crossedActual.forEach(x -> System.out.println("[aiken leg m4]   CROSSED PIN\t" + x));
         System.out.println("[aiken leg m4] rule 8 crossed class 2 (V1012): " + crossedActual.size() + " evaluations over "
-                + crossedActual.stream().map(x -> x.split("\t")[1].replaceAll(" \\[.*", "")).distinct().count() + " arms");
+                + crossedActual.stream().map(x -> x.split("\t")[1].replaceAll(" \\[.*", "")).distinct().count() + " arms; F70 labels on the"
+                + " crossed contexts: " + AikenLeg.CROSSED_LABELS[0].get() + " held, " + AikenLeg.CROSSED_LABELS[1].get() + " failed");
+        // #262 r9: every relabelled twin of the crossed case had its label checked on the crossed context (none failed).
+        assertEquals(0, AikenLeg.CROSSED_LABELS[1].get(), "the crossed contexts' F70 labels (RawInner.labelProblem)");
+        assertEquals(crossedActual.stream().filter(x -> org.julclang.state.testkit.RawInner.INNER.matcher(x.split("\t")[1].replaceAll("^\\S+ \\S+ \\S+ \\[", "")
+                .replace(" + the wrong continuing state]", "")).matches()).count(), (long) AikenLeg.CROSSED_LABELS[0].get(),
+                "an F70 label check per crossed inner-constructor twin");
         assertEquals(List.of(), crossedBad, "the crossed class 2 cases: " + (traced ? "an I8 exception each (Aiken untraced, JuLC at a named check of the arm)" : "refused by both untraced"));
         var crossedPinned = new TreeSet<String>();
         try (var in = AikenLegM4FourWayTest.class.getResourceAsStream("/aiken-m4-crossed.tsv")) {
@@ -281,6 +287,12 @@ class AikenLegM4FourWayTest {
         var pins = new ArrayList<String>(AikenLeg.learnedProblems(AikenLeg.unpairedLeg("m4")));
         pins.addAll(AikenLeg.mapWriteProblems());
         pins.addAll(AikenLeg.offLedgerProblems("m4"));
+        // #262 r9 (after #253 r8's merge, F61): as the M3 leg, every evaluated off-ledger context of M4 (an edit that brings a
+        // reason), its Aiken-only refusals and both-refuse trace differences pinned per occurrence (aiken-offledger-edits.tsv).
+        AikenLeg.OFF_LEDGER_WHY.forEach((k, n) -> System.out.println("[aiken leg m4]   OFF-LEDGER WHY " + k + ": " + n[0]));
+        new TreeSet<>(AikenLeg.OFF_LEDGER_CONTEXTS.evaluated().keySet()).forEach(k -> System.out.println("[aiken leg m4]   OFF-LEDGER ARM " + k + ": "
+                + AikenLeg.OFF_LEDGER_CONTEXTS.evaluated().get(k)));
+        pins.addAll(AikenLeg.offLedgerContextGate("m4", "[aiken leg m4]", System.out::println));
         pins.addAll(AikenLeg.mintProofs("m4", x -> System.out.println("[aiken leg m4]   " + x)));
         pins.forEach(x -> System.out.println("[aiken leg m4]   RULE 8 GATE: " + x));
         assertEquals(List.of(), unpaired, "rule 8 over M4: the unpaired set (aiken-unpaired.tsv, leg " + AikenLeg.unpairedLeg("m4") + ")");

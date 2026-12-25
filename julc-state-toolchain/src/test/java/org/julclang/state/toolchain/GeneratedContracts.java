@@ -242,6 +242,31 @@ final class GeneratedContracts {
     }
 
     /**
+     * #253 r8 C345 (3): the difference between two phase-one builds' Aiken transitions modules (every {@code transitions.ak}
+     * and {@code types.ak} of the project, by path, byte for byte), or null when they are identical. No such module, or a
+     * build without a project: a difference.
+     */
+    static String transitionsDifference(AikenToolchain.Built a, AikenToolchain.Built b) {
+        if (a.project() == null || b.project() == null || !b.ok()) return "a build without an Aiken project (default " + (a.project() != null) + ", traced " + b.ok() + ")";
+        var x = transitionModules(a.project().sources());
+        var y = transitionModules(b.project().sources());
+        if (x.isEmpty()) return "no transitions module in the default build";
+        if (!x.keySet().equals(y.keySet())) return "the transitions modules differ in their paths: default " + x.keySet() + ", traced " + y.keySet();
+        for (var e : x.entrySet()) {
+            if (!java.util.Arrays.equals(e.getValue(), y.get(e.getKey()))) return "the transitions module " + e.getKey() + " differs between the default and the traced build";
+        }
+        return null;
+    }
+
+    private static java.util.SortedMap<String, byte[]> transitionModules(java.util.SortedMap<String, byte[]> sources) {
+        var out = new java.util.TreeMap<String, byte[]>();
+        sources.forEach((k, v) -> {
+            if (k.endsWith("/transitions.ak") || k.endsWith("/types.ak")) out.put(k, v);
+        });
+        return out;
+    }
+
+    /**
      * ADR-0026 M2c: the program's Aiken leg. Its script comes from the toolchain's two phases ({@link AikenToolchain}: one
      * {@code aiken build} per program), and it is evaluated on every context the JuLC validator evaluates
      * ({@link AikenLeg#attachGenerated}: equal verdicts, and the ill-typed vectors). A program with a feature the dsl's
@@ -273,6 +298,10 @@ final class GeneratedContracts {
             AIKEN_BACKEND_REFUSED.add(program);
             throw new BuildFailure("the Aiken toolchain refuses a generated program its gate admits: " + errors + "\n" + p.describe());
         }
+        // #253 r8 C345 (3): a params refusal's form is computed from the emitted decode, the same in either build only if
+        // the transitions are: compared here, byte for byte, against the traced build's (a difference fails the judgement).
+        if (p.params() != null) legs.aikenTransitionsDifference = transitionsDifference(built, AikenToolchain.buildGeneratedForTests(p.files(),
+                Map.of("joust.traces", "true")));
         Path dir = Files.createTempDirectory(Files.createDirectories(OUT.resolve("aiken")), p.name());
         AikenToolchain.Attached attached = AikenToolchain.compileAndAttach(built, compiler, dir);
         if (!attached.result().ok()) {

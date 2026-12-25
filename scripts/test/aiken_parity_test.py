@@ -57,7 +57,9 @@ SITES = '[aiken parity] I8 sites: 900 traced refusals tied to their one .jsc sit
 
 def suite(directory, name, tests=1, failures=0, skipped=0, out='', file=None, cases=None):
     if cases is None:
-        cases = ''.join(f'<testcase name="t{i}">' + ('<skipped/>' if i < skipped else '') + '</testcase>' for i in range(tests))
+        # #253 r8 C348: the elements agree with the counters (skipped first, then the failed ones).
+        cases = ''.join(f'<testcase name="t{i}">' + ('<skipped/>' if i < skipped else '<failure/>' if i < skipped + failures else '')
+                        + '</testcase>' for i in range(tests))
     else:   # cases: name -> 'ran', 'skipped' or 'failed'
         tests, skipped = len(cases), sum(1 for v in cases.values() if v == 'skipped')
         failures = sum(1 for v in cases.values() if v == 'failed')
@@ -366,9 +368,10 @@ class LegTest(unittest.TestCase):
     OUT = '[aiken leg] 25 four-way tests passed, 0 failed, 0 aborted, 0 skipped\n' + ''.join(
         f'[aiken leg]   {c}: 50 contexts, each on both validators (20 accepted, 30 refused; 0 out of ledger order, evaluated'
         f' as given), mismatches 0\n' for c in sorted(check.LEG_CONTRACTS)) + raw('leg') \
-        + '[aiken leg] untranslated: 0 contexts skipped (retarget refuses them)\n'
+        + '[aiken leg] untranslated: 0 contexts skipped (retarget refuses them)\n' \
+        + '[aiken leg] I8 against the JVM (#245 C85, default build): 3 calls refused by a require on the JVM\n'
 
-    def leg(self, out=OUT, parity={}, spread=True, spread_kw=None, pairing=True, pairing_kw=None, **kw):
+    def leg(self, out=OUT, parity={}, spread=True, spread_kw=None, pairing=True, pairing_kw=None, traced=False, **kw):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root) / 'julc-state-toolchain/build/test-results/aikenLegTest'
             d.mkdir(parents=True)
@@ -380,7 +383,15 @@ class LegTest(unittest.TestCase):
                 suite(d, 'state.toolchain.AikenSpreadOrderTest', out='', **(spread_kw or {}))
             if pairing:
                 suite(d, 'state.toolchain.AikenLegPairingTest', out='', tests=3, **(pairing_kw or {}))
-            return check.check_leg(root)[0]
+            return check.check_leg(root, traced=traced)[0]
+
+    def test_r8_theLegsBuild_mustBeTheOneChecked(self):
+        # #253 r8: --leg --traced checks the -Pjoust.traces run; a default run under it (or no build line) fails, and back.
+        self.assertTrue(any('not the traced one' in p for p in self.leg(traced=True)))
+        traced = self.OUT.replace('default build)', 'traced build)')
+        self.assertEqual([], self.leg(out=traced, traced=True))
+        self.assertTrue(any('not the default one' in p for p in self.leg(out=traced)))
+        self.assertTrue(any('the no build(s)' in p for p in self.leg(out=self.OUT.replace('#245 C85', '#0'))))
 
     def test_theSpreadPin_mustRunInTheLegTask_withNoSkipOrFailure(self):
         # #234 D61: AikenSpreadOrderTest runs with the pinned compiler required, every test passing.
@@ -537,6 +548,41 @@ class JunitTest(unittest.TestCase):
     def test_aFailure_fails(self):
         self.assertTrue(self.junit(tests=3, failures=1)[0])
 
+    def raw(self, xml, expected=3):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'TEST-org.julclang.state.toolchain.AikenLegGeneratedRawTest.xml').write_text(xml)
+            return check.check_junit(d, 'AikenLegGeneratedRawTest', expected)
+
+    HEAD = '<testsuite name="org.julclang.state.toolchain.AikenLegGeneratedRawTest" '
+
+    def test_allSkipped_fails(self):
+        # #253 r8 C348 (Codex): tests="3" skipped="3" passed before.
+        cases = ''.join(f'<testcase name="t{i}"><skipped/></testcase>' for i in range(3))
+        self.assertTrue(self.raw(self.HEAD + f'tests="3" skipped="3" failures="0" errors="0">{cases}</testsuite>')[0])
+        plain = ''.join(f'<testcase name="t{i}"/>' for i in range(3))
+        self.assertTrue(self.raw(self.HEAD + f'tests="3" skipped="3" failures="0" errors="0">{plain}</testsuite>')[0], 'the counter says skipped')
+
+    def test_noTestcaseElements_fails(self):
+        # #253 r8 C348 (Codex): skipped="0" with no testcase elements passed before.
+        self.assertTrue(self.raw(self.HEAD + 'tests="3" skipped="0" failures="0" errors="0"></testsuite>')[0])
+
+    def test_aSkipTheCounterHides_fails(self):
+        cases = '<testcase name="a"/><testcase name="b"/><testcase name="c"><skipped/></testcase>'
+        self.assertTrue(self.raw(self.HEAD + f'tests="3" skipped="0" failures="0" errors="0">{cases}</testsuite>')[0])
+
+    def test_aFailureTheCounterHides_fails(self):
+        cases = '<testcase name="a"/><testcase name="b"/><testcase name="c"><failure/></testcase>'
+        self.assertTrue(self.raw(self.HEAD + f'tests="3" skipped="0" failures="0" errors="0">{cases}</testsuite>')[0])
+
+    def test_aDuplicateCase_fails(self):
+        cases = '<testcase name="a"/><testcase name="a"/><testcase name="c"/>'
+        self.assertTrue(self.raw(self.HEAD + f'tests="3" skipped="0" failures="0" errors="0">{cases}</testsuite>')[0])
+
+    def test_completeRaw_passes(self):
+        cases = '<testcase name="a"/><testcase name="b"/><testcase name="c"/>'
+        problems, summary = self.raw(self.HEAD + f'tests="3" skipped="0" failures="0" errors="0">{cases}</testsuite>')
+        self.assertEqual([], problems, summary)
+
 
 class FiveWayTest(unittest.TestCase):
     LINE = ('[five-way aiken] required=true off=false; 10 programs with the Aiken leg, 7 refused by the gate, 0 refused by the'
@@ -681,8 +727,11 @@ class MilestoneLegTest(unittest.TestCase):
                 f' refusals with equal whole trace lists 92 of 92 (untraced on both 13), mismatches 0\n'
                 f'{t}   Ledger: 251 contexts on both validators (81 accepted, 170 refused; 0 out of ledger order as observed, evaluated as observed);'
                 f' refusals with equal whole trace lists 170 of 170 (untraced on both 39; D12 refuse-more 0, I8 exceptions 0), mismatches 0\n'
-                f'{t} RULE 8 {m}: 434 bases (434 distinct jointly accepted contexts, 61 arms; the mutation runs 1 per arm), 145232 edits:'
-                f' 145147 paired, 37 vacuous, 48 unpaired, 0 untranslated; refuse-more 3289 by class {{{CLASSES}}}\n' + totals)
+                f'{t} RULE 8 {m}: 434 bases (434 distinct jointly accepted contexts, 61 arms; the mutation runs 1 per arm), 145237 edits:'
+                f' 145147 paired, 37 vacuous, 48 unpaired, 0 untranslated, 3 off-ledger contexts, 2 edits of off-ledger bases;'
+                f' refuse-more 3289 by class {{{CLASSES}}}\n'
+                f'{t} off-ledger contexts: 3 evaluated edits over 2 arms, 1 pinned occurrences; 2 edits of an off-ledger base judged as ledger contexts\n'
+                f'{t}   OFF-LEDGER CONTEXT PIN\t{m}\tdefault\tarm\n' + totals)
 
     @staticmethod
     def native_out(m, traced=False):
@@ -753,9 +802,9 @@ class MilestoneLegTest(unittest.TestCase):
                        leg.replace('(untraced on both 13), mismatches 0', '(untraced on both 13), mismatches 2'),
                        leg.replace('Armory: 132 contexts', 'Armory: 0 contexts'),
                        leg.replace('0 untranslated', '3 untranslated'),
-                       leg.replace('145232 edits:', '0 edits:'),
+                       leg.replace('145237 edits:', '0 edits:'),
                        leg.replace('434 bases', '0 bases'),
-                       leg.replace('145232 edits: 145147 paired', '145232 edits, 145147 paired'),   # malformed
+                       leg.replace('145237 edits: 145147 paired', '145237 edits, 145147 paired'),   # malformed
                        leg + leg.splitlines()[0] + '\n',   # printed twice
                        leg + f'[aiken leg {m}]   RULE 8 GATE: something\n',
                        leg + f'[aiken leg {m}]   UNPAIRED PROBLEM: something\n',
@@ -807,6 +856,10 @@ class MilestoneLegTest(unittest.TestCase):
                     # #262 r6 C352: a repeated diagnostic is one more than the both-refuse count.
                     self.assertTrue(any('diagnostics' in p for p in self.run_m(m, leg=leg + line + '\n')), (m, line))
                     continue
+                if 'OFF-LEDGER CONTEXT PIN' in line:
+                    # #262 r9: a repeated pin row is one more than the gate's pinned occurrences.
+                    self.assertTrue(any('2 pin rows printed' in p for p in self.run_m(m, leg=leg + line + '\n')), (m, line))
+                    continue
                 self.assertTrue(any('printed 2 times' in p for p in self.run_m(m, leg=leg + line + '\n')), (m, line))
             for line in native.splitlines():
                 self.assertTrue(any('printed 2 times' in p for p in self.run_m(m, native=native + line + '\n')), (m, line))
@@ -845,11 +898,26 @@ class MilestoneLegTest(unittest.TestCase):
                 leg = self.leg_out(m, traced)
                 rule8 = next(x for x in leg.splitlines() if f'RULE 8 {m}:' in x)
                 totals = next(x for x in leg.splitlines() if ' edited contexts ' in x)
+                off_line = next(x for x in leg.splitlines() if ' off-ledger contexts: ' in x)
+                pin_row = next(x for x in leg.splitlines() if 'OFF-LEDGER CONTEXT PIN' in x)
                 t = f'[aiken leg {m}]'
                 bad = {
                     'a truncated second totals line': leg + f'{t} rule 8: 145147 edited\n',
                     'the totals truncated': leg.replace(totals, totals[:totals.index(' edited') + len(' edited')]),
-                    'RULE 8 truncated after untranslated;': leg.replace(rule8, rule8[:rule8.index('untranslated;') + len('untranslated;')]),
+                    'RULE 8 truncated after untranslated,': leg.replace(rule8, rule8[:rule8.index('untranslated,') + len('untranslated,')]),
+                    'RULE 8 truncated after its off-ledger bases;': leg.replace(rule8, rule8[:rule8.index('bases;') + len('bases;')]),
+                    # #262 r9: the off-ledger terms (since #253 r8's per-context off-ledger) are parts of the sum and required.
+                    'RULE 8 without its off-ledger terms': leg.replace(rule8, rule8.replace(', 3 off-ledger contexts, 2 edits of off-ledger bases', '')),
+                    'the off-ledger contexts not in the sum': leg.replace(rule8, rule8.replace('3 off-ledger contexts', '4 off-ledger contexts')),
+                    # #262 r9: the off-ledger context gate's line, once, agreeing with RULE 8 and the pin rows.
+                    'the off-ledger gate line missing': leg.replace(off_line + '\n', ''),
+                    'the off-ledger gate line twice': leg + off_line + '\n',
+                    'the off-ledger gate line truncated': leg.replace(off_line, off_line[:off_line.index(' pinned')]),
+                    'the gate counting other off-ledger contexts': leg.replace(off_line, off_line.replace(': 3 evaluated', ': 4 evaluated')),
+                    'the gate counting other edits of off-ledger bases': leg.replace(off_line, off_line.replace('; 2 edits of an', '; 1 edits of an')),
+                    'a pin row not counted': leg.replace(off_line, off_line + '\n' + pin_row),
+                    'a counted pin row missing': leg.replace('\n' + pin_row, ''),
+                    'the off-ledger bases\' edits not in the sum': leg.replace(rule8, rule8.replace('2 edits of off-ledger bases', '1 edits of off-ledger bases')),
                     'RULE 8 with its refuse-more label replaced': leg.replace(rule8, rule8.replace('refuse-more 3289', 'XXX 3289')),
                     'RULE 8 without its class section': leg.replace(rule8, rule8[:rule8.index(' by class')]),
                     'the class section truncated': leg.replace(rule8, rule8[:-25]),
@@ -857,7 +925,7 @@ class MilestoneLegTest(unittest.TestCase):
                     'a malformed class entry': leg.replace(rule8, rule8.replace("typed decode=3065", "typed decode 3065")),
                     'the classes not summing to the count': leg.replace(rule8, rule8.replace('=3065', '=3064')),
                     'an empty class section beside a count': leg.replace(rule8, rule8.replace('{' + CLASSES + '}', '{}')),
-                    'edits not the sum of their kinds': leg.replace(rule8, rule8.replace('145232 edits', '145233 edits')),
+                    'edits not the sum of their kinds': leg.replace(rule8, rule8.replace('145237 edits', '145233 edits')),
                     'the totals not the RULE 8 paired': leg.replace(totals, totals.replace('145147 edited', '145146 edited')),
                     'the totals refuse-more not the RULE 8 one': leg.replace(totals, totals.replace('3289 ', '3288 ')),
                     'an unknown rule 8 summary': leg + f'{t} rule 8: 12 contexts somewhere\n',
@@ -910,7 +978,7 @@ class MilestoneLegTest(unittest.TestCase):
             totals = next(x for x in leg.splitlines() if ' edited contexts ' in x)
             both = next(x for x in leg.splitlines() if 'edits both refuse' in x)
             first = next(x for x in leg.splitlines() if BOTH_REFUSE in x)
-            fewer_paired = (leg.replace(rule8, rule8.replace('145232 edits', '3085 edits').replace('145147 paired', '3000 paired'))
+            fewer_paired = (leg.replace(rule8, rule8.replace('145237 edits', '3090 edits').replace('145147 paired', '3000 paired'))
                             .replace(totals, totals.replace('145147 edited', '3000 edited')))
             bad = {
                 'the totals arms not the RULE 8 ones (61 -> 60)': leg.replace(totals, totals.replace(' over 61 arms', ' over 60 arms')),

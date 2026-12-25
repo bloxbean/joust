@@ -218,6 +218,17 @@ class AikenLegFourWayTest {
         AikenLeg.offLedgerRows("m1m2").forEach(r -> System.out.println("[aiken leg]   OFF-LEDGER PIN\t" + r));
         new java.util.TreeSet<>(AikenLeg.OFF_LEDGER_REFUSED).forEach(r -> System.out.println("[aiken leg]   OFF-LEDGER REFUSED " + r));
         AikenLeg.offLedgerProblems("m1m2").forEach(AikenLeg::rawProblem);
+        java.util.function.Consumer<List<String>> rawProblems = xs -> xs.forEach(AikenLeg::rawProblem);
+        // #253 r8 (ADR-0026 r36/r37 rule 8, F61, F63): every evaluated off-ledger context (each edit decided), its Aiken-only
+        // refusals and both-refuse trace differences pinned per occurrence; the negative-quantity contexts' count pinned.
+        System.out.println("[aiken leg] off-ledger contexts: " + AikenLeg.OFF_LEDGER_CONTEXTS.evaluated().values().stream().mapToInt(Integer::intValue).sum()
+                + " evaluated edits over " + AikenLeg.OFF_LEDGER_CONTEXTS.evaluated().size() + " arms, " + AikenLeg.OFF_LEDGER_CONTEXTS.size()
+                + " pinned occurrences; " + AikenLeg.OFF_LEDGER_LEDGER_EDITS.values().stream().mapToInt(Integer::intValue).sum()
+                + " edits of an off-ledger base judged as ledger contexts");
+        AikenLeg.offLedgerEditRows("m1m2").forEach(r -> System.out.println("[aiken leg]   OFF-LEDGER CONTEXT PIN\t" + r));
+        rawProblems.accept(AikenLeg.offLedgerEditProblems("m1m2"));
+        System.out.println("[aiken leg] negative-quantity contexts: " + AikenLeg.NEGATIVE_QUANTITY.get("m1m2").size() + " (no base; F63)");
+        if (AikenLeg.negativeQuantityProblem("m1m2") != null) rawProblems.accept(List.of(AikenLeg.negativeQuantityProblem("m1m2")));
         // #245 r7: every name an off-ledger base excludes, proved unmintable on every MINT arm of its contract, both builds.
         AikenLeg.mintProofs("m1m2", x -> System.out.println("[aiken leg]   " + x)).forEach(AikenLeg::rawProblem);
         AikenLeg.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken leg]   RAW PROBLEM: " + x));

@@ -129,10 +129,13 @@ class AikenDevnetM2Test {
         var beneficiary = new org.julclang.ledger.Address(keyCred(heir), java.util.Optional.empty());
         if (AikenParityTest.TRACES) {
             // #245 V501: the DevKit gate is about deployable builds. The traced compact Coins script, params applied, is over
-            // the runtime's reference-script bound (15,626 > 15,000 bytes, unconditional since f93dfae4): its deploy is an
-            // expected refusal, pinned to the runtime's message and the measured size. The default build runs the flow.
+            // the runtime's reference-script bound (unconditional since f93dfae4): its deploy is an expected refusal, pinned to
+            // the runtime's message and the measured size, 15,831 bytes (#253, measured at 6f882211). It grew from 15,626 by
+            // 205 bytes in the merge 96f28583, which brought f2f55924's stakeSelf change (ADR-0026 M3 phase 1) into Coins:
+            // effects.by_action's staked flag (False here) and instance.is_state_address_of's `if staked` arm, compiled in
+            // though dead on Coins (the three literal-False equivalents, D10Lists). The default build runs the flow.
             var refused = assertThrows(org.julclang.state.runtime.JoustException.class, () -> CoinsClient.deploy(runtime, owner, beneficiary));
-            assertEquals("Coins: the applied script is 15626 bytes; a reference script must fit a 16 KB transaction (ADR-0009 r2)",
+            assertEquals("Coins: the applied script is 15831 bytes; a reference script must fit a 16 KB transaction (ADR-0009 r2)",
                     refused.getMessage());
             return;
         }

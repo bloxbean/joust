@@ -175,6 +175,19 @@ class AikenLegM3NativeTest {
             var r = AikenLeg.RawInventory.of(m);
             if (r != null) inventory.put(t + " #" + m.get("index"), r);
         }));
+        // #253 r8 C346 (Codex's regression, on this run's real exports): the largest base inventory (StakedDesk SPEND #2's in
+        // the traced run) reconciles with its variants; cut to its first entry, the exclusions unchanged, it fails.
+        var largest = inventory.entrySet().stream().max(java.util.Comparator.comparingInt(e -> e.getValue().eligible().size())).orElseThrow();
+        var src = largest.getValue();
+        var made = new ArrayList<>(org.julclang.state.testkit.RawContexts.variants(src.julcBase()));
+        made.addAll(org.julclang.state.testkit.RawContextsExtra.variants(src.julcBase()));
+        System.out.println("[aiken native m3] C346: the largest inventory, " + largest.getKey() + ": " + src.eligible().size() + " eligible, left "
+                + src.left() + ", " + made.size() + " variants");
+        assertEquals(List.of(), AikenLeg.reconcile(largest.getKey(), made, src), "the real inventory reconciles with its variants");
+        var cut = new AikenLeg.RawInventory(src.julcBase(), src.julcPolicy(), src.eligible().subList(0, 1), src.left(), src.unpaired(), src.excluded());
+        var cutProblems = AikenLeg.reconcile(largest.getKey(), made, cut);
+        assertTrue(cutProblems.stream().anyMatch(x -> x.contains("unexplained omission")) && cutProblems.stream().anyMatch(x -> x.contains("accounting identity")),
+                "an inventory cut to one entry, the exclusions unchanged: " + cutProblems);
         var pinned = AikenLeg.pinnedMutantKills(untranslated, julcAccepted, inventory);
         var kills = pinned.kills();
         System.out.println("[aiken native m3] pinned M3-only mutants replayed on " + pinned.replayed() + " stakeSelf evaluations (every record, "

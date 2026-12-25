@@ -542,9 +542,24 @@ class AikenParityTest {
             // not one to one over the base pair's byte strings), on their own line, each pinned exactly per build.
             var nonInjective = AikenLegs.nonInjectiveRows("dsl-aiken");
             System.out.println("[aiken parity] non-injective bases: " + nonInjective.size()
-                    + " jointly accepted contexts no rule-8 base (C338: no edit, never evaluated, no coverage)");
+                    + " jointly accepted contexts no rule-8 base (C338: no translated pair, no coverage; F67: each build's own edits judged)");
             nonInjective.forEach(r -> System.out.println("[aiken parity]   NON-INJECTIVE PIN\t" + r));
             AikenLegs.RAW_PROBLEMS.addAll(AikenLegs.nonInjectiveProblems("dsl-aiken"));
+            // #253 r8 (ADR-0026 r37 F67): their own edits, per build, under the full verdict rule, by outcome (never coverage).
+            System.out.println("[aiken parity] non-injective contexts' own edits: " + AikenLegs.NON_INJECTIVE_OUTCOMES.values().stream().mapToInt(Integer::intValue).sum()
+                    + " evaluated per build (F67)");
+            new java.util.TreeMap<>(AikenLegs.NON_INJECTIVE_OUTCOMES).forEach((k, n) -> System.out.println("[aiken parity]   NON-INJECTIVE EDITS " + k + ": " + n));
+            // #253 r8 (ADR-0026 r36/r37 rule 8, F61, F63): every evaluated off-ledger context, its Aiken-only refusals and
+            // both-refuse trace differences pinned per occurrence; the negative-quantity contexts' count pinned.
+            System.out.println("[aiken parity] off-ledger contexts: " + AikenLegs.OFF_LEDGER_CONTEXTS.evaluated().values().stream().mapToInt(Integer::intValue).sum()
+                    + " evaluated edits over " + AikenLegs.OFF_LEDGER_CONTEXTS.evaluated().size() + " arms, " + AikenLegs.OFF_LEDGER_CONTEXTS.size()
+                    + " pinned occurrences; " + AikenLegs.OFF_LEDGER_LEDGER_EDITS.values().stream().mapToInt(Integer::intValue).sum()
+                    + " edits of an off-ledger base judged as ledger contexts");
+            AikenLegs.offLedgerEditRows("dsl-aiken").forEach(r -> System.out.println("[aiken parity]   OFF-LEDGER CONTEXT PIN\t" + r));
+            AikenLegs.RAW_PROBLEMS.addAll(AikenLegs.offLedgerEditProblems("dsl-aiken"));
+            System.out.println("[aiken parity] negative-quantity contexts: " + AikenLegs.NEGATIVE_QUANTITY.size() + " (no base; F63)");
+            String nq = AikenLegs.negativeQuantityProblem("dsl-aiken");
+            if (nq != null) AikenLegs.RAW_PROBLEMS.add(nq);
             // #245 r7: every name an off-ledger base excludes, proved unmintable on every MINT arm of its contract, both builds.
             AikenLegs.RAW_PROBLEMS.addAll(AikenLegs.mintProofs("dsl-aiken", x -> System.out.println("[aiken parity]   " + x)));
             AikenLegs.RAW_PROBLEMS.stream().sorted().forEach(x -> System.out.println("[aiken parity]   RAW PROBLEM: " + x));

@@ -1170,7 +1170,7 @@ class AikenLegRawI8Test {
         assertTrue(wc.description().contains("carried"), wc.description());
         assertNull(AikenLeg.refuseMoreClass(everyEqual(1, 1), wallet, continuing), "an equal datum at another input");
         // The input-only variant: the spent input's datum (and the script info's) only, with or without a continuing output.
-        String only = name + " (the spent input only)";
+        String only = name + " (the spent input and its datum argument)";
         var o = AikenLeg.refuseMoreClass(extra(carried, only), carried, continuing);
         assertNotNull(o);
         assertFalse(o.description().contains("carried"), o.description());
@@ -1178,7 +1178,7 @@ class AikenLegRawI8Test {
         var ins = ((PlutusData.ListData) ((PlutusData.ConstrData) ((PlutusData.ConstrData) edited).fields().get(0)).fields().get(0)).items();
         var base = ((PlutusData.ListData) ((PlutusData.ConstrData) ((PlutusData.ConstrData) wallet).fields().get(0)).fields().get(0)).items();
         assertEquals(base.get(0), ins.get(0), "the wallet's equal datum is left");
-        assertNotNull(AikenLeg.refuseMoreClass(extra(wallet, only), wallet, continuing), "the spent input only: class 2");
+        assertNotNull(AikenLeg.refuseMoreClass(extra(wallet, only), wallet, continuing), "the spent input and its datum argument: class 2");
     }
 
     /** The retired every-equal family's edit (#253 r5), under the family's name: for the classifier's negative positions. */
@@ -1245,11 +1245,55 @@ class AikenLegRawI8Test {
         return out;
     }
 
+    /**
+     * #253 r8 C346: {@code eligible} as a complete export of {@code base}: every variant it does not list excluded (as
+     * refuse-more), counted so (the accounting identity holds).
+     */
+    static AikenLeg.RawInventory complete(PlutusData base, byte[] policy, List<Map<String, Object>> eligible) {
+        var left = new java.util.HashMap<String, Integer>();
+        for (var v : RawContexts.variants(base)) left.merge(v.list() + ": " + v.name(), 1, Integer::sum);
+        for (var v : org.julclang.state.testkit.RawContextsExtra.variants(base)) left.merge(v.list() + ": " + v.name(), 1, Integer::sum);
+        for (var x : eligible) left.merge((String) x.get("edit"), -1, Integer::sum);
+        var excluded = new java.util.ArrayList<Map<String, Object>>();
+        left.forEach((n, c) -> {
+            for (int i = 0; i < c; i++) excluded.add(Map.of("edit", n, "kind", "refuse-more"));
+        });
+        return new AikenLeg.RawInventory(base, policy, eligible, Map.of("unpaired", 0, "untranslated", 0, "vacuous", 0, "refuse-more", excluded.size()),
+                Set.of(), excluded);
+    }
+
+    /**
+     * #253 r8 C346 (Codex's regression, here on a synthetic base; AikenLegM3NativeTest on the real largest inventory): an
+     * inventory cut to its first entry, its exclusions unchanged, is an unexplained omission and breaks the accounting
+     * identity; a complete one reconciles; an excluded edit of another kind, a count unlike its list, and unpaired names
+     * unlike the excluded unpaired edits are problems.
+     */
+    @Test
+    void c346_aPartiallyLostInventory_failsTheReconciliation() {
+        PlutusData ctx = ownSpend(ID, BigInteger.ONE, PlutusData.constr(0, PlutusData.bytes(ID), PlutusData.integer(8)));
+        var variants = new java.util.ArrayList<>(RawContexts.variants(ctx));
+        variants.addAll(org.julclang.state.testkit.RawContextsExtra.variants(ctx));
+        var full = complete(ctx, OWN, inventoryOf(ctx));
+        assertEquals(List.of(), AikenLeg.reconcile("X", variants, full));
+        var cut = new AikenLeg.RawInventory(ctx, OWN, full.eligible().subList(0, 1), full.left(), full.unpaired(), full.excluded());
+        var p = AikenLeg.reconcile("X", variants, cut);
+        assertTrue(p.stream().anyMatch(x -> x.contains("unexplained omission")) && p.stream().anyMatch(x -> x.contains("accounting identity")), p.toString());
+        var odd = new java.util.ArrayList<>(full.excluded());
+        odd.set(0, Map.of("edit", (String) odd.get(0).get("edit"), "kind", "other"));
+        assertFalse(AikenLeg.reconcile("X", variants, new AikenLeg.RawInventory(ctx, OWN, full.eligible(), full.left(), Set.of(), odd)).isEmpty(), "an unknown kind");
+        var more = new java.util.HashMap<>(full.left());
+        more.merge("vacuous", 1, Integer::sum);
+        assertFalse(AikenLeg.reconcile("X", variants, new AikenLeg.RawInventory(ctx, OWN, full.eligible(), more, Set.of(), full.excluded())).isEmpty(), "a count unlike its list");
+        assertFalse(AikenLeg.reconcile("X", variants, new AikenLeg.RawInventory(ctx, OWN, full.eligible(), full.left(), Set.of("inputs: x"), full.excluded())).isEmpty(),
+                "unpaired names unlike the excluded unpaired edits");
+        assertFalse(AikenLeg.reconcile("X", variants, new AikenLeg.RawInventory(ctx, OWN, full.eligible(), full.left(), Set.of(), null)).isEmpty(), "no excluded inventory");
+    }
+
     /** The replay of {@code inventory} made on the native bases themselves (the JuLC base is the native one, one hash: OWN). */
     static AikenLeg.RawVectors vectors(List<AikenLeg.StakedEvaluation> evals, Map<String, List<Map<String, Object>>> inventory, Set<String> julcAccepted,
                                        Set<String> untranslated, java.util.SortedSet<String> expected) {
         var sources = new java.util.HashMap<String, AikenLeg.RawInventory>();
-        for (var e : evals) if (inventory.containsKey(e.at())) sources.put(e.at(), new AikenLeg.RawInventory(e.context(), OWN, inventory.get(e.at())));
+        for (var e : evals) if (inventory.containsKey(e.at())) sources.put(e.at(), complete(e.context(), OWN, inventory.get(e.at())));
         return AikenLeg.rawVectors(evals, sources, julcAccepted, untranslated, e -> ACCEPTS, expected, a -> a, e -> OWN, digestId());
     }
 
@@ -1330,13 +1374,13 @@ class AikenLegRawI8Test {
         }
         assertTrue(renamed > 0, "some names carry the JuLC policy's short key (d0d0d0d0\u2026), which the native base's variants never name");
         var expected = new java.util.TreeSet<>(Set.of(arm));
-        var source = Map.of(b.at(), new AikenLeg.RawInventory(jc, OWN, inv));
+        var source = Map.of(b.at(), complete(jc, OWN, inv));
         var r = AikenLeg.rawVectors(List.of(b), source, Set.of(b.at()), Set.of(), e -> ACCEPTS, expected, a -> a, e -> aiken, digestId());
         assertEquals(List.of(), r.problems());
         assertEquals(inv.size(), r.vectors().size(), "every eligible edit, each once");
         assertTrue(r.excluded() >= 1, "the variant the inventory leaves out is no vector");
         // The native base's own variants (the r7m2 replay): not the inventory's edits.
-        var own = AikenLeg.rawVectors(List.of(b), Map.of(b.at(), new AikenLeg.RawInventory(ac, aiken, inv)), Set.of(b.at()), Set.of(), e -> ACCEPTS,
+        var own = AikenLeg.rawVectors(List.of(b), Map.of(b.at(), complete(ac, aiken, inv)), Set.of(b.at()), Set.of(), e -> ACCEPTS,
                 expected, a -> a, e -> aiken, digestId());
         assertFalse(own.problems().isEmpty(), "named and made on the native base, the inventory is not reproduced");
         // The JuLC hash not renamed to the native base's: no entry's id is reproduced.
@@ -1344,14 +1388,14 @@ class AikenLegRawI8Test {
         assertFalse(unrenamed.problems().isEmpty(), "the edits under the wrong hash are not the four-way leg's");
         // An edit the leg found unpaired (order-dependent) never in the inventory: a problem if it is.
         String first = (String) inv.get(0).get("edit");
-        var unpaired = AikenLeg.rawVectors(List.of(b), Map.of(b.at(), new AikenLeg.RawInventory(jc, OWN, inv, Map.of("unpaired", 1), Set.of(first))),
+        var unpaired = AikenLeg.rawVectors(List.of(b), Map.of(b.at(), new AikenLeg.RawInventory(jc, OWN, inv, Map.of("unpaired", 1), Set.of(first), List.of())),
                 Set.of(b.at()), Set.of(), e -> ACCEPTS, expected, a -> a, e -> aiken, digestId());
         assertTrue(unpaired.problems().stream().anyMatch(x -> x.contains("found unpaired is in its inventory")), unpaired.problems().toString());
         assertEquals(Map.of("unpaired", 1), unpaired.left());
         // An entry listed twice: made once; the second is a problem.
         var twice = new java.util.ArrayList<>(inv);
         twice.add(inv.get(0));
-        assertTrue(AikenLeg.rawVectors(List.of(b), Map.of(b.at(), new AikenLeg.RawInventory(jc, OWN, twice)), Set.of(b.at()), Set.of(), e -> ACCEPTS,
+        assertTrue(AikenLeg.rawVectors(List.of(b), Map.of(b.at(), complete(jc, OWN, twice)), Set.of(b.at()), Set.of(), e -> ACCEPTS,
                 expected, a -> a, e -> aiken, digestId()).problems().stream().anyMatch(x -> x.contains("no variant of the JuLC base makes")));
     }
 

@@ -72,7 +72,7 @@ class AikenLegGeneratedRawTest {
 
     static Plan plan(String contract, ThrowingConsumer<FourWay> run) throws Exception {
         var p = PROGRAMS.get(contract);
-        // A fresh identity per run: rule 8 runs once per program and arm.
+        // A fresh identity per run (#253 r9 C364: rule 8 takes each exact context of a program's arm once, in the run's own plan).
         AikenLeg.attachGenerated(p.f(), p.cborHex(), contract + ":c126-" + IDS.incrementAndGet());
         var plan = new Plan(new org.julclang.state.testkit.Untranslated(), new AikenLeg.PlanRaw());
         AikenLeg.CAPTURE.set(plan.skips());
@@ -162,5 +162,42 @@ class AikenLegGeneratedRawTest {
         // Both programs' spend arms have constructor 0 (the same purpose and constructor), each keyed by its program.
         var spends = AikenLeg.RAW_DONE.stream().filter(a -> a.matches("generated:(Wards|Coins):c126-\\d+ SPEND #0")).toList();
         assertTrue(spends.stream().anyMatch(a -> a.startsWith("generated:Wards:")) && spends.stream().anyMatch(a -> a.startsWith("generated:Coins:")), spends.toString());
+    }
+
+    /**
+     * #253 r9 C364 (Codex's case): rule 8 takes every distinct jointly accepted context of a generated program's arm in its
+     * plan, by program, arm and exact data, never only the arm's first. Two beneficiaries in one plan, in both orders: each
+     * context's edits are evaluated; the same context twice folds; and C126's leaking beneficiary after a successful context
+     * (or before it) still fails the plan's gate on its skips.
+     */
+    @Test
+    void c364_everyDistinctContextOfAnArm_inItsPlan_inEitherOrder() throws Exception {
+        int one = plan("Wards", f -> tip(f, wallet(BEN))).raw().edits.get();
+        assertTrue(one > 0, "one context's raw edits");
+        for (boolean benFirst : List.of(true, false)) {
+            var both = plan("Wards", f -> {
+                tip(f, wallet(benFirst ? BEN : ANN));
+                tip(f, wallet(benFirst ? ANN : BEN));
+            });
+            assertEquals(2 * one, both.raw().edits.get(), "both contexts' edits (" + (benFirst ? "BEN, ANN" : "ANN, BEN") + ")");
+            FiveWayFuzzTest.gate(both.skips(), both.raw());
+        }
+        var twice = plan("Wards", f -> {
+            tip(f, wallet(BEN));
+            tip(f, wallet(BEN));
+        });
+        assertEquals(one, twice.raw().edits.get(), "an exact duplicate folds");
+        byte[] aiken = PROGRAMS.get("Wards").aikenPolicy();
+        for (boolean successFirst : List.of(true, false)) {
+            var leaking = plan("Wards", f -> {
+                if (successFirst) tip(f, wallet(BEN));
+                tip(f, new AddrV(keyCred(aiken), Opt.NONE));
+                if (!successFirst) tip(f, wallet(BEN));
+            });
+            assertEquals(one, leaking.raw().edits.get(), "the ordinary context's edits only");
+            assertFalse(leaking.skips().all().isEmpty(), "the leaking context's raw edits are the plan's skips (" + (successFirst ? "after" : "before") + " a success)");
+            assertThrows(AssertionError.class, () -> FiveWayFuzzTest.gate(leaking.skips(), leaking.raw()),
+                    "C126 fails the plan " + (successFirst ? "after" : "before") + " a successful context");
+        }
     }
 }

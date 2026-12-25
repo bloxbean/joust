@@ -41,7 +41,7 @@ class RawKindTest {
             var base = new org.julclang.core.PlutusData.ConstrData(outer, plain.fields());
             var arm = RawArm.of(d, null, base, null);
             RawContexts.Variant inner = RawContextsExtra.variants(base).stream()
-                    .filter(v -> v.name().equals("inputs 0: resolved datum inner constructor 2 (the spent input only)")).findFirst().orElseThrow();
+                    .filter(v -> v.name().equals("inputs 0: resolved datum inner constructor 2 (the spent input and its datum argument)")).findFirst().orElseThrow();
             assertNotNull(RawPositions.datum(inner, base, arm, LedgerShape.Mintable.of(d)), "the retag alone, outer constructor " + outer);
             RawContexts.Variant outerToo = new RawContexts.Variant(inner.list(), inner.name(), (c, k) -> {
                 var e = (org.julclang.core.PlutusData.ConstrData) inner.edit().apply(c, k);

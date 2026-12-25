@@ -1,4 +1,4 @@
-# PROVISIONAL, pending ADR r35 review (#253 r7, 2a: the coordinator's provisional rule, mirroring class 3's r19 rule).
+# #253 r7 (2a: the coordinator's rule, mirroring class 3's r19 rule), confirmed by the ADR r36 review (F65).
 # Every D12 class-4 crossed
 # case the raw-context gate admitted through JuLC refusing later at one of the purpose handler's own require keys (Aiken
 # untraced at the entry decode), one row per occurrence: test class, build (default or traced), arm, the base's digest

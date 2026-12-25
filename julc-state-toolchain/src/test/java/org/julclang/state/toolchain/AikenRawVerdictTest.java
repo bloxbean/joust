@@ -69,9 +69,11 @@ class AikenRawVerdictTest {
         return new MapData(List.of(ada, new Pair(new BytesData(policy), new MapData(List.of(new Pair(new BytesData(tokenName), new IntData(BigInteger.ONE)))))));
     }
 
+    /** Every output's inline datum (the own state). */
+    static final PlutusData STATE = new ConstrData(0, List.of(new IntData(BigInteger.ONE)));
+
     static PlutusData out(ConstrData address, MapData value) {
-        return new ConstrData(0, List.of(address, value, new ConstrData(2, List.of(new ConstrData(0, List.of(new IntData(BigInteger.ONE))))),
-                new ConstrData(1, List.of())));
+        return new ConstrData(0, List.of(address, value, new ConstrData(2, List.of(STATE)), new ConstrData(1, List.of())));
     }
 
     static final PlutusData OWN_REF = new ConstrData(0, List.of(new BytesData(fill(32, 0xA0)), new IntData(BigInteger.ZERO)));
@@ -86,8 +88,9 @@ class AikenRawVerdictTest {
         fields.add(new ListData(List.of(own, sibling)));
         fields.add(new ListData(List.of(new ConstrData(0, List.of(READ_REF, ref)))));
         for (int i = 2; i < 16; i++) fields.add(new ListData(List.of()));
+        // #262 r9 (after #253 r8 F66): a spend as the ledger builds it, its datum argument Some of the spent input's datum.
         return new ConstrData(0, List.of(new ConstrData(0, fields), new ConstrData(0, List.of()),
-                new ConstrData(1, List.of(OWN_REF, new ConstrData(0, List.of())))));
+                new ConstrData(1, List.of(OWN_REF, new ConstrData(0, List.of(STATE))))));
     }
 
     /**
@@ -116,10 +119,25 @@ class AikenRawVerdictTest {
         return new ConstrData(0, List.of(new ConstrData(0, infs), sc.fields().get(1), sc.fields().get(2)));
     }
 
+    /**
+     * #262 r9 (after #253 r8 F66): {@link #payload} of the spent input (inputs 0) with the spend's datum argument edited
+     * alike, as the ledger builds it (Some of the edited payload).
+     */
+    static PlutusData spentPayload(PlutusData c) {
+        var e = (ConstrData) payload(c, 0, 0);
+        var purpose = (ConstrData) e.fields().get(2);
+        var edited = new ConstrData(purpose.constructorTag(), List.of(purpose.fields().get(0),
+                new ConstrData(0, List.of(new IntData(BigInteger.valueOf(7))))));
+        return new ConstrData(0, List.of(e.fields().get(0), e.fields().get(1), edited));
+    }
+
     static final RawContexts.Variant READ = new RawContexts.Variant("reference inputs", "reference inputs 0: resolved datum field replaced by an integer",
             (c, k) -> payload(c, 1, 0));
     static final RawContexts.Variant PRESENT = new RawContexts.Variant("redeemers", "a read entry's present retagged 2", (c, k) -> c);
     static final RawContexts.Variant OWN_DATUM = new RawContexts.Variant("inputs", "inputs 0: resolved datum field replaced by an integer",
+            (x, k) -> spentPayload(x));
+    /** #262 r9 (F66): the spent input's payload edited alone, its datum argument left: off-ledger by (c), never a position. */
+    static final RawContexts.Variant OWN_DATUM_ALONE = new RawContexts.Variant("inputs", "inputs 0: resolved datum field replaced by an integer",
             (x, k) -> payload(x, 0, 0));
     static final RawContexts.Variant SIBLING_DATUM = new RawContexts.Variant("inputs", "inputs 1: resolved datum field replaced by an integer",
             (x, k) -> payload(x, 0, 1));
@@ -206,7 +224,7 @@ class AikenRawVerdictTest {
     }
 
     /** The own input's inline state retagged to constructor 1 (its fields kept), and the script info's datum with it. */
-    static final RawContexts.Variant OWN_INNER = new RawContexts.Variant("inputs", "inputs 0: resolved datum inner constructor 1 (the spent input only)",
+    static final RawContexts.Variant OWN_INNER = new RawContexts.Variant("inputs", "inputs 0: resolved datum inner constructor 1 (" + org.julclang.state.testkit.RawContextsExtra.SPENT_AND_ARGUMENT + ")",
             (x, k) -> org.julclang.state.testkit.RawInner.retagged(x, 0, -1, new ConstrData(1, List.of(new IntData(BigInteger.ONE)))));
 
     /**
@@ -259,6 +277,8 @@ class AikenRawVerdictTest {
         PlutusData c = context(out(address(script(READ_POLICY)), value(READ_POLICY, READ_ID)));
         RawArm a = arm(true);
         assertEquals("REFUSE-MORE: D12 class 2: the own state's typed decode", verdict("Safes SPEND #0", OWN_DATUM, c, a, ok(), refused()));
+        // #262 r9 (after #253 r8 F66): the spent payload edited without its datum argument is no position.
+        assertTrue(verdict("Safes SPEND #0", OWN_DATUM_ALONE, c, a, ok(), refused()).contains("refuses what the JuLC validator accepts"));
         String v = verdict("Safes SPEND #0", SIBLING_DATUM, c, a, ok(), refused());
         assertTrue(v != null && v.contains("refuses what the JuLC validator accepts"), v);
         // #262 r4 (after #253 r7): the OutputDatum wrapper's edit is no position (C231), nor the own state on an arm with no

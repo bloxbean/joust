@@ -32,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class RawInnerTest {
     static final byte[] OWN = StateHarness.fill(28, 0x3C), ID = StateHarness.fill(32, 0x11);
     static final PlutusData STATE = PlutusData.constr(0, PlutusData.bytes(ID), PlutusData.integer(7));
-    static final String ONLY = "inputs 0: resolved datum inner constructor 1 (the spent input only)";
+    static final String ONLY = "inputs 0: resolved datum inner constructor 1 (the spent input and its datum argument)";
     static final String CARRIED = "inputs 0: resolved datum inner constructor 1";
 
     static Address own() {
@@ -161,6 +161,107 @@ class RawInnerTest {
             assertNotNull(RawInner.whyNot(v, ctx, arm(0), 0, LedgerShape.Mintable.NONE), v.name() + ": not a retag of the payload");
             assertNull(RawInner.position(v, ctx, arm(0), 0, LedgerShape.Mintable.NONE), v.name());
             assertFalse(RawArm.onlyInlinePayload(ctx, v.edit().apply(ctx, k -> k), 0, 0), v.name() + ": not inside the payload");
+        }
+    }
+
+    /** {@code ctx} with the script info's Spending datum argument {@code Some(d)}. */
+    static PlutusData withArgument(PlutusData ctx, PlutusData d) {
+        var sc = (PlutusData.ConstrData) ctx;
+        var p = (PlutusData.ConstrData) sc.fields().get(2);
+        return new PlutusData.ConstrData(0, List.of(sc.fields().get(0), sc.fields().get(1),
+                new PlutusData.ConstrData(1, List.of(p.fields().get(0), PlutusData.constr(0, d)))));
+    }
+
+    @Test
+    void f66_theSpentInputsPayloadEdit_isAPositionOnlyWithTheDatumArgumentAlike() {
+        // #253 r8 (ADR-0026 r37 F66): the spent input's payload edited with the argument set alike is one edit; the
+        // payload edited alone (the argument left at the old datum) is not: off-ledger by (c), never a position.
+        PlutusData ctx = spend(lovelace().merge(token(ID, 1)), STATE);
+        PlutusData retagged = PlutusData.constr(1, PlutusData.bytes(ID), PlutusData.integer(7));
+        PlutusData inputOnly = withItem(ctx, 0, 0, in -> {
+            var c = (PlutusData.ConstrData) in;
+            return new PlutusData.ConstrData(0, List.of(c.fields().get(0), withField(c.fields().get(1), 2, PlutusData.constr(2, retagged))));
+        });
+        PlutusData alike = RawContexts.argumentAlike(ctx, inputOnly, 0);
+        assertNotSame(inputOnly, alike);
+        assertTrue(RawTranslation.same(withArgument(inputOnly, retagged), alike), "the argument becomes Some of the edited payload");
+        assertTrue(RawArm.onlyInlinePayload(ctx, alike, 0, 0));
+        assertFalse(RawArm.onlyInlinePayload(ctx, inputOnly, 0, 0), "the payload alone: (c), no position");
+        // A base whose argument is not the spent datum: argumentAlike leaves the edit as it is.
+        PlutusData other = withArgument(ctx, PlutusData.integer(5));
+        PlutusData otherEdit = withArgument(inputOnly, PlutusData.integer(5));
+        assertSame(otherEdit, RawContexts.argumentAlike(other, otherEdit, 0));
+    }
+
+    @Test
+    void f70_theTwinsLabel_saysWhatItsEditDoes_onEachContext() {
+        // #253 r8 F70: where the argument is Some of the spent datum the twin sets it and says so; where it is not (an
+        // off-ledger base by (c)) the twin cannot, and says "(the spent input only)". labelProblem checks each against its edit.
+        PlutusData ctx = spend(lovelace().merge(token(ID, 1)), STATE);
+        var both = inner(ctx, ONLY);
+        PlutusData e = both.edit().apply(ctx, k -> k);
+        assertNotEquals(((PlutusData.ConstrData) ctx).fields().get(2), ((PlutusData.ConstrData) e).fields().get(2));
+        assertNull(RawInner.labelProblem(both.name(), ctx, e));
+        PlutusData other = withArgument(ctx, PlutusData.integer(5));
+        String only = "inputs 0: resolved datum inner constructor 1 (the spent input only)";
+        var twin = inner(other, only);
+        assertTrue(RawContextsExtra.variants(other).stream().noneMatch(v -> v.name().equals(ONLY)));
+        PlutusData oe = twin.edit().apply(other, k -> k);
+        assertNull(RawInner.labelProblem(twin.name(), other, oe));
+        // A wrong label either way is a problem; the carried family's name (no parenthesis) is not checked.
+        assertNotNull(RawInner.labelProblem(only, ctx, e));
+        assertNotNull(RawInner.labelProblem(ONLY, other, oe));
+        assertNull(RawInner.labelProblem(CARRIED, ctx, e));
+    }
+
+    @Test
+    void c363_theSpentInputsBranch_neverFallsThroughToTheInputOnlyComparison() {
+        // #253 r9 C363: the base's argument already equals the edited payload (not the base's): the input-only edit makes the
+        // two equal but changed one place only. No position; nor where the base's argument is None or the spend has none.
+        PlutusData ctx = spend(lovelace().merge(token(ID, 1)), STATE);
+        PlutusData retagged = PlutusData.constr(1, PlutusData.bytes(ID), PlutusData.integer(7));
+        PlutusData off = withArgument(ctx, retagged);
+        PlutusData inputOnly = withItem(off, 0, 0, in -> {
+            var c = (PlutusData.ConstrData) in;
+            return new PlutusData.ConstrData(0, List.of(c.fields().get(0), withField(c.fields().get(1), 2, PlutusData.constr(2, retagged))));
+        });
+        assertSame(inputOnly, RawContexts.argumentAlike(off, inputOnly, 0));
+        assertFalse(RawArm.onlyInlinePayload(off, inputOnly, 0, 0));
+        var sc = (PlutusData.ConstrData) off;
+        var p = (PlutusData.ConstrData) sc.fields().get(2);
+        PlutusData none = new PlutusData.ConstrData(0, List.of(sc.fields().get(0), sc.fields().get(1), new PlutusData.ConstrData(1, List.of(p.fields().get(0), PlutusData.constr(1)))));
+        var ni = (PlutusData.ConstrData) inputOnly;
+        PlutusData noneEdited = new PlutusData.ConstrData(0, List.of(ni.fields().get(0), ni.fields().get(1), ((PlutusData.ConstrData) none).fields().get(2)));
+        assertFalse(RawArm.onlyInlinePayload(none, noneEdited, 0, 0), "an argument None: no position");
+    }
+
+    /** {@code spend}'s spent input with its datum {@code od} (an OutputDatum) in place of the inline one. */
+    static PlutusData withSpentDatum(PlutusData ctx, PlutusData od) {
+        return withItem(ctx, 0, 0, in -> {
+            var c = (PlutusData.ConstrData) in;
+            return new PlutusData.ConstrData(0, List.of(c.fields().get(0), withField(c.fields().get(1), 2, od)));
+        });
+    }
+
+    @Test
+    void c365_aDatumHash_isA32ByteHashOfTheArgumentsDatum_elseOffLedger() {
+        // #253 r9 C365 (Codex): a datum-hash constructor holding anything but a 32-byte hash of the argument's datum is not
+        // the ledger's (r37 (c)). Codex's base (Constr 1 [32 arbitrary bytes], the argument Some(STATE)) and its two
+        // variants are off-ledger; the control (Constr 1 [blake2b-256 of STATE's CBOR]) is a ledger context, its variants not.
+        PlutusData ctx = spend(lovelace().merge(token(ID, 1)), STATE);
+        byte[] hash = com.bloxbean.cardano.client.crypto.Blake2bUtil.blake2bHash256(org.julclang.core.cbor.PlutusDataCborEncoder.encode(STATE));
+        PlutusData valid = withSpentDatum(ctx, PlutusData.constr(1, PlutusData.bytes(hash)));
+        assertNull(LedgerShape.offLedger(null, valid), "the control: Some of the hashed datum");
+        PlutusData arbitrary = withSpentDatum(ctx, PlutusData.constr(1, PlutusData.bytes(StateHarness.fill(32, 0x5A))));
+        assertNotNull(LedgerShape.offLedger(null, arbitrary), "a hash of another datum");
+        assertNotNull(LedgerShape.offLedger(null, withSpentDatum(ctx, PlutusData.constr(1, PlutusData.bytes(java.util.Arrays.copyOf(hash, 31))))), "31 bytes");
+        assertNotNull(LedgerShape.offLedger(null, withSpentDatum(ctx, PlutusData.constr(1, PlutusData.integer(1)))), "not bytes");
+        for (PlutusData base : List.of(arbitrary, valid)) {
+            for (String end : List.of("datum field replaced by an integer", "datum field replaced by an unknown constructor")) {
+                var v = RawContexts.variants(base).stream().filter(x -> x.list().equals("inputs") && x.name().startsWith("inputs 0: resolved")
+                        && x.name().endsWith(end)).findFirst().orElseThrow(() -> new AssertionError("no variant " + end));
+                assertNotNull(LedgerShape.offLedger(null, v.edit().apply(base, k -> k)), end + (base == valid ? " (on the control)" : ""));
+            }
         }
     }
 }

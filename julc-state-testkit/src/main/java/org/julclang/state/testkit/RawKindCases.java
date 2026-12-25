@@ -137,6 +137,17 @@ public final class RawKindCases {
         addAt(out, "N9e the INTO token at another address", "Guild", move(new Dest(dest, admit, false)), 1, false);
         addAt(out, "P9c the first of two qualifying inputs", "Guild", move(new Dest(dest, admit, true), new Dest(dest, admit, true)), 1, true);
         addAt(out, "N9f the second of two qualifying inputs", "Guild", move(new Dest(dest, admit, true), new Dest(dest, admit, true)), 2, false);
+        // #253 r8 C343 (Codex's duplicate destination): the first of two qualifying inputs with a field more that the
+        // generated accessors do not read (the credential's after its hash, the address's after the stake credential, the
+        // None's): both validators still select the first; the second is no position.
+        for (var shape : List.<java.util.Map.Entry<String, java.util.function.UnaryOperator<PlutusData>>>of(
+                java.util.Map.entry("its payment credential with a field more", RawKindCases::credentialFieldMore),
+                java.util.Map.entry("its address with a field more", RawKindCases::addressFieldMore),
+                java.util.Map.entry("its stake credential's None with a field", RawKindCases::noneFieldMore))) {
+            PlutusData twice = move(new Dest(dest, admit, true, shape.getValue()), new Dest(dest, admit, true));
+            addAt(out, "P9d the first of two qualifying inputs, " + shape.getKey(), "Guild", twice, 1, true);
+            addAt(out, "N9g the second of two qualifying inputs, the first " + shape.getKey(), "Guild", twice, 2, false);
+        }
         return out;
     }
 
@@ -150,7 +161,35 @@ public final class RawKindCases {
     }
 
     /** An input after the spent one: its value, its spend redeemer, and whether it sits at the state address (else a key's). */
-    record Dest(Value value, PlutusData redeemer, boolean stateAddress) { }
+    record Dest(Value value, PlutusData redeemer, boolean stateAddress, java.util.function.UnaryOperator<PlutusData> address) {
+        Dest(Value value, PlutusData redeemer, boolean stateAddress) {
+            this(value, redeemer, stateAddress, null);
+        }
+    }
+
+    /** #253 r8 C343: the address with a field more after the stake credential (unread by both validators' accessors). */
+    static PlutusData addressFieldMore(PlutusData a) {
+        var c = (PlutusData.ConstrData) a;
+        var fs = new java.util.ArrayList<>(c.fields());
+        fs.add(PlutusData.integer(7));
+        return new PlutusData.ConstrData(c.constructorTag(), fs);
+    }
+
+    /** #253 r8 C343: the payment credential (a ScriptCredential) with a field more after its hash. */
+    static PlutusData credentialFieldMore(PlutusData a) {
+        var c = (PlutusData.ConstrData) a;
+        var fs = new java.util.ArrayList<>(c.fields());
+        fs.set(0, addressFieldMore(fs.get(0)));
+        return new PlutusData.ConstrData(c.constructorTag(), fs);
+    }
+
+    /** #253 r8 C343: the stake credential's None (constructor 1) with a field (its fields unread). */
+    static PlutusData noneFieldMore(PlutusData a) {
+        var c = (PlutusData.ConstrData) a;
+        var fs = new java.util.ArrayList<>(c.fields());
+        fs.set(1, new PlutusData.ConstrData(1, List.of(PlutusData.integer(7))));
+        return new PlutusData.ConstrData(c.constructorTag(), fs);
+    }
 
     /**
      * #253 r7 C340: Guild's transfer (spend 4, a Hero move): input 0 the moved object (one OBJECT token, Holding_Hero), the
@@ -168,7 +207,24 @@ public final class RawKindCases {
             b = b.input(new TxInInfo(r, new TxOut(dests[i].stateAddress() ? at : key, dests[i].value(), new OutputDatum.OutputDatumInline(STATE), Optional.empty())))
                     .redeemerEntry(new org.julclang.ledger.ScriptPurpose.Spending(r), dests[i].redeemer());
         }
-        return b.output(new TxOut(at, lovelace().merge(token(OBJECT, 1)), new OutputDatum.OutputDatumInline(held), Optional.empty())).buildPlutusData();
+        PlutusData ctx = b.output(new TxOut(at, lovelace().merge(token(OBJECT, 1)), new OutputDatum.OutputDatumInline(held), Optional.empty())).buildPlutusData();
+        for (int i = 0; i < dests.length; i++) if (dests[i].address() != null) ctx = withInputAddress(ctx, i + 1, dests[i].address());
+        return ctx;
+    }
+
+    /** {@code ctx} with input {@code at}'s resolved address replaced by {@code f} of it. */
+    static PlutusData withInputAddress(PlutusData ctx, int at, java.util.function.UnaryOperator<PlutusData> f) {
+        var sc = (PlutusData.ConstrData) ctx;
+        var info = (PlutusData.ConstrData) sc.fields().get(0);
+        var ins = new java.util.ArrayList<>(((PlutusData.ListData) info.fields().get(0)).items());
+        var in = (PlutusData.ConstrData) ins.get(at);
+        var o = (PlutusData.ConstrData) in.fields().get(1);
+        var ofs = new java.util.ArrayList<>(o.fields());
+        ofs.set(0, f.apply(ofs.get(0)));
+        ins.set(at, new PlutusData.ConstrData(in.constructorTag(), List.of(in.fields().get(0), new PlutusData.ConstrData(o.constructorTag(), ofs))));
+        var infs = new java.util.ArrayList<>(info.fields());
+        infs.set(0, new PlutusData.ListData(ins));
+        return new PlutusData.ConstrData(sc.constructorTag(), List.of(new PlutusData.ConstrData(info.constructorTag(), infs), sc.fields().get(1), sc.fields().get(2)));
     }
 
     /** A case of the payload-field family at input {@code at} only (the inner family edits the spent input alone). */
@@ -184,7 +240,7 @@ public final class RawKindCases {
                 .filter(v -> v.name().startsWith("inputs 0: resolved datum field replaced by")).findFirst()
                 .orElseThrow(() -> new AssertionError(name + ": no field variant"));
         RawContexts.Variant inner = RawContextsExtra.variants(ctx).stream()
-                .filter(v -> v.name().equals("inputs 0: resolved datum inner constructor 2 (the spent input only)")).findFirst()
+                .filter(v -> v.name().equals("inputs 0: resolved datum inner constructor 2 (the spent input and its datum argument)")).findFirst()
                 .orElseThrow(() -> new AssertionError(name + ": no inner variant"));
         out.add(new Case(name, contract, ctx, field, position));
         out.add(new Case(name, contract, ctx, inner, position));

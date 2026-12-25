@@ -370,9 +370,13 @@ public final class RawContexts {
         }
         out.add(new Variant(list, where + " datum tag 3", (c, k) -> at.apply(c, x -> withField(x, 2, retag(field(x, 2), 3)))));
         if (field(t, 2) instanceof ConstrData d && !d.fields().isEmpty()) {
+            // #253 r8 (ADR-0026 r37 F66): on an input, the payload edits set a spend's datum argument alike where it is that
+            // input's (the spent input as both validators resolve it): the context the ledger builds from the edited input.
+            int input = list.equals("inputs") ? inputIndex(where) : -1;
             for (PlutusData j : List.of(J_INT, J_TAG)) {
                 if (is(d, 2) && j == J_INT) continue;   // an inline datum may be any data: J_INT is a well-formed datum
-                out.add(new Variant(list, where + " datum field replaced by " + describe(j), (c, k) -> at.apply(c, x -> withField(x, 2, withField(field(x, 2), 0, j)))));
+                out.add(new Variant(list, where + " datum field replaced by " + describe(j),
+                        (c, k) -> argumentAlike(c, at.apply(c, x -> withField(x, 2, withField(field(x, 2), 0, j))), input)));
             }
             // An inline datum's own constructor retagged, its fields kept (ADR-0026 D10, REDECODE): a reader that checks the
             // fields by position and decodes the constructor later refuses it at the decode, with the decode's key.
@@ -380,11 +384,44 @@ public final class RawContexts {
                 // The datum's own constructor is opaque data: any tag, kept whole (#234 r13 C194: never narrowed to an int).
                 BigInteger tag = inner.constructorTag().add(BigInteger.ONE);
                 out.add(new Variant(list, where + " datum field replaced by its fields under constructor " + tag,
-                        (c, k) -> at.apply(c, x -> withField(x, 2, withField(field(x, 2), 0, retag(field(field(x, 2), 0), tag))))));
+                        (c, k) -> argumentAlike(c, at.apply(c, x -> withField(x, 2, withField(field(x, 2), 0, retag(field(field(x, 2), 0), tag)))), input)));
             }
         }
         out.add(new Variant(list, where + " reference script tag 2", (c, k) -> at.apply(c, x -> withField(x, 3, retag(field(x, 3), 2)))));
         value(out, list, where + " ", t.fields().get(1), (c, f) -> at.apply(c, x -> withField(x, 1, f.apply(field(x, 1)))));
+    }
+
+    /** The input index a TxOut edit's place names ({@code "inputs 3: resolved"}), or -1. */
+    static int inputIndex(String where) {
+        var m = java.util.regex.Pattern.compile("^inputs (\\d+): resolved$").matcher(where);
+        return m.matches() ? Integer.parseInt(m.group(1)) : -1;
+    }
+
+    /**
+     * #253 r8 (ADR-0026 r37 F66, D12 class 2's admitted place sets): {@code edited} (an edit of input {@code at}'s inline
+     * datum payload in {@code base}) with a spend's datum argument set alike: where input {@code at} is the spent input as
+     * both validators resolve it ({@link RawArm#spentAt}), the argument is {@code Some} of its inline payload in
+     * {@code base}, the edit left the argument as it was and the edited datum is still inline, the argument becomes
+     * {@code Some} of the edited payload (as the ledger builds it). Otherwise {@code edited} as it is.
+     */
+    public static PlutusData argumentAlike(PlutusData base, PlutusData edited, int at) {
+        if (at < 0 || RawArm.spentAt(base) != at || !(base instanceof ConstrData sc) || !(edited instanceof ConstrData ec)
+                || ec.fields().size() != 3 || !(sc.fields().get(2) instanceof ConstrData p) || !is(p, 1) || p.fields().size() != 2
+                || !(p.fields().get(1) instanceof ConstrData sd) || !is(sd, 0) || sd.fields().size() != 1
+                || !RawTranslation.same(ec.fields().get(2), p)) return edited;
+        PlutusData before = inlineAt(sc, at), after = inlineAt(ec, at);
+        if (before == null || after == null || !RawTranslation.same(before, sd.fields().get(0))) return edited;
+        var purpose = new ConstrData(p.constructorTag(), List.of(p.fields().get(0), new ConstrData(sd.constructorTag(), List.of(after))));
+        return new ConstrData(ec.constructorTag(), List.of(ec.fields().get(0), ec.fields().get(1), purpose));
+    }
+
+    /** Input {@code at}'s inline datum payload in {@code sc}, or null. */
+    private static PlutusData inlineAt(ConstrData sc, int at) {
+        if (!(sc.fields().get(0) instanceof ConstrData info) || info.fields().isEmpty() || !(info.fields().get(0) instanceof ListData ins)
+                || at >= ins.items().size() || !(ins.items().get(at) instanceof ConstrData in) || in.fields().size() != 2
+                || !(in.fields().get(1) instanceof ConstrData o) || o.fields().size() != 4 || !(o.fields().get(2) instanceof ConstrData od)
+                || !is(od, 2) || od.fields().size() != 1) return null;
+        return od.fields().get(0);
     }
 
     /** A value (a TxOut's or the mint), reached through {@code at}: its entries by key, reordered and repeated. */
@@ -705,6 +742,11 @@ public final class RawContexts {
 
     static String describe(PlutusData j) {
         return j == J_INT ? "an integer" : j == J_TAG ? "an unknown constructor" : j == J_SHORT ? "27 bytes" : "data";
+    }
+
+    /** #253 r8: the short key a variant's name carries for the byte string {@code key} (a hash: its first 8 hex digits). */
+    public static String shortKeyOf(byte[] key) {
+        return shortKey(new BytesData(key));
     }
 
     static String shortKey(PlutusData key) {

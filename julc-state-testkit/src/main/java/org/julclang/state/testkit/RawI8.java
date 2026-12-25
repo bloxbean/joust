@@ -58,8 +58,10 @@ public final class RawI8 {
     public static Position refuseMore(Position p, List<String> aikenTraces) {
         if (p == null) return null;
         List<String> a = complete(aikenTraces);
-        // #253 r7 C-params: class 1 (the params' entry check) names its arm's entry key alone, as a read's (1/2) does.
-        boolean entry = a.isEmpty() || ("1/2".equals(p.klass()) || "1".equals(p.klass())) && p.entryKey() != null && a.equals(List.of(p.entryKey()));
+        // #253 r8 C345 (the coordinator's ruling, option 2): class 1 (the params' entry check) has the one form its emitted
+        // decode computes for the edit: untraced at a builtin (no entry key), or its arm's entry key alone at a guard.
+        if ("1".equals(p.klass())) return a.equals(p.entryKey() == null ? List.of() : List.of(p.entryKey())) ? p : null;
+        boolean entry = a.isEmpty() || "1/2".equals(p.klass()) && p.entryKey() != null && a.equals(List.of(p.entryKey()));
         return entry ? p : null;
     }
 
@@ -111,7 +113,7 @@ public final class RawI8 {
         List<String> a = complete(aikenTraces), j = complete(julcTraces);
         if (a.equals(j) || j.isEmpty()) return null;   // no difference; or JuLC names no later check
         // #245 r5 C123: the complete sequence is the arm's: each trace one of its checks (another arm's message, a read the
-        // arm does not make, a check no build of the arm has: no exception). #253 r7 (2a, pending ADR r35 review): class 4's
+        // arm does not make, a check no build of the arm has: no exception). #253 r7 (2a; confirmed by ADR r36 review F65): class 4's
         // crossed case also admits the handler's own require keys ({@link Inventory#handlerKeys}), and only class 4.
         var allowed = new java.util.HashSet<>(arm.checks());
         if ("4".equals(p.klass())) allowed.addAll(arm.handlerKeys());
@@ -123,7 +125,7 @@ public final class RawI8 {
             // ADR-0026 D12's class-4 crossed case (r12, r29): "a malformed ledger-built purpose value on a transaction JuLC
             // refuses later with a key (e.g. certify: allowed); Aiken's typed decode refuses first, untraced". Aiken untraced,
             // and every JuLC trace a conjunct of the arm's own purpose (its inventory holds them, from the generated code).
-            // #253 r7 (2a, pending ADR r35 review, mirroring class 3's r19 rule): or one of that handler's own require keys
+            // #253 r7 (2a, mirroring class 3's r19 rule; confirmed by ADR r36 review F65): or one of that handler's own require keys
             // (the refuse-more decode runs before the handler's body, so a later key is not reached on Aiken).
             case "4" -> a.isEmpty() && purposeConjunctsOrRequires(p, j, arm.handlerKeys());
             case "1/2" -> (a.isEmpty() || a.equals(List.of(p.entryKey()))) && !j.contains(p.entryKey());   // JuLC passed that read
@@ -135,7 +137,7 @@ public final class RawI8 {
     }
 
     /** #253 r7 (2a): how a class-4 crossed case through a handler's own require key is described (and pinned by the gate). */
-    public static final String HANDLER_REQUIRE = "JuLC refusing later at a require of the handler (pending ADR r35 review)";
+    public static final String HANDLER_REQUIRE = "JuLC refusing later at a require of the handler";
 
     /**
      * #253 r7 (2a): class 4's crossed case's JuLC traces: each a conjunct of the arm's purpose ({@link #purposeConjuncts}),
@@ -178,7 +180,7 @@ public final class RawI8 {
         }
 
         /**
-         * #253 r7 (2a, pending ADR r35 review): this inventory with {@code keys}, the purpose handler's own require keys (from
+         * #253 r7 (2a; confirmed by ADR r36 review F65): this inventory with {@code keys}, the purpose handler's own require keys (from
          * the generated program, as the caller reads them), kept only where the program can trace them ({@code programStrings}).
          * Class 4's crossed case alone reads them ({@link #exception}).
          */

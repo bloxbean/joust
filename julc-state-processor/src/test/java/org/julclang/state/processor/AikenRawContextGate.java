@@ -153,7 +153,7 @@ final class AikenRawContextGate {
     }
 
     /**
-     * The same, with the Aiken program of the pair ({@code aiken}, null: none): #253 r7 (2a, pending ADR r35 review) its
+     * The same, with the Aiken program of the pair ({@code aiken}, null: none): #253 r7 (2a; confirmed by ADR r36 review F65) its
      * generated purpose handler's own require keys ({@link #handlerKeys}) join the inventory for class 4's crossed case.
      */
     static String crossed(RawContexts.Variant v, PlutusData ctx, Program julc, Program aiken, PlutusData params, String klass,
@@ -167,7 +167,7 @@ final class AikenRawContextGate {
     }
 
     /**
-     * #253 r7 (2a, pending ADR r35 review): the require keys of the purpose handler the arm {@code word} runs ({@code vote0}:
+     * #253 r7 (2a; confirmed by ADR r36 review F65): the require keys of the purpose handler the arm {@code word} runs ({@code vote0}:
      * the description's handler for the purpose and index, {@code x-joust.purposes}), from the generated program: the
      * {@code fail @"..."} messages inside its function ({@code pub fn <name>(}, the method's name or its snake case) in the
      * Aiken build's emitted sources ({@code -Ajoust.aiken.emitted}, {@code lib/**.ak}). The function found more than once, or
@@ -188,31 +188,83 @@ final class AikenRawContextGate {
             if (rd.path("index").asText().equals(index)) name = h.path("name").asText(null);
         }
         if (name == null || handlers == 0) return Set.of();
-        String snake = name.replaceAll("([a-z0-9])([A-Z])", "$1_$2").toLowerCase(java.util.Locale.ROOT);
-        var fn = java.util.regex.Pattern.compile("(?m)^pub fn (" + java.util.regex.Pattern.quote(name) + "|" + java.util.regex.Pattern.quote(snake) + ")\\(");
-        var end = java.util.regex.Pattern.compile("(?m)^(?:pub |///|fn |type |const |validator |test |use )");
-        var fail = java.util.regex.Pattern.compile("fail @\"((?:[^\"\\\\]|\\\\.)*)\"");
-        String body = null;
-        int found = 0;
+        var texts = new ArrayList<String>();
         try (var files = Files.walk(emitted)) {
-            for (Path f : files.filter(x -> x.toString().endsWith(".ak")).sorted().toList()) {
-                String text = Files.readString(f);
-                var m = fn.matcher(text);
-                while (m.find()) {
-                    found++;
-                    var e = end.matcher(text);
-                    int stop = e.find(m.end()) ? e.start() : text.length();
-                    body = text.substring(m.start(), stop);
-                }
-            }
+            for (Path f : files.filter(x -> x.toString().endsWith(".ak")).sorted().toList()) texts.add(Files.readString(f));
         } catch (java.io.IOException e) {
             return Set.of();
         }
+        return handlerKeysIn(texts, name);
+    }
+
+    /**
+     * #253 r8 C347: the require keys of the handler {@code name} (or its snake case) in the Aiken sources {@code texts}: the
+     * executable {@code fail @"..."} sites inside its one {@code pub fn}, read on the source with its comments and the
+     * contents of its string and byte-array literals blanked ({@link #code}), so a commented-out failure or the text of a
+     * string is never a require site. The function found more than once, or not at all: none (fail closed).
+     */
+    static Set<String> handlerKeysIn(List<String> texts, String name) {
+        String snake = name.replaceAll("([a-z0-9])([A-Z])", "$1_$2").toLowerCase(java.util.Locale.ROOT);
+        var fn = java.util.regex.Pattern.compile("(?m)^pub fn (" + java.util.regex.Pattern.quote(name) + "|" + java.util.regex.Pattern.quote(snake) + ")\\(");
+        var end = java.util.regex.Pattern.compile("(?m)^(?:pub |fn |type |const |validator |test |use )");
+        var fail = java.util.regex.Pattern.compile("\\bfail\\s*@\"");
+        String body = null, code = null;
+        int found = 0;
+        for (String text : texts) {
+            String c = code(text);
+            var m = fn.matcher(c);
+            while (m.find()) {
+                found++;
+                var e = end.matcher(c);
+                int stop = e.find(m.end()) ? e.start() : c.length();
+                body = text.substring(m.start(), stop);
+                code = c.substring(m.start(), stop);
+            }
+        }
         if (found != 1) return Set.of();
         var keys = new java.util.LinkedHashSet<String>();
-        var m = fail.matcher(body);
-        while (m.find()) keys.add(m.group(1).replace("\\\"", "\"").replace("\\\\", "\\"));
+        var m = fail.matcher(code);
+        while (m.find()) {
+            // The literal's text is the source's, at the same positions (code() keeps every offset).
+            int open = m.end() - 1, close = literalEnd(body, open);
+            if (close < 0) return Set.of();
+            keys.add(body.substring(open + 1, close).replace("\\\"", "\"").replace("\\\\", "\\"));
+        }
         return keys;
+    }
+
+    /**
+     * #253 r8 C347: {@code text} with every comment ({@code //} to the end of its line, doc comments included) blanked and
+     * the contents of every string and byte-array literal ({@code "..."}, {@code #"..."}) blanked, its quotes kept: the
+     * executable code, at the source's offsets.
+     */
+    static String code(String text) {
+        var out = text.toCharArray();
+        int i = 0, n = out.length;
+        while (i < n) {
+            char ch = text.charAt(i);
+            if (ch == '/' && i + 1 < n && text.charAt(i + 1) == '/') {
+                while (i < n && text.charAt(i) != '\n') out[i++] = ' ';
+            } else if (ch == '"') {
+                int close = literalEnd(text, i);
+                if (close < 0) close = n;
+                for (int k = i + 1; k < close && k < n; k++) if (out[k] != '\n') out[k] = ' ';
+                i = close + 1;
+            } else {
+                i++;
+            }
+        }
+        return new String(out);
+    }
+
+    /** The offset of the quote closing the literal opened at {@code open} in {@code text} (escapes skipped), or -1. */
+    private static int literalEnd(String text, int open) {
+        for (int k = open + 1; k < text.length(); k++) {
+            char c = text.charAt(k);
+            if (c == '\\') k++;
+            else if (c == '"') return k;
+        }
+        return -1;
     }
 
     /** The position {@link #crossed} admits a both-refuse difference at, on the arm {@code d} names (null: none). */
@@ -312,30 +364,32 @@ final class AikenRawContextGate {
         // an off-ledger base stand in for a ledger-shaped one of the same shape, which then escaped trace comparison.
         String paramsKey = params == null ? "-" : org.julclang.state.testkit.DataKey.digest(params);
         if (!DONE.add(test + " " + id(julc) + "/" + id(aiken) + " " + paramsKey + " " + org.julclang.state.testkit.DataKey.digest(ctx))) return;
-        int[] t = TALLY.computeIfAbsent(test, k -> new int[7]);
+        int[] t = TALLY.computeIfAbsent(test, k -> new int[8]);
         var problems = new ArrayList<String>();
         int edits = 0, equal = 0, refuseMore = 0, aikenAccepts = 0, unclassified = 0;   // #265 C191: both directions counted
-        int crossedCases = 0, offLedgerRefusals = 0;
+        int crossedCases = 0, offLedgerRefusals = 0, offLedgerTraces = 0;
         // #253 r6 (the coordinator's ruling): rule 8's trace comparison needs a ledger-shaped base (the script info at the
         // ledger's arity; a spend's datum argument the spent input's datum). Another base is counted and printed, and its
         // edits keep the verdict comparison only.
         String offLedger = offLedger(ctx, julc);
         // The pair is of one build identity ({@link #LAST}): its traces compare.
-        boolean traces = offLedger == null;
+        boolean baseTraces = offLedger == null;
         int[] tt = TRACE_TALLY.computeIfAbsent(test, k -> new int[3]);
         synchronized (tt) {
-            if (traces) tt[0]++; else tt[1]++;
+            if (baseTraces) tt[0]++; else tt[1]++;
         }
         if (offLedger != null) OFF_LEDGER.add(test.replaceAll(".*\\.", "") + " [" + arm + "]: " + offLedger);
         // The base's identity (its full digest) and build (the pair's trace setting), for the off-ledger refusal pins.
         String base = org.julclang.state.testkit.DataKey.digest(ctx);
         Boolean tracedBuild = tracedOf(julc);
         String build = Boolean.TRUE.equals(tracedBuild) ? "traced" : "default";
-        if (traces) {
+        {
+            // #253 r8 (ADR-0026 r36/r37 rule 8, F61): the base's complete traces are compared on a ledger base, and on an
+            // off-ledger one where both accept (an off-ledger base both refuse with other traces is pinned below, per edit).
             EvalResult jb = params == null ? ValidatorTest.evaluate(julc, ctx) : ValidatorTest.evaluate(julc, params, ctx);
             EvalResult ab = params == null ? ValidatorTest.evaluate(aiken, ctx) : ValidatorTest.evaluate(aiken, params, ctx);
-            String d = traceDifference(jb, ab);
-            if (d != null) problems.add(test.replaceAll(".*\\.", "") + " [" + arm + "] [base]: " + d);
+            String d = baseTraces || jb.isSuccess() && ab.isSuccess() ? traceDifference(jb, ab) : null;
+            if (d != null) problems.add(test.replaceAll(".*\\.", "") + " [" + arm + "] [base]: " + d + (baseTraces ? "" : " (an off-ledger base: " + offLedger + ")"));
         }
         var variants = new ArrayList<>(RawContexts.variants(ctx));
         variants.addAll(RawContextsExtra.variants(ctx));   // the families #244's review r3 found unreached (C14, C15)
@@ -349,13 +403,45 @@ final class AikenRawContextGate {
             AikenMutants.recordRaw(aiken, params, e, v.name());
             edits++;
             String what = test.replaceAll(".*\\.", "") + " [" + arm + "] [" + v.list() + ": " + v.name() + "]";
+            // #253 r8 (ADR-0026 r36/r37 rule 8, F61): off-ledger is decided on every evaluated context (the closed list): an
+            // edit of an off-ledger base that removes its reason is judged as a ledger context, an edit that brings one is an
+            // off-ledger context. On one, the verdicts are compared, and the complete traces where both accept; an Aiken-only
+            // refusal and a both-refuse trace difference are pinned per occurrence, never classified.
+            // #253 r8 F70: a spent-input twin's label says what its edit did to the datum argument, on this very context.
+            String label = org.julclang.state.testkit.RawInner.labelProblem(v.name(), ctx, e);
+            if (label != null) problems.add(what + ": " + label);
+            if (label == null && org.julclang.state.testkit.RawInner.INNER.matcher(v.name()).matches() && v.name().endsWith(")")) LABELS_CHECKED.add(test + "\t" + v.name().replaceAll(".*\\(", "("));
+            String offEdit = offLedger(e, julc);
+            boolean traces = offEdit == null;
+            if (offEdit != null) {
+                if (j && a) {
+                    String d = traceDifference(jr, ar);
+                    if (d != null) problems.add(what + ": " + d + " (an off-ledger context: " + offEdit + ")");
+                    equal++;
+                } else if (a) {
+                    aikenAccepts++;
+                    problems.add(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (I2, on an off-ledger context: " + offEdit + "; JuLC: "
+                            + (jr instanceof EvalResult.Failure f ? f.error() + ", traces " + f.traces() : jr) + ")");
+                } else if (j) {
+                    offLedgerRefusals++;
+                    OFF_LEDGER_REFUSALS.add(String.join("\t", test.replaceAll(".*\\.", ""), build, arm, base, v.list() + ": " + v.name()));
+                } else {
+                    equal++;
+                    if (traceDifference(jr, ar) != null) {
+                        offLedgerTraces++;
+                        OFF_LEDGER_REFUSALS.add(String.join("\t", test.replaceAll(".*\\.", ""), build, arm, base, v.list() + ": " + v.name(),
+                                org.julclang.state.testkit.OffLedgerEdits.TRACES, String.valueOf(ar.traces()), String.valueOf(jr.traces())));
+                    }
+                }
+                continue;
+            }
             if (j == a) {
                 equal++;
                 // #253 r6 (#262 C324): equal verdicts need equal complete ordered trace lists, accepted or refused.
                 String d = traces ? traceDifference(jr, ar) : null;
                 String x = d == null || j ? null : crossed(v, ctx, julc, aiken, params, refuseMoreClass(v, ctx, julc, params), ar.traces(), jr.traces());
                 if (x != null && x.endsWith(org.julclang.state.testkit.RawI8.HANDLER_REQUIRE)) {
-                    // #253 r7 (2a, pending ADR r35 review): a crossed case through the handler's own require: pinned per occurrence.
+                    // #253 r7 (2a; confirmed by ADR r36 review F65): a crossed case through the handler's own require: pinned per occurrence.
                     CROSSED_REQUIRE.add(String.join("\t", test.replaceAll(".*\\.", ""), build, arm, base, v.list() + ": " + v.name(), String.valueOf(jr.traces())));
                 }
                 if (x != null) {
@@ -369,14 +455,8 @@ final class AikenRawContextGate {
                 }
             } else if (a) {
                 aikenAccepts++;
-                problems.add(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (I2" + (offLedger == null ? "" : ", on an off-ledger base")
+                problems.add(what + ": the Aiken validator ACCEPTS what the JuLC validator refuses (I2" + (offLedger == null ? "" : ", an edit of an off-ledger base")
                         + "; JuLC: " + (jr instanceof EvalResult.Failure f ? f.error() + ", traces " + f.traces() : jr) + ")");
-            } else if (offLedger != null) {
-                // #253 r7 (the coordinator's ruling (A), as the legs since #245 r7): on a base the ledger could not build, an
-                // Aiken-only refusal is counted and pinned (per test, base and build: every occurrence), never classified
-                // and never admitted.
-                offLedgerRefusals++;
-                OFF_LEDGER_REFUSALS.add(String.join("\t", test.replaceAll(".*\\.", ""), build, arm, base, v.list() + ": " + v.name()));
             } else if (refuseMoreClass(v, ctx, julc, params) != null && refusedAtEntry(v, ctx, julc, params, refuseMoreClass(v, ctx, julc, params), ar.traces())) {
                 refuseMore++;
             } else {
@@ -393,6 +473,7 @@ final class AikenRawContextGate {
             t[4] += aikenAccepts;
             t[5] += unclassified;
             t[6] += offLedgerRefusals;
+            t[7] += offLedgerTraces;
         }
         if (problems.isEmpty()) return;
         // #253 r7 (the coordinator's ruling (A), item 4): in a class the gate reports on (Ran), every base is processed and
@@ -497,11 +578,15 @@ final class AikenRawContextGate {
     static final List<String> OFF_LEDGER = Collections.synchronizedList(new ArrayList<>());
 
     /**
-     * #253 r7 (the coordinator's ruling (A)): every Aiken-only refusal on an off-ledger base, one row per occurrence: test,
-     * build, arm, the base's digest ({@code DataKey.digest}), the edit. Pinned exactly (a multiset) in
-     * {@code aiken-gate-offledger.tsv}.
+     * #253 r7 (the coordinator's ruling (A)), r8 (ADR-0026 r36/r37 rule 8, F61): every Aiken-only refusal on an off-ledger
+     * context (each edit decided), one row per occurrence: test, build, arm, the base's digest ({@code DataKey.digest}), the
+     * edit; and every both-refuse trace difference on one, the same with the kind and both trace lists (Aiken's, JuLC's).
+     * Pinned exactly (a multiset) in {@code aiken-gate-offledger.tsv}.
      */
     static final List<String> OFF_LEDGER_REFUSALS = Collections.synchronizedList(new ArrayList<>());
+
+    /** #253 r8 F70: the spent-input twins whose label was checked against their edit, by test and label. */
+    static final Set<String> LABELS_CHECKED = ConcurrentHashMap.newKeySet();
 
     /** #253 r7: the problems of a class the gate reports on (Ran), listed together after its tests. */
     static final Map<String, List<String>> PROBLEMS = new ConcurrentHashMap<>();
@@ -556,7 +641,7 @@ final class AikenRawContextGate {
     }
 
     /**
-     * #253 r7 (2a, pending ADR r35 review): every crossed case admitted through a purpose handler's own require key, one row
+     * #253 r7 (2a; confirmed by ADR r36 review F65): every crossed case admitted through a purpose handler's own require key, one row
      * per occurrence: test, build, arm, the base's digest, the edit, JuLC's traces. Pinned exactly (a multiset) in
      * {@code aiken-gate-crossed-require.tsv}.
      */
@@ -655,7 +740,7 @@ final class AikenRawContextGate {
             System.out.println("[aiken raw] " + name.replaceAll(".*\\.", "") + ": " + t[1] + " edited contexts over " + t[0]
                     + " arms; " + t[2] + " equal, " + t[3] + " refused by Aiken alone in a D12 refuse-more class, " + t[5]
                     + " refused by it alone outside them, " + t[4] + " accepted by it alone, " + t[6]
-                    + " refused by it alone on off-ledger bases (pinned)");
+                    + " refused by it alone on off-ledger contexts (pinned), " + t[7] + " both-refuse trace differences on off-ledger contexts (pinned)");
             int[] tt = TRACE_TALLY.getOrDefault(name, new int[3]);
             System.out.println("[aiken raw] " + name.replaceAll(".*\\.", "") + ": complete trace lists compared on " + tt[0] + " ledger-shaped bases ("
                     + tt[1] + " off-ledger bases, verdicts only); " + tt[2] + " both-refuse differences admitted as D12 crossed cases (RawI8.exception)");
@@ -673,8 +758,10 @@ final class AikenRawContextGate {
                 rows = OFF_LEDGER_REFUSALS.stream().filter(x -> x.startsWith(simple + "\t")).sorted().toList();
             }
             rows.forEach(x -> System.out.println("[aiken raw]   OFF-LEDGER REFUSAL PIN\t" + x));
+            new java.util.TreeSet<>(LABELS_CHECKED).stream().filter(x -> x.startsWith(name + "\t"))
+                    .forEach(x -> System.out.println("[aiken raw]   F70 LABEL CHECKED " + x.substring(name.length() + 1)));
             failures.addAll(offLedgerRefusalProblems(simple, rows, offLedgerRefusalPins(simple)));
-            // #253 r7 (2a, pending ADR r35 review): class 4's crossed cases through a handler's require, every occurrence pinned.
+            // #253 r7 (2a; confirmed by ADR r36 review F65): class 4's crossed cases through a handler's require, every occurrence pinned.
             List<String> required;
             synchronized (CROSSED_REQUIRE) {
                 required = CROSSED_REQUIRE.stream().filter(x -> x.startsWith(simple + "\t")).sorted().toList();

@@ -39,6 +39,7 @@ the native pass's tests passed with none failed, aborted or skipped, and its tot
 With --milestone-exit (F22): no pending list (`d10-pending*.txt`, anywhere but build and node_modules) has an entry.
 
     check-aiken-parity.py [--traced] [--no-mutants] [--m2 | --m1] [--root DIR]
+    check-aiken-parity.py --leg [--traced] [--root DIR]   (aikenLegTest; --traced: the -Pjoust.traces run)
     check-aiken-parity.py --milestone-exit [--root DIR]
     check-aiken-parity.py --leg [--root DIR]
     check-aiken-parity.py --five-way [--root DIR]
@@ -164,10 +165,22 @@ def suites(directory):
         name = root.get('name')
         if name in out:
             raise ValueError(f"{name} is reported twice ({f})")
-        skipped = [case.get('name') for case in root.iter('testcase') if case.find('skipped') is not None]
-        out[name] = (int(root.get('tests')), int(root.get('failures')) + int(root.get('errors')), skipped,
-                     ''.join(e.text or '' for e in root.iter('system-out')))
+        cases = list(root.iter('testcase'))
+        skipped = [case.get('name') for case in cases if case.find('skipped') is not None]
+        failing = [case for case in cases if case.find('failure') is not None or case.find('error') is not None]
+        tests, failures = int(root.get('tests')), int(root.get('failures')) + int(root.get('errors'))
+        # #253 r8 C348: the suite's counters are the testcase elements' (a report whose counts and cases disagree is
+        # never trusted): tests, skipped, failures and errors.
+        if tests != len(cases) or int(root.get('skipped') or 0) != len(skipped) or failures != len(failing):
+            raise ValueError(f"{name}: the counters (tests {tests}, skipped {root.get('skipped')}, failed {failures}) are not its"
+                             f" {len(cases)} testcase elements ({len(skipped)} skipped, {len(failing)} failed) ({f})")
+        out[name] = (tests, failures, skipped, ''.join(e.text or '' for e in root.iter('system-out')))
+        CASES[name] = [case.get('name') for case in cases]
     return out
+
+
+# #253 r8 C348: each suite's testcase names, in report order (filled by suites()).
+CASES = {}
 
 
 def simple(fqcn):
@@ -540,8 +553,9 @@ def check_five_way(root):
                       f" ({accepted} accepted, {refused} refused), {vectors} ill-typed vectors; corpus parity {sorted(levels)}")
 
 
-def check_leg(root):
-    """The problems of julc-state-toolchain's aikenLegTest run, and a one-line summary."""
+def check_leg(root, traced=False):
+    """The problems of julc-state-toolchain's aikenLegTest run, and a one-line summary. #253 r8: with traced, the run must
+    have compared the traced builds (-Pjoust.traces), else the default ones; the leg's own line says which."""
     try:
         s = suites(os.path.join(root, 'julc-state-toolchain/build/test-results/aikenLegTest'))
     except ValueError as e:
@@ -571,6 +585,11 @@ def check_leg(root):
         problems.append("AikenLegPairingTest did not run in aikenLegTest (no results)")
     elif pairing[0] == 0 or pairing[1] or pairing[2]:
         problems.append(f"AikenLegPairingTest: {pairing[0]} tests, {pairing[1]} failed, {len(pairing[2])} skipped")
+    build = 'traced' if traced else 'default'
+    builds = set(re.findall(r'\[aiken leg\] I8 against the JVM \(#245 C85, (\w+) build\)', out))
+    if builds != {build}:
+        problems.append(f"the leg compared the {', '.join(sorted(builds)) or 'no'} build(s), not the {build} one"
+                        + (" (-Pjoust.traces)" if traced else ""))
     ran = re.search(r'\[aiken leg\] (\d+) four-way tests passed, (\d+) failed, (\d+) aborted, (\d+) skipped', out)
     if not ran:
         problems.append("the four-way summary is missing")
@@ -591,7 +610,7 @@ def check_leg(root):
     raw_problems, raw_summary = check_raw(out, 'leg')
     problems += raw_problems
     problems += check_untranslated(out, 'leg')
-    return problems, (f"aikenLegTest: {tests} tests, {failed} failed, {len(skipped)} skipped; {contexts} contexts on the Aiken leg; "
+    return problems, (f"aikenLegTest ({build} build): {tests} tests, {failed} failed, {len(skipped)} skipped; {contexts} contexts on the Aiken leg; "
                       + raw_summary)
 
 
@@ -721,13 +740,15 @@ def check_milestone(root, m, traced):
             problems.append(f"{m} {c}: {n} contexts, {mm} mismatches on the Aiken leg")
     # #262 r5 C350: the whole RULE 8 line, its refuse-more count and its class section included (each class "name=count",
     # their sum the count; "{}" only for none), and its edits the sum of the paired, vacuous, unpaired and untranslated.
+    # #262 r9 (after #253 r8's per-context off-ledger, F61): and of the off-ledger contexts and the edits of off-ledger bases.
     rule8 = milestone_line(leg_out, rf'^\s*{tag} RULE 8 m\d+:', rf'\s*{tag} RULE 8 {m}: (\d+) bases \((\d+) distinct jointly accepted contexts,'
                            rf' (\d+) arms; the mutation runs (\d+) per arm\), (\d+) edits: (\d+) paired, (\d+) vacuous, (\d+) unpaired,'
-                           rf' (\d+) untranslated; refuse-more (\d+) by class \{{(.*)\}}\s*$',
+                           rf' (\d+) untranslated, (\d+) off-ledger contexts, (\d+) edits of off-ledger bases; refuse-more (\d+) by class \{{(.*)\}}\s*$',
                            f"the {m} rule 8 line (RULE 8 {m})", problems)
     edits, rule8_paired, rule8_refuse_more, rule8_arms = 0, None, None, None
     if rule8:
-        bases, distinct, arms, runs, edits, paired, vacuous, unpaired, untranslated, refuse_more = (int(rule8.group(i)) for i in range(1, 11))
+        bases, distinct, arms, runs, edits, paired, vacuous, unpaired, untranslated, off_contexts, off_bases, refuse_more = \
+            (int(rule8.group(i)) for i in range(1, 13))
         rule8_paired, rule8_refuse_more, rule8_arms = paired, refuse_more, arms
         if bases == 0 or arms == 0 or runs == 0 or edits == 0 or paired == 0 or untranslated:
             problems.append(f"{m} rule 8: {bases} bases, {arms} arms, {runs} mutation runs per arm, {edits} edits, {paired} paired,"
@@ -738,13 +759,27 @@ def check_milestone(root, m, traced):
             problems.append(f"{m} rule 8: {distinct} distinct jointly accepted contexts of {bases} bases")
         if refuse_more > paired:
             problems.append(f"{m} rule 8: refuse-more {refuse_more} exceeds the {paired} paired edits")
-        if paired + vacuous + unpaired + untranslated != edits:
-            problems.append(f"{m} rule 8: {edits} edits, but {paired} paired + {vacuous} vacuous + {unpaired} unpaired + {untranslated} untranslated")
-        by_class = rule8_classes(rule8.group(11))
+        if paired + vacuous + unpaired + untranslated + off_contexts + off_bases != edits:
+            problems.append(f"{m} rule 8: {edits} edits, but {paired} paired + {vacuous} vacuous + {unpaired} unpaired + {untranslated} untranslated"
+                            f" + {off_contexts} off-ledger contexts + {off_bases} edits of off-ledger bases")
+        by_class = rule8_classes(rule8.group(13))
         if by_class is None:
-            problems.append(f"{m} rule 8: a malformed or repeated class entry: {{{rule8.group(11)[:300]}}}")
+            problems.append(f"{m} rule 8: a malformed or repeated class entry: {{{rule8.group(13)[:300]}}}")
         elif sum(by_class) != refuse_more or any(n == 0 for n in by_class):
             problems.append(f"{m} rule 8: refuse-more {refuse_more}, but its classes count {by_class}")
+    # #262 r9 (after #253 r8's per-context off-ledger, F61): the off-ledger context gate's line (AikenLeg.offLedgerContextGate
+    # on M4, its M3 twin), printed once: its evaluated edits and its edits of off-ledger bases those of the RULE 8 line, its
+    # pinned occurrences the printed pin rows. A leg that drops the gate drops the line.
+    off = milestone_line(leg_out, rf'^\s*{tag} off-ledger contexts:',
+                         rf'\s*{tag} off-ledger contexts: (\d+) evaluated edits over (\d+) arms, (\d+) pinned occurrences; (\d+) edits of an'
+                         rf' off-ledger base judged as ledger contexts\s*$', f"the {m} off-ledger context gate line", problems)
+    if off and rule8:
+        if int(off.group(1)) != off_contexts or int(off.group(4)) != off_bases:
+            problems.append(f"{m} off-ledger contexts: {off.group(1)} evaluated and {off.group(4)} edits of off-ledger bases, but RULE 8 counts"
+                            f" {off_contexts} and {off_bases}")
+        pin_rows = len(re.findall(rf'^\s*{tag}   OFF-LEDGER CONTEXT PIN\t', leg_out, re.M))
+        if int(off.group(3)) != pin_rows:
+            problems.append(f"{m} off-ledger contexts: {off.group(3)} pinned occurrences, {pin_rows} pin rows printed")
     # #262 r5 C350: the totals line's candidates are every "rule 8: <number> edited" line (a truncated one too); on M4 the
     # separate "rule 8: <number> edits both refuse" line is its own summary; any other "rule 8: <number>" line is unknown.
     # r6 C353: and every "rule 8:" line naming "edited contexts" (or, on M4, "both refuse") anywhere, so a copy with its
@@ -956,10 +991,15 @@ def check_junit(directory, cls, expected):
     if len(hits) != 1:
         return [f"{cls}: {len(hits)} reports in {directory}, not one"], f"{cls}: no report"
     tests, failed, skipped, _ = s[hits[0]]
+    names = CASES.get(hits[0], [])
     problems = []
-    if tests != expected or failed or skipped:
-        problems.append(f"{cls}: {tests} tests ({expected} expected), {failed} failed, {len(skipped)} skipped")
-    return problems, f"{cls}: {tests} tests, {failed} failed, {len(skipped)} skipped"
+    if tests != expected or len(names) != expected or failed or skipped:
+        problems.append(f"{cls}: {tests} tests, {len(names)} testcase elements ({expected} expected), {failed} failed, {len(skipped)} skipped")
+    # #253 r8 C348: every case once (a duplicated testcase never stands in for a missing one).
+    dupes = sorted({n for n in names if names.count(n) > 1})
+    if dupes:
+        problems.append(f"{cls}: duplicate testcase elements {dupes}")
+    return problems, f"{cls}: {tests} tests, {len(names)} cases, {failed} failed, {len(skipped)} skipped"
 
 
 def check_milestone_exit(root):
@@ -981,7 +1021,7 @@ def main(argv):
     if '--milestone-exit' in argv:
         problems, summary = check_milestone_exit(root)
     elif '--leg' in argv:
-        problems, summary = check_leg(root)
+        problems, summary = check_leg(root, traced='--traced' in argv)
     elif '--five-way' in argv:
         problems, summary = check_five_way(root)
     elif '--junit' in argv:
