@@ -56,7 +56,10 @@ public final class LedgerShape {
      * "attack ledgerImpossible (VECTOR): ...").
      */
     public static String offLedger(JsonNode description, PlutusData context) {
-        String off = unmintable(description, context);
+        // #253 r8 (ADR-0026 r36/r37 D10 rule 8, F61): the closed list, decided on every evaluated context: (b) and (c), the
+        // script info's arity and a spend's datum argument (scriptInfo), then (a), an unmintable own-policy name.
+        String off = scriptInfo(context);
+        if (off == null) off = unmintable(description, context);
         String attack = ATTACK.get();
         if (off == null || attack == null) return off;
         return "attack " + attack + (attack.equals("otherKind") ? " on a contract with no owned type" : "") + ": " + off;
@@ -157,10 +160,13 @@ public final class LedgerShape {
         Mintable m = Mintable.of(description);
         byte[] own = ownPolicy(context);
         if (m == null || own == null) return out;
-        var info = (ConstrData) ((ConstrData) context).fields().get(0);
+        // #253 r8: decided on every evaluated context, an edited one included: a tx info or list that is no such data holds
+        // no token to judge (never a crash).
+        if (!(((ConstrData) context).fields().get(0) instanceof ConstrData info)) return out;
         String[] lists = {"inputs", "reference inputs", "outputs"};
         for (int l = 0; l < lists.length; l++) {
-            List<PlutusData> xs = ((ListData) info.fields().get(l)).items();
+            if (info.fields().size() <= l || !(info.fields().get(l) instanceof ListData list)) continue;
+            List<PlutusData> xs = list.items();
             for (int i = 0; i < xs.size(); i++) {
                 // #253 r7 (2c, the coordinator's approval): a malformed entry (an input or reference input that is no
                 // TxInInfo of two fields, as a one-field TxInInfo) holds no token to judge: skipped, never a crash.
@@ -210,13 +216,16 @@ public final class LedgerShape {
         if (at < 0) return "a spend of no input";
         var info = (ConstrData) sc.fields().get(0);
         var in = (ConstrData) ((ListData) info.fields().get(0)).items().get(at);
-        var o = (ConstrData) in.fields().get(1);
+        // #253 r8: an edited context may hold anything there (decided on every evaluated context): a resolved output that is
+        // no TxOut has no output datum.
+        if (!(in.fields().get(1) instanceof ConstrData o) || o.fields().size() < 3) return "the spent input's datum is not an output datum";
         PlutusData datumArg = si.fields().get(1);
         if (!(o.fields().get(2) instanceof ConstrData od)) return "the spent input's datum is not an output datum";
+        if (od.constructorTag().signum() < 0 || od.constructorTag().compareTo(BigInteger.TWO) > 0) return "the spent input's datum is not an output datum";
         boolean ok = switch (od.constructorTag().intValue()) {
-            case 0 -> datumArg instanceof ConstrData a && a.constructorTag().equals(BigInteger.ONE) && a.fields().isEmpty();
-            case 1 -> datumArg instanceof ConstrData a && a.constructorTag().signum() == 0 && a.fields().size() == 1;
-            case 2 -> datumArg instanceof ConstrData a && a.constructorTag().signum() == 0 && a.fields().size() == 1
+            case 0 -> od.fields().isEmpty() && datumArg instanceof ConstrData a && a.constructorTag().equals(BigInteger.ONE) && a.fields().isEmpty();
+            case 1 -> od.fields().size() == 1 && datumArg instanceof ConstrData a && a.constructorTag().signum() == 0 && a.fields().size() == 1;
+            case 2 -> od.fields().size() == 1 && datumArg instanceof ConstrData a && a.constructorTag().signum() == 0 && a.fields().size() == 1
                     && RawTranslation.same(a.fields().get(0), od.fields().get(0));
             default -> false;
         };

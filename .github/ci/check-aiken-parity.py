@@ -32,6 +32,7 @@ the four-way leg's lines. Rule 9 (the static reader allow-list): its line is the
 With --milestone-exit (F22): no pending list (`d10-pending*.txt`, anywhere but build and node_modules) has an entry.
 
     check-aiken-parity.py [--traced] [--no-mutants] [--m2 | --m1] [--root DIR]
+    check-aiken-parity.py --leg [--traced] [--root DIR]   (aikenLegTest; --traced: the -Pjoust.traces run)
     check-aiken-parity.py --milestone-exit [--root DIR]
     check-aiken-parity.py --leg [--root DIR]
     check-aiken-parity.py --five-way [--root DIR]
@@ -152,10 +153,22 @@ def suites(directory):
         name = root.get('name')
         if name in out:
             raise ValueError(f"{name} is reported twice ({f})")
-        skipped = [case.get('name') for case in root.iter('testcase') if case.find('skipped') is not None]
-        out[name] = (int(root.get('tests')), int(root.get('failures')) + int(root.get('errors')), skipped,
-                     ''.join(e.text or '' for e in root.iter('system-out')))
+        cases = list(root.iter('testcase'))
+        skipped = [case.get('name') for case in cases if case.find('skipped') is not None]
+        failing = [case for case in cases if case.find('failure') is not None or case.find('error') is not None]
+        tests, failures = int(root.get('tests')), int(root.get('failures')) + int(root.get('errors'))
+        # #253 r8 C348: the suite's counters are the testcase elements' (a report whose counts and cases disagree is
+        # never trusted): tests, skipped, failures and errors.
+        if tests != len(cases) or int(root.get('skipped') or 0) != len(skipped) or failures != len(failing):
+            raise ValueError(f"{name}: the counters (tests {tests}, skipped {root.get('skipped')}, failed {failures}) are not its"
+                             f" {len(cases)} testcase elements ({len(skipped)} skipped, {len(failing)} failed) ({f})")
+        out[name] = (tests, failures, skipped, ''.join(e.text or '' for e in root.iter('system-out')))
+        CASES[name] = [case.get('name') for case in cases]
     return out
+
+
+# #253 r8 C348: each suite's testcase names, in report order (filled by suites()).
+CASES = {}
 
 
 def simple(fqcn):
@@ -524,8 +537,9 @@ def check_five_way(root):
                       f" ({accepted} accepted, {refused} refused), {vectors} ill-typed vectors; corpus parity {sorted(levels)}")
 
 
-def check_leg(root):
-    """The problems of julc-state-toolchain's aikenLegTest run, and a one-line summary."""
+def check_leg(root, traced=False):
+    """The problems of julc-state-toolchain's aikenLegTest run, and a one-line summary. #253 r8: with traced, the run must
+    have compared the traced builds (-Pjoust.traces), else the default ones; the leg's own line says which."""
     try:
         s = suites(os.path.join(root, 'julc-state-toolchain/build/test-results/aikenLegTest'))
     except ValueError as e:
@@ -555,6 +569,11 @@ def check_leg(root):
         problems.append("AikenLegPairingTest did not run in aikenLegTest (no results)")
     elif pairing[0] == 0 or pairing[1] or pairing[2]:
         problems.append(f"AikenLegPairingTest: {pairing[0]} tests, {pairing[1]} failed, {len(pairing[2])} skipped")
+    build = 'traced' if traced else 'default'
+    builds = set(re.findall(r'\[aiken leg\] I8 against the JVM \(#245 C85, (\w+) build\)', out))
+    if builds != {build}:
+        problems.append(f"the leg compared the {', '.join(sorted(builds)) or 'no'} build(s), not the {build} one"
+                        + (" (-Pjoust.traces)" if traced else ""))
     ran = re.search(r'\[aiken leg\] (\d+) four-way tests passed, (\d+) failed, (\d+) aborted, (\d+) skipped', out)
     if not ran:
         problems.append("the four-way summary is missing")
@@ -575,7 +594,7 @@ def check_leg(root):
     raw_problems, raw_summary = check_raw(out, 'leg')
     problems += raw_problems
     problems += check_untranslated(out, 'leg')
-    return problems, (f"aikenLegTest: {tests} tests, {failed} failed, {len(skipped)} skipped; {contexts} contexts on the Aiken leg; "
+    return problems, (f"aikenLegTest ({build} build): {tests} tests, {failed} failed, {len(skipped)} skipped; {contexts} contexts on the Aiken leg; "
                       + raw_summary)
 
 
@@ -696,10 +715,15 @@ def check_junit(directory, cls, expected):
     if len(hits) != 1:
         return [f"{cls}: {len(hits)} reports in {directory}, not one"], f"{cls}: no report"
     tests, failed, skipped, _ = s[hits[0]]
+    names = CASES.get(hits[0], [])
     problems = []
-    if tests != expected or failed or skipped:
-        problems.append(f"{cls}: {tests} tests ({expected} expected), {failed} failed, {len(skipped)} skipped")
-    return problems, f"{cls}: {tests} tests, {failed} failed, {len(skipped)} skipped"
+    if tests != expected or len(names) != expected or failed or skipped:
+        problems.append(f"{cls}: {tests} tests, {len(names)} testcase elements ({expected} expected), {failed} failed, {len(skipped)} skipped")
+    # #253 r8 C348: every case once (a duplicated testcase never stands in for a missing one).
+    dupes = sorted({n for n in names if names.count(n) > 1})
+    if dupes:
+        problems.append(f"{cls}: duplicate testcase elements {dupes}")
+    return problems, f"{cls}: {tests} tests, {len(names)} cases, {failed} failed, {len(skipped)} skipped"
 
 
 def check_milestone_exit(root):
@@ -721,7 +745,7 @@ def main(argv):
     if '--milestone-exit' in argv:
         problems, summary = check_milestone_exit(root)
     elif '--leg' in argv:
-        problems, summary = check_leg(root)
+        problems, summary = check_leg(root, traced='--traced' in argv)
     elif '--five-way' in argv:
         problems, summary = check_five_way(root)
     elif '--junit' in argv:

@@ -54,7 +54,9 @@ SITES = '[aiken parity] I8 sites: 900 traced refusals tied to their one .jsc sit
 
 def suite(directory, name, tests=1, failures=0, skipped=0, out='', file=None, cases=None):
     if cases is None:
-        cases = ''.join(f'<testcase name="t{i}">' + ('<skipped/>' if i < skipped else '') + '</testcase>' for i in range(tests))
+        # #253 r8 C348: the elements agree with the counters (skipped first, then the failed ones).
+        cases = ''.join(f'<testcase name="t{i}">' + ('<skipped/>' if i < skipped else '<failure/>' if i < skipped + failures else '')
+                        + '</testcase>' for i in range(tests))
     else:   # cases: name -> 'ran', 'skipped' or 'failed'
         tests, skipped = len(cases), sum(1 for v in cases.values() if v == 'skipped')
         failures = sum(1 for v in cases.values() if v == 'failed')
@@ -347,9 +349,10 @@ class LegTest(unittest.TestCase):
     OUT = '[aiken leg] 25 four-way tests passed, 0 failed, 0 aborted, 0 skipped\n' + ''.join(
         f'[aiken leg]   {c}: 50 contexts, each on both validators (20 accepted, 30 refused; 0 out of ledger order, evaluated'
         f' as given), mismatches 0\n' for c in sorted(check.LEG_CONTRACTS)) + raw('leg') \
-        + '[aiken leg] untranslated: 0 contexts skipped (retarget refuses them)\n'
+        + '[aiken leg] untranslated: 0 contexts skipped (retarget refuses them)\n' \
+        + '[aiken leg] I8 against the JVM (#245 C85, default build): 3 calls refused by a require on the JVM\n'
 
-    def leg(self, out=OUT, parity={}, spread=True, spread_kw=None, pairing=True, pairing_kw=None, **kw):
+    def leg(self, out=OUT, parity={}, spread=True, spread_kw=None, pairing=True, pairing_kw=None, traced=False, **kw):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root) / 'julc-state-toolchain/build/test-results/aikenLegTest'
             d.mkdir(parents=True)
@@ -361,7 +364,15 @@ class LegTest(unittest.TestCase):
                 suite(d, 'state.toolchain.AikenSpreadOrderTest', out='', **(spread_kw or {}))
             if pairing:
                 suite(d, 'state.toolchain.AikenLegPairingTest', out='', tests=3, **(pairing_kw or {}))
-            return check.check_leg(root)[0]
+            return check.check_leg(root, traced=traced)[0]
+
+    def test_r8_theLegsBuild_mustBeTheOneChecked(self):
+        # #253 r8: --leg --traced checks the -Pjoust.traces run; a default run under it (or no build line) fails, and back.
+        self.assertTrue(any('not the traced one' in p for p in self.leg(traced=True)))
+        traced = self.OUT.replace('default build)', 'traced build)')
+        self.assertEqual([], self.leg(out=traced, traced=True))
+        self.assertTrue(any('not the default one' in p for p in self.leg(out=traced)))
+        self.assertTrue(any('the no build(s)' in p for p in self.leg(out=self.OUT.replace('#245 C85', '#0'))))
 
     def test_theSpreadPin_mustRunInTheLegTask_withNoSkipOrFailure(self):
         # #234 D61: AikenSpreadOrderTest runs with the pinned compiler required, every test passing.
@@ -517,6 +528,41 @@ class JunitTest(unittest.TestCase):
 
     def test_aFailure_fails(self):
         self.assertTrue(self.junit(tests=3, failures=1)[0])
+
+    def raw(self, xml, expected=3):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'TEST-org.julclang.state.toolchain.AikenLegGeneratedRawTest.xml').write_text(xml)
+            return check.check_junit(d, 'AikenLegGeneratedRawTest', expected)
+
+    HEAD = '<testsuite name="org.julclang.state.toolchain.AikenLegGeneratedRawTest" '
+
+    def test_allSkipped_fails(self):
+        # #253 r8 C348 (Codex): tests="3" skipped="3" passed before.
+        cases = ''.join(f'<testcase name="t{i}"><skipped/></testcase>' for i in range(3))
+        self.assertTrue(self.raw(self.HEAD + f'tests="3" skipped="3" failures="0" errors="0">{cases}</testsuite>')[0])
+        plain = ''.join(f'<testcase name="t{i}"/>' for i in range(3))
+        self.assertTrue(self.raw(self.HEAD + f'tests="3" skipped="3" failures="0" errors="0">{plain}</testsuite>')[0], 'the counter says skipped')
+
+    def test_noTestcaseElements_fails(self):
+        # #253 r8 C348 (Codex): skipped="0" with no testcase elements passed before.
+        self.assertTrue(self.raw(self.HEAD + 'tests="3" skipped="0" failures="0" errors="0"></testsuite>')[0])
+
+    def test_aSkipTheCounterHides_fails(self):
+        cases = '<testcase name="a"/><testcase name="b"/><testcase name="c"><skipped/></testcase>'
+        self.assertTrue(self.raw(self.HEAD + f'tests="3" skipped="0" failures="0" errors="0">{cases}</testsuite>')[0])
+
+    def test_aFailureTheCounterHides_fails(self):
+        cases = '<testcase name="a"/><testcase name="b"/><testcase name="c"><failure/></testcase>'
+        self.assertTrue(self.raw(self.HEAD + f'tests="3" skipped="0" failures="0" errors="0">{cases}</testsuite>')[0])
+
+    def test_aDuplicateCase_fails(self):
+        cases = '<testcase name="a"/><testcase name="a"/><testcase name="c"/>'
+        self.assertTrue(self.raw(self.HEAD + f'tests="3" skipped="0" failures="0" errors="0">{cases}</testsuite>')[0])
+
+    def test_completeRaw_passes(self):
+        cases = '<testcase name="a"/><testcase name="b"/><testcase name="c"/>'
+        problems, summary = self.raw(self.HEAD + f'tests="3" skipped="0" failures="0" errors="0">{cases}</testsuite>')
+        self.assertEqual([], problems, summary)
 
 
 class FiveWayTest(unittest.TestCase):

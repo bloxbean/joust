@@ -214,6 +214,16 @@ class AikenLegM3FourWayTest {
             AikenLeg.offLedgerRows("m3").forEach(r -> System.out.println("[aiken leg m3]   OFF-LEDGER PIN\t" + r));
             new java.util.TreeSet<>(AikenLeg.OFF_LEDGER_REFUSED).forEach(r -> System.out.println("[aiken leg m3]   OFF-LEDGER REFUSED " + r));
             gate.addAll(AikenLeg.offLedgerProblems("m3"));
+            // #253 r8 (ADR-0026 r36/r37 rule 8, F61, F63): every evaluated off-ledger context (each edit decided), its Aiken-only
+            // refusals and both-refuse trace differences pinned per occurrence; the negative-quantity contexts' count pinned.
+            System.out.println("[aiken leg m3] off-ledger contexts: " + AikenLeg.OFF_LEDGER_CONTEXTS.evaluated().values().stream().mapToInt(Integer::intValue).sum()
+                    + " evaluated edits over " + AikenLeg.OFF_LEDGER_CONTEXTS.evaluated().size() + " arms, " + AikenLeg.OFF_LEDGER_CONTEXTS.size()
+                    + " pinned occurrences; " + AikenLeg.OFF_LEDGER_LEDGER_EDITS.values().stream().mapToInt(Integer::intValue).sum()
+                    + " edits of an off-ledger base judged as ledger contexts");
+            AikenLeg.offLedgerEditRows("m3").forEach(r -> System.out.println("[aiken leg m3]   OFF-LEDGER CONTEXT PIN\t" + r));
+            gate.addAll(AikenLeg.offLedgerEditProblems("m3"));
+            System.out.println("[aiken leg m3] negative-quantity contexts: " + AikenLeg.NEGATIVE_QUANTITY.get("m3").size() + " (no base; F63)");
+            if (AikenLeg.negativeQuantityProblem("m3") != null) gate.addAll(List.of(AikenLeg.negativeQuantityProblem("m3")));
             // #245 r7 (the coordinator's ruling): every excluded name proved unmintable on both builds, the proofs pinned.
             gate.addAll(AikenLeg.mintProofs("m3", x -> System.out.println("[aiken leg m3]   " + x)));
             gate.forEach(x -> System.out.println("[aiken leg m3]   RULE 8 GATE: " + x));

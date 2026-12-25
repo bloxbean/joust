@@ -386,7 +386,7 @@ class FiveWayRegressionTest {
         // No position: the redeemer's, an output's or the params' vectors; and a spent input without the own instance token (C231).
         assertNotNull(gate("redeemer: under constructor 1", base, base, refuses(), accepts()));
         assertNotNull(gate("output 0 datum: [0] under constructor 1", base, output, refuses(), accepts()));
-        assertNotNull(gate("params: [0] under constructor 1", base, base, refuses(), accepts()));
+        assertNotNull(gate("params: [0] under constructor 1", base, base, refuses(), accepts()), "an arm with no params");
         var lovelace = spendOf(org.julclang.ledger.Value.lovelace(java.math.BigInteger.valueOf(2_000_000)));
         assertNotNull(gate("spent datum: under constructor 1", lovelace, AikenLeg.spent(lovelace, OWN_REF, STATE, bad), refuses(), accepts()),
                 "a lovelace-only spent input holds no own state");
@@ -398,45 +398,104 @@ class FiveWayRegressionTest {
         assertNotNull(gate("spent datum: under constructor 1", base, wrapper, refuses(), accepts()), "a wrapper edit");
     }
 
+    static final String CAPPED = """
+            jsc 1
+            package org.julclang.state.examples.dsl
+
+            contract Capped {
+              params { cap: Int, owner: Key }
+              state { n: Int }
+
+              init(x: Int) {
+                return { n: if x > 100 { params.cap } else { x } }
+              }
+
+              action bump() open {
+                return { n: state.n + 1 }
+              }
+            }
+            """;
+
+    static org.julclang.core.PlutusData key(int n) {
+        return org.julclang.core.PlutusData.bytes(new byte[n]);
+    }
+
+    static org.julclang.core.PlutusData ints(long n) {
+        return org.julclang.core.PlutusData.integer(java.math.BigInteger.valueOf(n));
+    }
+
     /**
-     * #253 r7 C-params (the coordinator's ruling, from #262's FiveWayFuzzTest seed-04): an init reads {@code params.cap} only
-     * on a branch it does not take; with the "params of another kind" vector JuLC accepts (it never reads the params on
-     * that path) and Aiken's entry decode of the fields the method reads refuses, untraced. D12 class 1's position, "the
-     * entry check (#params:)", admits it only on an arm whose method reads a params field (from the IR), only untraced or
-     * with exactly that arm's #params: key; another key, a method reading no params, the redeemer's and an output datum's
-     * vectors, and an Aiken-only acceptance (I2) are problems.
+     * #253 r7 C-params, r8 C345 (the coordinator's ruling, option 2; from #262's FiveWayFuzzTest seed-04): an init reads
+     * {@code params.cap} only on a branch it does not take, so JuLC accepts a params vector Aiken's entry decode refuses.
+     * D12 class 1's position, "the entry check (#params:)", admits it only on an arm whose method reads the edited field
+     * (from the IR), and only in the one form the emitted decode computes for the edit (AikenLeg.paramsExpected), never
+     * inferred from the trace: untraced at a builtin (a bare Int field of another kind; seed-04's whole replacement, at the
+     * first decode), the arm's entry key alone at a guard (a 27-byte Key), in both builds. Negatives in each build: the
+     * other form, an extra trace, another arm's key, a field the arm does not read, an Aiken-only acceptance (I2).
      */
     @org.junit.jupiter.api.Test
-    void cParams_aParamsFieldReadOnlyOnABranchNotTaken_isClass1sEntryCheck_onAnArmThatReadsParams() {
+    void cParams_theExpectedForm_isTheEmittedDecodes_inBothBuilds() throws Exception {
         var base = spendOf(instance());
         var mint0 = new org.julclang.state.testkit.RawArm("mint0", List.of(), List.of(), null, false, false, false, null, -1);
-        var reads = new AikenLeg.IllTypedArm(mint0, () -> ALL, org.julclang.state.testkit.LedgerShape.Mintable.NONE, java.util.Set.of("#params:mint0.0"));
-        var readsNone = new AikenLeg.IllTypedArm(mint0, () -> ALL, org.julclang.state.testkit.LedgerShape.Mintable.NONE);
-        String params = "params: [0] under constructor 1";
-        // The dead-branch init, both builds: the default build's refusal untraced, the traced build's the exact key.
-        assertNull(gate(reads, params, base, base, refuses(), accepts()), "untraced at the entry");
-        assertNull(gate(reads, params, base, base, refuses("#params:mint0.0"), accepts()), "the arm's own #params: key alone");
-        // Another key, a later check, the key with more after it: past the entry, problems.
-        assertNotNull(gate(reads, params, base, base, refuses("#params:spend1.0"), accepts()), "another arm's key");
-        assertNotNull(gate(reads, params, base, base, refuses("#params:mint0.1"), accepts()), "another key of the arm");
-        assertNotNull(gate(reads, params, base, base, refuses("over the cap"), accepts()), "a later require");
-        assertNotNull(gate(reads, params, base, base, refuses("#params:mint0.0", "over the cap"), accepts()), "the key and more");
-        // A method that reads no params field: no position.
-        assertNotNull(gate(readsNone, params, base, base, refuses(), accepts()), "a method reading no params");
-        assertNotNull(gate(readsNone, params, base, base, refuses("#params:mint0.0"), accepts()), "a method reading no params, with a key");
-        // The redeemer's and an output datum's vectors stay at no position, on the arm that reads params too.
-        assertNotNull(gate(reads, "redeemer: under constructor 1", base, base, refuses(), accepts()));
-        assertNotNull(gate(reads, "output 0 datum: [0] under constructor 1", base, base, refuses(), accepts()));
-        // I2: an Aiken-only acceptance is never admitted.
-        assertNotNull(gate(reads, params, base, base, accepts(), refuses()), "I2");
-        assertNotNull(gate(reads, params, base, base, accepts(), refuses("#params:mint0.0")), "I2, JuLC with the key");
-        // Both refuse: class 1 has no crossed case; equal complete traces are no problem.
-        assertNull(gate(reads, params, base, base, refuses("#params:mint0.0"), refuses("#params:mint0.0")));
-        assertNotNull(gate(reads, params, base, base, refuses(), refuses("Go: x")), "no crossed case at class 1");
-        // The unresolved arm: none.
-        var none = new AikenLeg.IllTypedArm(org.julclang.state.testkit.RawArm.NONE, () -> ALL, org.julclang.state.testkit.LedgerShape.Mintable.NONE,
-                java.util.Set.of("#params:mint0.0"));
-        assertNull(AikenLeg.paramsPosition(none, List.of()));
+        var spend1 = new org.julclang.state.testkit.RawArm("spend1", List.of(), List.of(), null, false, false, false, null, -1);
+        var capped = org.julclang.state.dsl.v2.JscV2.aikenParamsEntryPlan(org.julclang.state.dsl.v2.JscV2.lower(CAPPED, "Capped.jsc").irJson());
+        // The plan as the emitter writes it: init checks the Key it is made under, then decodes the Int it reads.
+        assertEquals(java.util.Map.of("mint0", List.of("key #params:mint0.0", "check 1 key", "decode 0 int")), capped);
+        var dsl = java.nio.file.Path.of("../examples/dsl/src/main/jsc/org/julclang/state/examples/dsl");
+        var vault = org.julclang.state.dsl.v2.JscV2.aikenParamsEntryPlan(org.julclang.state.dsl.v2.JscV2.lower(
+                java.nio.file.Files.readString(dsl.resolve("StakedVault.jsc")), "StakedVault.jsc").irJson());
+        assertEquals(List.of("key #params:spend1.0", "decode 3 key"), vault.get("spend1"), vault.toString());
+        var cappedGood = org.julclang.core.PlutusData.constr(0, ints(5), key(28));
+        var vaultGood = org.julclang.core.PlutusData.constr(0, new org.julclang.core.PlutusData.ListData(List.of(key(28))), ints(1), key(28), key(28), ints(9));
+        String params = "params: (a vector)";
+        for (String build : List.of("default", "traced")) {
+            var init = new AikenLeg.IllTypedArm(mint0, () -> ALL, org.julclang.state.testkit.LedgerShape.Mintable.NONE,
+                    new AikenLeg.ParamsEntry(capped.get("mint0"), cappedGood, build, null));
+            var close = new AikenLeg.IllTypedArm(spend1, () -> ALL, org.julclang.state.testkit.LedgerShape.Mintable.NONE,
+                    new AikenLeg.ParamsEntry(vault.get("spend1"), vaultGood, build, null));
+            // Positives: seed-04's whole replacement and a bare Int field, untraced at a builtin; a 27-byte Key, the key alone.
+            var whole = ints(0);
+            var cap = org.julclang.core.PlutusData.constr(0, key(0), key(28));
+            var payee = org.julclang.core.PlutusData.constr(0, new org.julclang.core.PlutusData.ListData(List.of(key(28))), ints(1), key(28), key(27), ints(9));
+            assertNull(gate(init, params, base, whole, refuses(), accepts()), build + ": the whole params replaced, untraced");
+            assertNull(gate(init, params, base, cap, refuses(), accepts()), build + ": a bare Int field, untraced");
+            assertNull(gate(close, params, base, payee, refuses("#params:spend1.0"), accepts()), build + ": a 27-byte Key, the key alone");
+            // Negatives: the other form, an extra trace, another arm's key, a field the arm does not read, I2.
+            assertNotNull(gate(init, params, base, whole, refuses("#params:mint0.0"), accepts()), build + ": the keyed form where the decode is bare");
+            assertNotNull(gate(init, params, base, cap, refuses("#params:mint0.0"), accepts()), build + ": the keyed form at an Int leaf");
+            assertNotNull(gate(close, params, base, payee, refuses(), accepts()), build + ": untraced where the guard names the key");
+            assertNotNull(gate(close, params, base, payee, refuses("#params:spend1.0", "over the cap"), accepts()), build + ": an extra trace");
+            assertNotNull(gate(init, params, base, cap, refuses("x", "#params:mint0.0"), accepts()), build + ": a trace before the key");
+            assertNotNull(gate(close, params, base, payee, refuses("#params:mint0.0"), accepts()), build + ": another arm's key");
+            var owner = org.julclang.core.PlutusData.constr(0, ints(5), key(27));
+            assertNotNull(gate(init, params, base, owner, refuses("#params:mint0.0"), accepts()), build + ": the Key init checks but does not read");
+            var vaultCap = org.julclang.core.PlutusData.constr(0, new org.julclang.core.PlutusData.ListData(List.of(key(28))), ints(1), key(28), key(28), key(0));
+            assertNotNull(gate(close, params, base, vaultCap, refuses(), accepts()), build + ": a field close does not read");
+            assertNotNull(gate(init, params, base, cap, accepts(), refuses()), build + ": I2");
+            assertNotNull(gate(close, params, base, payee, accepts(), refuses("#params:spend1.0")), build + ": I2, JuLC with the key");
+            // An edit every step passes (a trailing field, the tag: no field read changes): no position.
+            var trailing = org.julclang.core.PlutusData.constr(0, ints(5), key(28), ints(0));
+            assertNotNull(gate(init, params, base, trailing, refuses(), accepts()), build + ": an edit the decode passes");
+            // Both refuse alike: no problem; class 1 has no crossed case.
+            assertNull(gate(close, params, base, payee, refuses("#params:spend1.0"), refuses("#params:spend1.0")));
+            assertNotNull(gate(init, params, base, cap, refuses(), refuses("Go: x")), build + ": no crossed case at class 1");
+            // The redeemer's and an output datum's vectors stay at no position, on the arm that reads params too.
+            assertNotNull(gate(init, "redeemer: under constructor 1", base, base, refuses(), accepts()));
+            assertNotNull(gate(init, "output 0 datum: [0] under constructor 1", base, base, refuses(), accepts()));
+        }
+        // Transitions that differ between the builds: a problem, never a guess (an equal refusal needs no position).
+        var differs = new AikenLeg.IllTypedArm(mint0, () -> ALL, org.julclang.state.testkit.LedgerShape.Mintable.NONE,
+                new AikenLeg.ParamsEntry(capped.get("mint0"), cappedGood, "default", "the transitions module x differs"));
+        String d = gate(differs, params, base, ints(0), refuses(), accepts());
+        assertTrue(d != null && d.contains("not computable"), String.valueOf(d));
+        assertNull(gate(differs, params, base, ints(0), refuses(), refuses()));
+        // A method that reads no params field and checks none (no plan), the unresolved arm, no params: no position.
+        var none = new AikenLeg.IllTypedArm(mint0, () -> ALL, org.julclang.state.testkit.LedgerShape.Mintable.NONE,
+                new AikenLeg.ParamsEntry(List.of(), cappedGood, "default", null));
+        assertNotNull(gate(none, params, base, ints(0), refuses(), accepts()), "a method reading no params");
+        assertNull(AikenLeg.paramsPosition(new AikenLeg.IllTypedArm(org.julclang.state.testkit.RawArm.NONE, () -> ALL,
+                org.julclang.state.testkit.LedgerShape.Mintable.NONE, new AikenLeg.ParamsEntry(capped.get("mint0"), cappedGood, "default", null)), ints(0)));
+        assertNull(AikenLeg.paramsPosition(new AikenLeg.IllTypedArm(mint0, () -> ALL, org.julclang.state.testkit.LedgerShape.Mintable.NONE), ints(0)));
     }
 
     /**
@@ -447,24 +506,7 @@ class FiveWayRegressionTest {
      */
     @org.junit.jupiter.api.Test
     void cParams_theArmsThatReadParams_comeFromTheIr() throws Exception {
-        String capped = """
-                jsc 1
-                package org.julclang.state.examples.dsl
-
-                contract Capped {
-                  params { cap: Int, owner: Key }
-                  state { n: Int }
-
-                  init(x: Int) {
-                    return { n: if x > 100 { params.cap } else { x } }
-                  }
-
-                  action bump() open {
-                    return { n: state.n + 1 }
-                  }
-                }
-                """;
-        var keys = org.julclang.state.dsl.v2.JscV2.aikenParamsEntryKeys(org.julclang.state.dsl.v2.JscV2.lower(capped, "Capped.jsc").irJson());
+        var keys = org.julclang.state.dsl.v2.JscV2.aikenParamsEntryKeys(org.julclang.state.dsl.v2.JscV2.lower(CAPPED, "Capped.jsc").irJson());
         assertEquals(java.util.Map.of("mint0", java.util.Set.of("#params:mint0.0")), keys);
         var dsl = java.nio.file.Path.of("../examples/dsl/src/main/jsc/org/julclang/state/examples/dsl");
         var vault = org.julclang.state.dsl.v2.JscV2.aikenParamsEntryKeys(org.julclang.state.dsl.v2.JscV2.lower(

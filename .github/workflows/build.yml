@@ -219,6 +219,9 @@ jobs:
         run: |
           ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegTest -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
           python3 .github/ci/check-aiken-parity.py --leg
+          # #253 r8: the same leg on the traced builds (-Pjoust.traces), its own check, as every other leg runs both.
+          ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegTest -Pjoust.traces -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 .github/ci/check-aiken-parity.py --leg --traced
           ./gradlew --no-watch-fs :julc-state-gradle-plugin:test --tests '*AikenConsumerTest*' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
 
       # ADR-0026 M2c (#242 review C2/C3/R2): the five-way target's Aiken leg on generated programs (its seeds replayed,

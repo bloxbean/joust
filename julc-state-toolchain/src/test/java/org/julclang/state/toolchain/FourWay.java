@@ -126,6 +126,21 @@ final class FourWay {
         return paramsEntryKeys;
     }
 
+    private java.util.Map<String, java.util.List<String>> paramsEntryPlan;
+
+    /** #253 r8 C345: the Aiken backend's params entry-check steps by arm (AikenEmitter.paramsEntryPlan), from the exported IR, once. */
+    synchronized java.util.Map<String, java.util.List<String>> paramsEntryPlan() {
+        if (paramsEntryPlan == null) paramsEntryPlan = org.julclang.state.dsl.v2.JscV2.aikenParamsEntryPlan(irJson);
+        return paramsEntryPlan;
+    }
+
+    /**
+     * #253 r8 C345 (3): whether this program's Aiken transitions modules are byte-identical between its default and its
+     * traced build (null: identical; else the difference), set where its Aiken leg is built ({@link GeneratedContracts});
+     * unset (never compared): a params refusal is judged at no position.
+     */
+    volatile String aikenTransitionsDifference = "the transitions of the default and the traced build were not compared";
+
     synchronized java.util.Set<String> programStrings() {
         if (programStrings == null) programStrings = org.julclang.state.testkit.RawI8.strings(harness.program());
         return programStrings;

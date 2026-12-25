@@ -1,0 +1,7 @@
+# #253 r8 (ADR-0026 r36/r37 D10 rule 8, F61): the off-ledger contexts' pinned occurrences, decided on every evaluated context
+# (LedgerShape.offLedger: (a) an unmintable own-policy name, (b) the script info's arity, (c) a spend's datum argument that is
+# not the one the ledger builds from the spent input), in both builds. On such a context the verdicts are compared, and the
+# complete traces where both accept; each Aiken-only refusal and each pair of refusals with different complete traces is
+# pinned here per occurrence, never classified or admitted (OffLedgerEdits): leg, build, arm, the base's digest
+# (DataKey.digest), the edit, the kind, why, Aiken's traces, JuLC's traces. A new, changed or vanished row fails until reviewed:
+# its reason is one of (a)-(c), holds on the refused context in both builds, and is independent under rule 7.

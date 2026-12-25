@@ -325,7 +325,10 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         for (int i = 0; i < ins.size(); i++) {
             var in = (ConstrData) ins.get(i);
             var o = (ConstrData) in.fields().get(1);
-            if (!quantity(o, policy, into.value()).equals(BigInteger.ONE) || !isStateAddress(o, policy, staked)) continue;
+            if (!quantity(o, policy, into.value()).equals(BigInteger.ONE)) continue;
+            Boolean address = stateAddress(o, policy, staked);
+            if (address == null) return -1;   // both validators fail on this input's address: no destination, no position
+            if (!address) continue;
             PlutusData spending = PlutusData.constr(1, in.fields().get(0));
             PlutusData rd = null;
             for (var e : redeemers.entries()) {
@@ -363,21 +366,38 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         if (instance.length != 32) return -1;
         for (int i = 0; i < refs.size(); i++) {
             var o = (ConstrData) ((ConstrData) refs.get(i)).fields().get(1);
-            if (quantity(o, policy, instance).equals(BigInteger.ONE) && isStateAddress(o, policy, staked)) return i;
+            if (!quantity(o, policy, instance).equals(BigInteger.ONE)) continue;
+            Boolean address = stateAddress(o, policy, staked);
+            if (address == null) return -1;   // both validators fail on this reference input's address
+            if (address) return i;
         }
         return -1;
     }
 
     /**
-     * ValidatorGenerator's {@code isStateAddress}: the payment credential is the script {@code policy}; staked (stakeSelf),
-     * the stake credential is {@code Some(StakingHash(ScriptCredential(policy)))}, else none.
+     * #253 r8 C343: ValidatorGenerator's {@code isStateAddress} as its accessors read the address, and Aiken's
+     * {@code instance.is_state_address_of} as they read it: the address's fields by position (its constructor tag and
+     * fields after the second unread); the payment credential's constructor (0 or 1, else both fail) and its first field
+     * (bytes, else both fail; fields after it unread), the script {@code policy} under constructor 1; then the stake
+     * credential: unstaked, its constructor 1 (None; its fields unread); staked (stakeSelf), compared as data exactly with
+     * {@code Some(StakingHash(ScriptCredential(policy)))}. TRUE or FALSE as both validators decide it, null where both
+     * fail on it (no input is selected past it).
      */
-    static boolean isStateAddress(ConstrData txOut, byte[] policy, boolean staked) {
-        if (!Arrays.equals(scriptHash(txOut), policy) || !(txOut.fields().get(0) instanceof ConstrData a) || a.fields().size() != 2) return false;
-        PlutusData expected = staked ? PlutusData.constr(0, PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(policy))))
-                : PlutusData.constr(1);
-        return a.fields().get(1).equals(expected);
+    static Boolean stateAddress(ConstrData txOut, byte[] policy, boolean staked) {
+        if (txOut.fields().isEmpty() || !(txOut.fields().get(0) instanceof ConstrData a) || a.fields().size() < 2
+                || !(a.fields().get(0) instanceof ConstrData cred)) return null;
+        BigInteger tag = cred.constructorTag();
+        if (!(tag.signum() == 0 || tag.equals(BigInteger.ONE)) || cred.fields().isEmpty() || !(cred.fields().get(0) instanceof BytesData hash)) return null;
+        if (!tag.equals(BigInteger.ONE) || !Arrays.equals(hash.value(), policy)) return Boolean.FALSE;
+        PlutusData stake = a.fields().get(1);
+        if (staked) {
+            PlutusData expected = PlutusData.constr(0, PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(policy))));
+            return RawTranslation.same(stake, expected);
+        }
+        if (!(stake instanceof ConstrData st)) return null;   // FstPair(UnConstrData(x)) fails on data that is no constructor
+        return st.constructorTag().equals(BigInteger.ONE);
     }
+
 
     /**
      * #245 r5 C124: effects.index_with (ValidatorGenerator's indexWith): the index of the unique output holding a positive
@@ -523,8 +543,8 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
      * #245 r7 C231: whether {@code edited} is {@code base} with only the inline state payload of entry {@code at} of the
      * tx info's list {@code list} (0: the inputs, 1: the reference inputs) changed. That entry's resolved datum is an
      * {@code InlineDatum} (constructor 2, one field) in both, the payloads differ, and nothing else in the context differs,
-     * save a spend's script info datum argument where the base's is that payload: unchanged, or {@code Some} of the edited
-     * payload. An edit of the {@code OutputDatum} wrapper (its constructor, a datum hash, its field count) is never one:
+     * save (#253 r8, F66) a spend's script info datum argument where the base's is that payload and the entry is the spent
+     * input: there it must be {@code Some} of the edited payload (an unchanged argument is off-ledger, reason (c)). An edit of the {@code OutputDatum} wrapper (its constructor, a datum hash, its field count) is never one:
      * D12 admits typed decodes of a state, not malformed ledger wrappers.
      */
     public static boolean onlyInlinePayload(PlutusData base, PlutusData edited, int list, int at) {
@@ -545,15 +565,16 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         var fs = new ArrayList<>(info.fields());
         fs.set(list, new ListData(items));
         var rebuilt = new ConstrData(info.constructorTag(), fs);
-        if (same(new ConstrData(sc.constructorTag(), List.of(rebuilt, sc.fields().get(1), sc.fields().get(2))), edited)) return true;
-        // A spend whose script info datum argument (field 1: Some(datum)) is the edited input's payload: the argument edited alike.
-        if (list == 0 && sc.fields().get(2) instanceof ConstrData p && p.constructorTag().equals(BigInteger.ONE) && p.fields().size() == 2
-                && p.fields().get(1) instanceof ConstrData sd && sd.constructorTag().signum() == 0 && sd.fields().size() == 1
-                && same(sd.fields().get(0), payload)) {
+        // #253 r8 (ADR-0026 r37 F66): the spent input (as both validators resolve it) whose payload a spend's datum argument
+        // is: only with the argument edited alike (Some of the edited payload), as the ledger builds it. Its payload edited
+        // alone leaves the argument unequal to its datum: off-ledger by rule 8's reason (c), never a position.
+        if (list == 0 && at == spentAt(base) && sc.fields().get(2) instanceof ConstrData p && p.constructorTag().equals(BigInteger.ONE)
+                && p.fields().size() == 2 && p.fields().get(1) instanceof ConstrData sd && sd.constructorTag().signum() == 0
+                && sd.fields().size() == 1 && same(sd.fields().get(0), payload)) {
             var purpose = new ConstrData(p.constructorTag(), List.of(p.fields().get(0), new ConstrData(sd.constructorTag(), List.of(edit))));
             return same(new ConstrData(sc.constructorTag(), List.of(rebuilt, sc.fields().get(1), purpose)), edited);
         }
-        return false;
+        return same(new ConstrData(sc.constructorTag(), List.of(rebuilt, sc.fields().get(1), sc.fields().get(2))), edited);
     }
 
     /**

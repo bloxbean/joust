@@ -929,6 +929,43 @@ class AikenMutationTest {
                 assertFalse(onlyByActionFalse(probeReaching, "is_staked_state_address", v, t), c + ": calls the probed mint_matches");
             }
         }
+        // #253 r8 C344 (Codex's probes). (1) An aliased unqualified import (use joust/instance.{is_state_address_of as
+        // check_dest}) called with True in mint_matches: resolved to its canonical function, so the caller analysis reaches
+        // mint_matches and Coins and Dex are no literal-False callers.
+        var renamed = new LinkedHashMap<>(modules);
+        renamed.put("effects", modules.get("effects").replace("use joust/instance\n", "use joust/instance.{is_state_address_of as check_dest}\n")
+                .replace("  let minted = instance.ledger_tokens_data(self.mint, policy)\n",
+                        "  expect [i, ..] = self.inputs\n  expect check_dest(i.output.address, policy, True)\n  let minted = instance.ledger_tokens_data(self.mint, policy)\n"));
+        assertEquals(2, count(renamed.get("effects"), "check_dest"), "the probe applied");
+        var renamedReaching = reachingAcross(renamed, "instance", "is_staked_state_address");
+        assertTrue(renamedReaching.contains("effects.mint_matches"), "an aliased import resolves to its canonical function: " + renamedReaching);
+        String rm = functionBodies(renamed.get("effects")).get("mint_matches");
+        assertEquals(List.of(true), references(rm.substring(rm.indexOf('(')), "is_state_address_of", "effects", "instance", imports(renamed.get("effects"))));
+        assertEquals("instance.is_state_address_of", imports(renamed.get("effects")).unqualified().get("check_dest"));
+        int reachedBy = 0;
+        for (String c : LITERAL_FALSE_CONTRACTS) {
+            String v = read(PROJECT.resolve("validators/" + AikenParityTest.module(c) + ".ak")), t = read(PROJECT.resolve(transitionsFile(c)));
+            if (!(v + t).contains("effects.mint_matches(")) continue;
+            reachedBy++;
+            assertFalse(onlyByActionFalse(renamedReaching, "is_staked_state_address", v, t), c + ": calls mint_matches, which calls check_dest");
+        }
+        assertEquals(LITERAL_FALSE_CONTRACTS.size(), reachedBy, "Coins and Dex call mint_matches");
+        // (2) A same-name unqualified binding on its own right-hand side: the occurrence in the right-hand side is the function
+        // (the binder's scope starts after it), the later one the local.
+        var own = new LinkedHashMap<>(modules);
+        own.put("instance", modules.get("instance").replace("\n// ---- tests",
+                "\npub fn w(a, p) {\n  let is_state_address_of = is_state_address_of(a, p, True)\n  is_state_address_of\n}\n\n// ---- tests"));
+        assertNotEquals(modules.get("instance"), own.get("instance"));
+        String wb = functionBodies(own.get("instance")).get("w");
+        assertEquals(List.of(true), references(wb.substring(wb.indexOf('(')), "is_state_address_of", "instance", "instance", imports(own.get("instance"))));
+        assertTrue(reachingAcross(own, "instance", "is_staked_state_address").contains("instance.w"), "the right-hand side's call reaches the target");
+        var none0 = imports("");
+        assertEquals(List.of(true), references("(x) -> Bool {\n  let f = f(x)\n  f\n}", "f", "m", "m", none0), "its own right-hand side");
+        assertEquals(List.of(false), references("(x) -> Bool {\n  let f =\n    g(f)\n  f\n}", "f", "m", "m", none0), "a right-hand side on the next line");
+        assertEquals(List.of(true), references("(x) -> Bool {\n  let f = a\n    && f(x)\n  f\n}", "f", "m", "m", none0), "a continued right-hand side");
+        assertEquals(List.of(true, true), references("(x) -> Bool { g(1) && n.f(2) }", "f", "m", "n", imports("use joust/n.{f as g}")),
+                "an aliased import and the qualified name");
+        assertEquals(List.of(), references("(x) -> Bool { f(1) }", "f", "m", "n", imports("use joust/n.{f as g}")), "the original spelling is not imported");
         // The same-name local stays a local: mint_matches' by_action parameter (an Int) is no reference to effects.by_action,
         // and the probe's local after its binding is none either; the qualified value is.
         String mm = functionBodies(probe.get("effects")).get("mint_matches");
@@ -1637,6 +1674,18 @@ class AikenMutationTest {
             }
         }
         if (target != 2) return false;
+        // #253 r8 C344: and through the one resolution (an aliased or unqualified import, a value): exactly one reference in
+        // the whole library, is_state_address_of's call.
+        int resolved = 0;
+        for (var m : modules.entrySet()) {
+            Imports im = imports(m.getValue());
+            for (var fb : functionBodies(m.getValue()).entrySet()) {
+                var refs = references(fb.getValue().substring(fb.getValue().indexOf('(')), "is_staked_state_address", m.getKey(), "instance", im);
+                if (!refs.isEmpty() && !(m.getKey().equals("instance") && fb.getKey().equals("is_state_address_of") && refs.equals(List.of(true)))) return false;
+                resolved += refs.size();
+            }
+        }
+        if (resolved != 1) return false;
         // The forwarding functions are only defined and called, never referenced as values (a function binding one of them
         // to a local, or passing it, could reach the target with any flag). #253 r7 C336: resolved per occurrence
         // ({@link #references}): a qualified reference through the module's alias is the function whatever the body binds; an
@@ -1664,7 +1713,11 @@ class AikenMutationTest {
         return body.length();
     }
 
-    /** #253 r7 C336: a module's imports of the support library: alias to module, and a name imported unqualified to its module. */
+    /**
+     * #253 r7 C336: a module's imports of the support library: alias to module, and (#253 r8 C344) a name imported
+     * unqualified, by the local name it is bound to ({@code f} or the {@code g} of {@code f as g}), to its canonical
+     * {@code module.fn}.
+     */
     record Imports(Map<String, String> aliases, Map<String, String> unqualified) { }
 
     static Imports imports(String text) {
@@ -1676,7 +1729,9 @@ class AikenMutationTest {
             if (u.group(2) != null) {
                 for (String n : u.group(2).split(",")) {
                     String[] w = n.strip().split("\\s+as\\s+");
-                    if (!w[0].isEmpty() && Character.isLowerCase(w[0].charAt(0))) unqualified.put(w.length > 1 ? w[1].strip() : w[0].strip(), u.group(1));
+                    if (!w[0].isEmpty() && Character.isLowerCase(w[0].charAt(0))) {
+                        unqualified.put(w.length > 1 ? w[1].strip() : w[0].strip(), u.group(1) + "." + w[0].strip());
+                    }
                 }
             }
         }
@@ -1684,53 +1739,109 @@ class AikenMutationTest {
     }
 
     /**
-     * #253 r7 C336: the occurrences of {@code name} in {@code body} (a definition's text from its parameter list, in module
-     * {@code own} with imports {@code im}) that refer to the function {@code target.name}, each as whether it is a call.
-     * Per occurrence: through an alias of {@code target} ({@code instance.f}; its own name unless an import rebinds it), the function, called or a value, whatever the
-     * body binds; after another qualifier, a field (none); unqualified, a binder ({@code let f =}, {@code expect f =}, a
-     * parameter of the definition or of a nested {@code fn}) is none, and so is any occurrence after a binder of the name
-     * (a local: its value, if a function's, was named where it was bound); else the function, where {@code own} is
-     * {@code target} or imports it unqualified.
+     * #253 r7 C336, r8 C344: the occurrences in {@code body} (a definition's text from its parameter list, in module
+     * {@code own} with imports {@code im}) that refer to the function {@code target.name}, each as whether it is a call;
+     * the one resolution of the literal-False proof's forwarding half ({@link #libraryForwardsStaked}) and its caller
+     * analysis ({@link #reachingAcross}). Per occurrence:
+     * <ul>
+     *   <li>qualified ({@code q.name}): the function where {@code q} is an alias of {@code target} (or its own name where no
+     *   import rebinds it), called or a value, whatever the body binds; after another qualifier, a field (none);</li>
+     *   <li>unqualified: the function by any local name bound to it, {@code name} itself in {@code target}'s own module or
+     *   where {@code own} imports it so, and (C344) the {@code g} of an aliased import {@code target.{name as g}}, resolved
+     *   to its canonical module and function; unless a binder of that local name is in scope there. A binder's scope
+     *   (C344) starts after its right-hand side, which runs to the next {@code let} or {@code expect} of its block (an
+     *   over-approximation: an occurrence up to there counts as the function), and ends with its block; a {@code fn}'s
+     *   parameters are in scope in its body, the definition's in the whole body.</li>
+     * </ul>
      */
     static List<Boolean> references(String body, String name, String own, String target, Imports im) {
-        String q = Pattern.quote(name);
-        var binders = new java.util.ArrayList<int[]>();   // {the binder's position, its scope's start, its scope's end}
-        Matcher let = Pattern.compile("(?<![\\w.])(?:let|expect)\\s+(" + q + ")\\s*[:=]").matcher(body);
-        // A let's scope: to the end of the block it is in.
-        while (let.find()) binders.add(new int[]{let.start(1), let.start(1), blockEnd(body, let.start(1))});
-        Matcher header = Pattern.compile("(?:\\A\\s*|(?<![\\w.])fn\\s*\\w*\\s*)\\(([^)]*)\\)").matcher(body);
-        while (header.find()) {
-            // The definition's own parameters: the whole body; a nested fn's: its body's block.
-            int open = body.indexOf('{', header.end());
-            int end = header.start() == 0 ? body.length() : open < 0 ? header.end() : blockEnd(body, open + 1);
-            Matcher p = Pattern.compile("(?:^|,)\\s*(?:[a-z_]\\w*\\s+)?(" + q + ")\\s*(?=:|,|$)").matcher(header.group(1));
-            while (p.find()) binders.add(new int[]{header.start(1) + p.start(1), header.start(), end});
-        }
+        String canonical = target + "." + name;
+        // The unqualified spellings of the target in this module.
+        var spellings = new java.util.TreeSet<String>();
+        if (own.equals(target) && !im.unqualified().containsKey(name) || canonical.equals(im.unqualified().get(name))) spellings.add(name);
+        im.unqualified().forEach((local, fn) -> {
+            if (fn.equals(canonical)) spellings.add(local);
+        });
         var out = new java.util.ArrayList<Boolean>();
-        Matcher o = Pattern.compile("(?<![\\w])" + q + "(?![\\w])").matcher(body);
+        // The qualified occurrences: always the target's own name.
+        Matcher o = Pattern.compile("(?<![\\w])" + Pattern.quote(name) + "(?![\\w])").matcher(body);
+        var counted = new java.util.HashSet<Integer>();
         while (o.find()) {
             int at = o.start();
-            if (binders.stream().anyMatch(b -> b[0] == at)) continue;
             int i = at - 1;
             while (i >= 0 && Character.isWhitespace(body.charAt(i))) i--;
-            boolean ref;
-            if (i >= 0 && body.charAt(i) == '.' && !(i > 0 && body.charAt(i - 1) == '.')) {
-                int e = i - 1;
-                while (e >= 0 && Character.isWhitespace(body.charAt(e))) e--;
-                int b = e;
-                while (b >= 0 && (Character.isLetterOrDigit(body.charAt(b)) || body.charAt(b) == '_')) b--;
-                // An alias of the target, or the target's own name where no import rebinds it (over-approximating: safe).
-                String qualifier = body.substring(b + 1, e + 1);
-                ref = target.equals(im.aliases().get(qualifier)) || qualifier.equals(target) && !im.aliases().containsKey(qualifier);
-            } else {
-                ref = binders.stream().noneMatch(b -> b[1] <= at && at < b[2]) && (own.equals(target) || target.equals(im.unqualified().get(name)));
+            if (!(i >= 0 && body.charAt(i) == '.' && !(i > 0 && body.charAt(i - 1) == '.'))) continue;
+            int e = i - 1;
+            while (e >= 0 && Character.isWhitespace(body.charAt(e))) e--;
+            int b = e;
+            while (b >= 0 && (Character.isLetterOrDigit(body.charAt(b)) || body.charAt(b) == '_')) b--;
+            // An alias of the target, or the target's own name where no import rebinds it (over-approximating: safe).
+            String qualifier = body.substring(b + 1, e + 1);
+            if (target.equals(im.aliases().get(qualifier)) || qualifier.equals(target) && !im.aliases().containsKey(qualifier)) {
+                counted.add(at);
+                out.add(callAfter(body, o.end()));
             }
-            if (!ref) continue;
-            int j = o.end();
-            while (j < body.length() && Character.isWhitespace(body.charAt(j))) j++;
-            out.add(j < body.length() && body.charAt(j) == '(');
+        }
+        // The unqualified occurrences of each spelling, a binder of that spelling in scope excepted.
+        for (String local : spellings) {
+            String q = Pattern.quote(local);
+            var binders = new java.util.ArrayList<int[]>();   // {the binder's position, its scope's start, its scope's end}
+            Matcher let = Pattern.compile("(?<![\\w.])(?:let|expect)\\s+(" + q + ")\\s*[:=]").matcher(body);
+            while (let.find()) binders.add(new int[]{let.start(1), rhsEnd(body, let.end()), blockEnd(body, let.start(1))});
+            Matcher header = Pattern.compile("(?:\\A\\s*|(?<![\\w.])fn\\s*\\w*\\s*)\\(([^)]*)\\)").matcher(body);
+            while (header.find()) {
+                // The definition's own parameters: the whole body; a nested fn's: its body's block.
+                int open = body.indexOf('{', header.end());
+                int end = header.start() == 0 ? body.length() : open < 0 ? header.end() : blockEnd(body, open + 1);
+                Matcher p = Pattern.compile("(?:^|,)\\s*(?:[a-z_]\\w*\\s+)?(" + q + ")\\s*(?=:|,|$)").matcher(header.group(1));
+                while (p.find()) binders.add(new int[]{header.start(1) + p.start(1), header.start(), end});
+            }
+            Matcher u = Pattern.compile("(?<![\\w])" + q + "(?![\\w])").matcher(body);
+            while (u.find()) {
+                int at = u.start();
+                if (counted.contains(at) || binders.stream().anyMatch(b -> b[0] == at)) continue;
+                int i = at - 1;
+                while (i >= 0 && Character.isWhitespace(body.charAt(i))) i--;
+                if (i >= 0 && body.charAt(i) == '.' && !(i > 0 && body.charAt(i - 1) == '.')) continue;   // a qualified name: above
+                if (binders.stream().anyMatch(b -> b[1] <= at && at < b[2])) continue;   // a local in scope
+                out.add(callAfter(body, u.end()));
+            }
         }
         return out;
+    }
+
+    /** Whether the name ending at {@code at} is called (an opening parenthesis next, after whitespace). */
+    static boolean callAfter(String body, int at) {
+        int j = at;
+        while (j < body.length() && Character.isWhitespace(body.charAt(j))) j++;
+        return j < body.length() && body.charAt(j) == '(';
+    }
+
+    /**
+     * #253 r8 C344: where the right-hand side of a binder ending at {@code from} (after its {@code =} or {@code :}) ends, for
+     * its scope's start: at the binder's own nesting depth, the first line end where the expression is complete (the line
+     * does not end in an operator, a comma or an opening bracket, and the next does not begin with an operator), the next
+     * {@code let} or {@code expect}, or its block's end. Never before the expression's end (an occurrence up to there
+     * counts as the function).
+     */
+    static int rhsEnd(String body, int from) {
+        int depth = 0;
+        Matcher kw = Pattern.compile("(?<![\\w.])(?:let|expect)(?![\\w])").matcher(body);
+        for (int i = from; i < body.length(); i++) {
+            char c = body.charAt(i);
+            if (c == '{' || c == '(' || c == '[') depth++;
+            else if (c == '}' || c == ')' || c == ']') {
+                if (depth-- == 0) return i;
+            } else if (depth == 0 && c == '\n') {
+                String before = body.substring(from, i).strip();
+                int j = i + 1;
+                while (j < body.length() && Character.isWhitespace(body.charAt(j))) j++;
+                boolean open = before.isEmpty() || "=&|+-*/<>,.?!(".indexOf(before.charAt(before.length() - 1)) >= 0;
+                boolean continues = j < body.length() && "=&|+-*/<>.?".indexOf(body.charAt(j)) >= 0;
+                if (!open && !continues) return i;
+            } else if (depth == 0 && (c == 'l' || c == 'e') && kw.find(i) && kw.start() == i) return i;
+        }
+        return body.length();
     }
 
     /** #253 r6 C210: {@code instance.is_state_address_of}, normalized: the staked arm is the target's one call. */

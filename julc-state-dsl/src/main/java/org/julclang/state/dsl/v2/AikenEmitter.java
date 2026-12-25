@@ -1179,6 +1179,63 @@ final class AikenEmitter {
         return out;
     }
 
+    /**
+     * #253 r8 C345 (the coordinator's ruling, option 2): the steps of each arm's params entry check, as {@link #method}
+     * emits them, by its redeemer word, for the differential to compute the form a refusal there takes (never inferred
+     * from a trace). In order: a creating method's well-formedness check of the whole params ({@link #check} on the params
+     * record: each checked field read by position, {@code check <i> <kind>}), then each params field the method reads, in
+     * record order, decoded in full ({@link #checkParams}, {@link #decodeAt}: {@code decode <i> <kind>}). A kind is
+     * {@code int}, {@code bytes} (a leaf: a value of another kind fails bare), {@code key} (a Key or Hash: un_b_data, bare on
+     * another kind, then 28 bytes or the key), {@code bool} (un_constr_data, bare on another kind, then tag 0 or 1 with no
+     * field or the key), or {@code other} (any other type: not modelled, so no position). Every step reads its field by
+     * position from the params data (Aiken validates no validator parameter: un_constr_data and the list walk fail bare);
+     * every keyed failure names {@code #params:<word>.0} ({@link #paramsEntryKeys}), the plan's first entry
+     * ({@code key <k>}). A method with no step is absent.
+     */
+    static Map<String, List<String>> paramsEntryPlan(Ir.Program p) {
+        var out = new TreeMap<String, List<String>>();
+        if (p.params() == null) return out;
+        var redeemers = MessageKeys.redeemers(p);
+        java.util.function.Function<String, List<Ty>> components = name -> {
+            if (p.enumType(name) != null) {
+                var c = new ArrayList<Ty>();
+                p.enumType(name).variants().values().forEach(v -> c.addAll(v.fields().values()));
+                return c;
+            }
+            return List.copyOf(p.record(name).fields().values());
+        };
+        var fields = List.copyOf(p.record(Ir.PARAMS).fields().entrySet());
+        for (Ir.Method m : p.methods()) {
+            String word = MessageKeys.redeemer(p, redeemers, m);
+            if (word == null) continue;
+            var steps = new ArrayList<String>();
+            // method(): the creating method's check of the params it is made under (#params:), before the decode.
+            if (m.kind().createsInstance() && Ty.needsCheck(new Ty.Rec(Ir.PARAMS), components)) {
+                for (int i = 0; i < fields.size(); i++) {
+                    Ty t = fields.get(i).getValue();
+                    if (Ty.needsCheck(t, components)) steps.add("check " + i + " " + (t.equals(Ty.KEY) || t.equals(Ty.HASH) ? "key" : "other"));
+                }
+            }
+            // method(): checkParams under the same condition paramsEntryKeys states.
+            if (Effects.usage(m).params && Effects.takesParams(p, m)) {
+                var read = new HashSet<String>();
+                paramsFields(m.body(), read);
+                for (int i = 0; i < fields.size(); i++) {
+                    if (!read.contains(fields.get(i).getKey())) continue;
+                    Ty t = fields.get(i).getValue();
+                    String kind = t.equals(Ty.INT) ? "int" : t.equals(Ty.BYTES) ? "bytes" : t.equals(Ty.KEY) || t.equals(Ty.HASH) ? "key"
+                            : t.equals(Ty.BOOL) ? "bool" : "other";
+                    steps.add("decode " + i + " " + kind);
+                }
+            }
+            if (!steps.isEmpty()) {
+                steps.add(0, "key " + MessageKeys.key("params", word, 0));
+                out.put(word, List.copyOf(steps));
+            }
+        }
+        return out;
+    }
+
     /** The params fields {@code node} (an IR record, list or block, walked by its components) reads. */
     private static void paramsFields(Object node, Set<String> into) {
         if (node instanceof Ir.ParamsRef r) {

@@ -32,7 +32,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class RawInnerTest {
     static final byte[] OWN = StateHarness.fill(28, 0x3C), ID = StateHarness.fill(32, 0x11);
     static final PlutusData STATE = PlutusData.constr(0, PlutusData.bytes(ID), PlutusData.integer(7));
-    static final String ONLY = "inputs 0: resolved datum inner constructor 1 (the spent input only)";
+    static final String ONLY = "inputs 0: resolved datum inner constructor 1 (the spent input and its datum argument)";
     static final String CARRIED = "inputs 0: resolved datum inner constructor 1";
 
     static Address own() {

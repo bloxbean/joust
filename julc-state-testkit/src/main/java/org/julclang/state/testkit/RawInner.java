@@ -16,7 +16,21 @@ public final class RawInner {
     }
 
     /** The inner-constructor edits of an input's resolved datum ({@link RawContextsExtra}), its index in group 1. */
-    public static final java.util.regex.Pattern INNER = java.util.regex.Pattern.compile("^inputs (\\d+): resolved datum inner constructor \\d+( \\(the spent input only\\))?$");
+    public static final java.util.regex.Pattern INNER = java.util.regex.Pattern.compile("^inputs (\\d+): resolved datum inner constructor \\d+( \\((?:the spent input and its datum argument|the spent input only)\\))?$");
+
+    /**
+     * #253 r8 F70: the problem of a spent-input twin's label against what its edit did ({@code base} to {@code edited}), or
+     * null: "(the spent input and its datum argument)" must change the script info's datum argument, "(the spent input
+     * only)" must leave it as it was. Any other name: null.
+     */
+    public static String labelProblem(String name, PlutusData base, PlutusData edited) {
+        var m = INNER.matcher(name);
+        if (!m.matches() || m.group(2) == null) return null;
+        boolean argument = name.endsWith("(" + RawContextsExtra.SPENT_AND_ARGUMENT + ")");
+        boolean changed = !RawTranslation.same(((PlutusData.ConstrData) base).fields().get(2), ((PlutusData.ConstrData) edited).fields().get(2));
+        return argument == changed ? null : name + ": the label says the datum argument is " + (argument ? "set" : "untouched") + ", the edit "
+                + (changed ? "changed" : "left") + " it (F70)";
+    }
     /**
      * #253 r5, the coordinator's ruling 4 (D12 class 2): the resolved datum under another constructor, admitted only at the
      * arm's own state as the validator resolves it: on a spend, the spent input (the script info's out-ref, at this index),

@@ -103,7 +103,7 @@ class AikenRawContextGateInnerTest {
         AikenRawContextGate.loaded(a, out(true), "t.OffAcceptValidator");
         AikenRawContextGate.evaluate(j, base);
         var e = assertThrows(AssertionError.class, () -> AikenRawContextGate.evaluate(a, base));
-        assertTrue(e.getMessage().contains("ACCEPTS what the JuLC validator refuses (I2, on an off-ledger base"), e.getMessage());
+        assertTrue(e.getMessage().contains("ACCEPTS what the JuLC validator refuses (I2, on an off-ledger context"), e.getMessage());
     }
 
     @Test
