@@ -444,7 +444,7 @@ final class AikenLeg {
     }
     /**
      * #245 r7: the off-ledger bases (LedgerShape.unmintable). As F56 takes every distinct ledger context, every distinct
-     * off-ledger context of an arm is one of its bases (a generated program's first only: {@link #OFF_LEDGER_DONE}); #245 r8
+     * off-ledger context of an arm is one of its bases (a generated program's once per exact context in its plan, #253 r9 C364: {@link #generatedTake}; {@link #OFF_LEDGER_DONE} only marks the arm); #245 r8
      * C234: every name an off-ledger context excludes is collected for the mint proofs, taken or not
      * ({@link org.julclang.state.testkit.OffLedgerBases}).
      */

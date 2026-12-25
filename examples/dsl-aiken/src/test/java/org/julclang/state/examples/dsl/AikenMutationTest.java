@@ -752,14 +752,15 @@ class AikenMutationTest {
      * among them), and the time predicates are among them.
      */
     /**
-     * #253 C135: a pinned mutant's function is reached through calls in other support modules too: effects.ak's caller of
-     * {@code instance.is_state_address_of} reaches it, and so does a function calling that caller (unqualified, in its own
-     * module); a function of the same name in another module, or a call to a similarly named function, does not.
+     * #253 C135, r10 C367: a pinned mutant's function is reached through calls in other support modules too, by the
+     * word-level closure ({@link LiteralFalseProof#reach}): effects.ak's caller of {@code instance.is_state_address_of}
+     * reaches it, and so does a function calling that caller; a different word ({@code is_state_address_of_none}) does
+     * not. A same-name function elsewhere counts too (an over-approximation by construction).
      */
     @Test
-    void reachingAcross_followsCallsThroughOtherModules() {
-        var modules = new TreeMap<String, String>();
-        modules.put("instance", """
+    void reach_followsCallsThroughOtherModules_byWord() {
+        var files = new TreeMap<String, String>();
+        files.put("lib/joust/instance.ak", """
                 pub fn is_state_address_of(address, policy, staked) {
                   if staked { is_staked_state_address(address, policy) } else { is_state_address(address, policy) }
                 }
@@ -772,7 +773,7 @@ class AikenMutationTest {
                   True
                 }
                 """);
-        modules.put("effects", """
+        files.put("lib/joust/effects.ak", """
                 fn find_by(inputs, by, policy, staked) {
                   if !found && instance.is_state_address_of(i.output.address, policy, staked) { True } else { False }
                 }
@@ -782,17 +783,15 @@ class AikenMutationTest {
                 }
 
                 pub fn unrelated(x) {
-                  instance.is_state_address_of_none(x) && is_state_address_of(x)
+                  instance.is_state_address_of_none(x)
                 }
                 """);
-        var reached = reachingAcross(modules, "instance", "is_staked_state_address");
-        assertEquals(java.util.Set.of("instance.is_staked_state_address", "instance.is_state_address_of", "effects.find_by", "effects.sends_ok"),
-                reached, "the indirect callers, across modules");
-        String validator = "validator v { spend(d, r, o, tx) { effects.sends_ok(tx.inputs, by, policy) } }";
-        assertTrue(reached.stream().anyMatch(q -> validator.contains(q + "(")), "a validator calling effects.sends_ok reaches the mutant");
-        assertFalse(reached.contains("effects.unrelated"), "a similarly named call, or an unqualified call to another module's function");
-        // The old, same-module reachability misses the indirect caller: the reason for C135.
-        assertFalse(reaching(modules.get("instance"), "is_staked_state_address").contains("sends_ok"));
+        files.put("validators/v.ak", "validator v {\n  spend(d, r, o, tx) {\n    effects.sends_ok(tx.inputs, by, policy)\n  }\n}\n");
+        var reach = LiteralFalseProof.reach(files, "is_staked_state_address");
+        assertEquals(java.util.Set.of("*|is_staked_state_address", "*|is_state_address_of", "*|find_by", "*|sends_ok"), reach.names(),
+                "the indirect callers, across modules");
+        assertTrue(reach.sites().stream().anyMatch(r -> r.file().equals("validators/v.ak")), "a validator calling effects.sends_ok reaches the target");
+        assertTrue(reach.sites().stream().noneMatch(r -> r.key().equals("fn unrelated")), "another word");
     }
 
     @Test
@@ -855,185 +854,101 @@ class AikenMutationTest {
     }
 
     /**
-     * #245 r2 C92: adapter reachability follows calls through the other support modules and their aliases, from every
-     * generated contract (validator and transitions). value.from_ledger is reached through effects.ledger; every adapter
-     * check whose function no contract reaches has a disposition in {@link #UNREACHED_WHY}, and no disposition names a
-     * reached function.
+     * #253 (r5), r10 C367 (the coordinator's ruling): the proof behind the three literal-False equivalents (D10Lists), on
+     * the kept project, by {@link LiteralFalseProof}: it over-approximates by construction (every occurrence of a tracked
+     * name in every region of every pinned file is a reference; the tracked set closes over every top-level region), and
+     * claims relief only where every site is a pinned one. The control: the kept library keeps it for Coins and Dex. Each
+     * probe below (Fable's five r10 forms, Codex's two r9 forms, and the earlier ones) claims none.
      */
     @Test
     void literalFalseProof_holdsOnCoinsAndDex_andOnNothingElse() {
-        // #253 (r5): the proof behind the three literal-False equivalents (D10Lists), on the kept project: the library
-        // forwards by_action's staked flag to is_state_address_of's `if staked` arm, and Coins and Dex reach it only through
-        // effects.by_action(..., False). A True there, a direct call of is_state_address_of, or a library change voids it.
-        var modules = libModules(PROJECT);
-        assertTrue(libraryForwardsStaked(modules), "the library half");
-        var reaching = reachingAcross(modules, "instance", "is_staked_state_address");
-        for (String c : LITERAL_FALSE_CONTRACTS) {
-            String v = read(PROJECT.resolve("validators/" + AikenParityTest.module(c) + ".ak")), t = read(PROJECT.resolve(transitionsFile(c)));
-            assertTrue(onlyByActionFalse(reaching, "is_staked_state_address", v, t), c);
-            assertFalse(onlyByActionFalse(reaching, "is_staked_state_address", v.replace("], False)", "], True)"), t), c + " with True");
-            assertFalse(onlyByActionFalse(reaching, "is_staked_state_address", v + "\nfn x(a, p) { instance.is_state_address_of(a, p, False) }", t),
-                    c + " calling is_state_address_of directly");
-            for (String q : reaching) {
-                if (q.equals("effects.by_action")) continue;
-                assertFalse(onlyByActionFalse(reaching, "is_staked_state_address", v, t + "\nfn x(a, p) { " + q + "(a, p) }"), c + " reaching it through " + q);
-            }
-        }
-        var forwarded = new LinkedHashMap<>(modules);
-        forwarded.put("effects", modules.get("effects").replace("policy,\n        staked,\n      )", "policy,\n        True,\n      )"));
-        assertFalse(libraryForwardsStaked(forwarded), "by_action passing True");
-        var twice = new LinkedHashMap<>(modules);
-        // Before the module's tests (a test's call is not the validators' code, so functionBodies leaves the tests out).
-        twice.put("instance", modules.get("instance").replace("\n// ---- tests", "\npub fn y(a, p) { is_staked_state_address(a, p) }\n\n// ---- tests"));
-        assertNotEquals(modules.get("instance"), twice.get("instance"));
-        assertFalse(libraryForwardsStaked(twice), "a second call");
-        // #253 r5 V619 (C193's probes): a second is_state_address_of call inside by_action, passing True; by_action naming it
-        // as a value; a contract passing a reaching function as a value, or by_action itself.
-        var second = new LinkedHashMap<>(modules);
-        second.put("effects", modules.get("effects").replace("instance.is_state_address_of(\n", "instance.is_state_address_of(i.output.address, policy, True) && instance.is_state_address_of(\n"));
-        assertNotEquals(modules.get("effects"), second.get("effects"));
-        assertFalse(libraryForwardsStaked(second), "a second call inside by_action");
-        // #253 r6 C210 (Codex's probes): the flag rebound to True before the forwarding call; the target bound to a local
-        // inside by_action and called through it; is_state_address_of passed as a value by another library function.
-        var rebound = new LinkedHashMap<>(modules);
-        rebound.put("effects", modules.get("effects").replace("      if !found && i.output_reference == by && instance.is_state_address_of(",
+        var files = LiteralFalseProof.files(PROJECT);
+        assertNull(LiteralFalseProof.reliefProblem(files), "the control: the kept library keeps the relief for Coins and Dex");
+        var reach = LiteralFalseProof.reach(files, LiteralFalseProof.TARGET);
+        assertEquals(new java.util.TreeSet<>(List.of("coins", "dex")), reach.reachedBy(), "only Coins and Dex reach the target");
+        // A comment is no code: one inside by_action changes nothing.
+        String byAction = "pub fn by_action(";
+        var commented = edit(files, "lib/joust/effects.ak", byAction, "// staked is True here\n" + byAction);
+        assertNull(LiteralFalseProof.reliefProblem(commented), "a comment changes no site's blanked text");
+
+        String effects = "lib/joust/effects.ak", instance = "lib/joust/instance.ak", coins = "validators/coins.ak";
+        String use = "use joust/instance\n", mint = "  let minted = instance.ledger_tokens_data(self.mint, policy)\n";
+        var probes = new LinkedHashMap<String, Map<String, String>>();
+        // Fable's r10 forms (C367).
+        probes.put("(a) a module constant holding the function", edit(edit(files, effects, use, use + "\nconst check = instance.is_state_address_of\n"),
+                effects, mint, "  expect [i, ..] = self.inputs\n  expect check(i.output.address, policy, True)\n" + mint));
+        probes.put("(a') a module constant holding a function literal", edit(edit(files, effects, use,
+                use + "\nconst dest_true = fn(a, p) { instance.is_state_address_of(a, p, True) }\n"),
+                effects, mint, "  expect [i, ..] = self.inputs\n  expect dest_true(i.output.address, policy)\n" + mint));
+        probes.put("(b) a pub fn after the tests marker", edit(edit(files, instance, "\n// ---- tests",
+                "\n// ---- tests\n\npub fn dest_true(address: Address, policy: PolicyId) -> Bool {\n  is_state_address_of(address, policy, True)\n}\n"),
+                effects, mint, "  expect [i, ..] = self.inputs\n  expect instance.dest_true(i.output.address, policy)\n" + mint));
+        var sub = edit(files, effects, mint, "  expect [i, ..] = self.inputs\n  expect x.dest_true(i.output.address, policy)\n" + mint);
+        sub = edit(sub, effects, use, use + "use joust/sub/x\n");
+        sub.put("lib/joust/sub/x.ak", "use joust/instance\n\npub fn dest_true(a, p) {\n  instance.is_state_address_of(a, p, True)\n}\n");
+        probes.put("(c) a module below lib/joust/", sub);
+        var aliased = edit(files, effects, use, "use joust/instance.{is_state_address_of as check_dest}\n");
+        probes.put("(d) a binder continuing with !=", edit(aliased, effects, mint, "  expect [i, ..] = self.inputs\n  let check_dest = destroy\n"
+                + "    != check_dest(i.output.address, policy, True)\n  expect check_dest || True\n" + mint));
+        probes.put("(d') a binder continuing with %", edit(aliased, effects, mint, "  expect [i, ..] = self.inputs\n  let n = 7\n"
+                + "    % if check_dest(i.output.address, policy, True) { 2 } else { 3 }\n  expect n > 0\n" + mint));
+        probes.put("(e) a fn type naming the alias", edit(aliased, effects, mint, "  expect [i, ..] = self.inputs\n  let _g: fn(check_dest) -> Bool =\n"
+                + "    if check_dest(i.output.address, policy, True) { fn(_) { True } } else { fn(_) { False } }\n" + mint));
+        // Codex's r9 forms (C362).
+        probes.put("r9 (1) a comment inside the import list", edit(edit(files, effects, use,
+                "use joust/instance.{\n  // destination check\n  is_state_address_of as check_dest,\n}\n"),
+                effects, mint, "  expect [i, ..] = self.inputs\n  expect check_dest(i.output.address, policy, True)\n" + mint));
+        probes.put("r9 (2) a multiline if/else binder", edit(aliased, effects, mint, "  expect [i, ..] = self.inputs\n"
+                + "  let check_dest = if destroy { True }\n    else { check_dest(i.output.address, policy, True) }\n  expect check_dest\n" + mint));
+        // The earlier probes (r5 V619, r6 C210, r7 C336).
+        probes.put("Coins passing True", edit(files, coins, "], False)", "], True)"));
+        probes.put("Coins calling is_state_address_of directly", edit(files, coins, "\nvalidator ", "\nfn x(a, p) {\n  instance.is_state_address_of(a, p, False)\n}\n\nvalidator "));
+        probes.put("Coins passing by_action as a value", edit(files, coins, "\nvalidator ", "\nfn x(xs) {\n  list.any(xs, effects.by_action)\n}\n\nvalidator "));
+        probes.put("by_action passing True", edit(files, effects, "policy,\n        staked,\n      )", "policy,\n        True,\n      )"));
+        probes.put("a second call of the target", edit(files, instance, "\n// ---- tests", "\npub fn y(a, p) { is_staked_state_address(a, p) }\n\n// ---- tests"));
+        probes.put("the flag rebound before the forwarding call", edit(files, effects, "      if !found && i.output_reference == by && instance.is_state_address_of(",
                 "      let staked = True\n      if !found && i.output_reference == by && instance.is_state_address_of("));
-        assertNotEquals(modules.get("effects"), rebound.get("effects"));
-        assertFalse(libraryForwardsStaked(rebound), "let staked = True before the forwarding call");
-        var aliased = new LinkedHashMap<>(modules);
-        aliased.put("effects", modules.get("effects").replace("        let tok = lifecycle_token_of(i.output.value, policy)\n",
-                "        let f = instance.is_staked_state_address\n        expect f(i.output.address, policy)\n        let tok = lifecycle_token_of(i.output.value, policy)\n"));
-        assertNotEquals(modules.get("effects"), aliased.get("effects"));
-        assertFalse(libraryForwardsStaked(aliased), "the target through a local inside by_action");
-        var valued = new LinkedHashMap<>(modules);
-        valued.put("objects", modules.get("objects").replace("\n// ---- tests",
-                "\npub fn z(xs, p) { list.any(xs, fn(a) { let g = instance.is_state_address_of\n g(a, p, True) }) }\n\n// ---- tests"));
-        assertNotEquals(modules.get("objects"), valued.get("objects"));
-        assertFalse(libraryForwardsStaked(valued), "is_state_address_of bound to a local by another library function");
-        // #253 r7 C336 (Codex's probe): in effects.mint_matches (whose by_action parameter is a local of that name), a local
-        // named is_state_address_of bound to the qualified function and called with True. The forwarding proof fails (a
-        // qualified value reference), and the caller analysis reaches mint_matches (so a contract naming it is no
-        // literal-False caller).
-        var probe = new LinkedHashMap<>(modules);
-        probe.put("effects", modules.get("effects").replace("  let minted = instance.ledger_tokens_data(self.mint, policy)\n",
+        probes.put("is_state_address_of bound to a same-name local in mint_matches", edit(files, effects, mint,
                 "  let is_state_address_of = instance.is_state_address_of\n  expect [i, ..] = self.inputs\n"
-                        + "  expect is_state_address_of(i.output.address, policy, True)\n  let minted = instance.ledger_tokens_data(self.mint, policy)\n"));
-        assertNotEquals(modules.get("effects"), probe.get("effects"));
-        assertFalse(libraryForwardsStaked(probe), "Codex's probe: is_state_address_of bound to a same-name local and called with True");
-        var probeReaching = reachingAcross(probe, "instance", "is_staked_state_address");
-        assertTrue(probeReaching.contains("effects.mint_matches"), "the caller analysis follows the qualified value: " + probeReaching);
-        assertFalse(reaching.contains("effects.mint_matches"), "the kept library's mint_matches does not reach the target: " + reaching);
-        for (String c : LITERAL_FALSE_CONTRACTS) {
-            String v = read(PROJECT.resolve("validators/" + AikenParityTest.module(c) + ".ak")), t = read(PROJECT.resolve(transitionsFile(c)));
-            if ((v + t).contains("effects.mint_matches(")) {
-                assertFalse(onlyByActionFalse(probeReaching, "is_staked_state_address", v, t), c + ": calls the probed mint_matches");
-            }
+                        + "  expect is_state_address_of(i.output.address, policy, True)\n" + mint));
+        // #253 r10 (the coordinator's ruling and probe): a validator module may import another; the guard is absolute.
+        String wards = "validators/wards.ak";
+        var calls = new TreeMap<>(files);
+        calls.put(wards, "use coins\n" + files.get(wards) + "\nfn x(t) {\n  coins.j__settle(t, True)\n}\n");
+        probes.put("a validator importing coins and calling its j__settle", calls);
+        var imports = new TreeMap<>(files);
+        imports.put(wards, "use coins\n" + files.get(wards));
+        probes.put("a validator importing coins, nothing called", imports);
+        var unqualified = new TreeMap<>(files);
+        unqualified.put(wards, "use coins.{j__settle as s}\n" + files.get(wards));
+        probes.put("a validator importing a name from coins", unqualified);
+        String txs = LiteralFalseProof.CONTRACTS_DIR + "/wards/transitions.ak";
+        probes.put("a library module importing a validator module", edit(files, txs, files.get(txs), "use dex\n" + files.get(txs)));
+        var unknown = new TreeMap<>(files);
+        unknown.put("lib/joust/extra.ak", "pub fn nothing() {\n  True\n}\n");
+        probes.put("an unpinned file", unknown);
+        var less = new TreeMap<>(files);
+        less.remove("lib/joust/debug.ak");
+        probes.put("a pinned file missing", less);
+        var before = new TreeMap<>(files);
+        before.put(effects, "x\n" + files.get(effects));
+        probes.put("code before a file's first item", before);
+        probes.put("a tracked name between two items (inside a use region)", edit(files, effects, use, use + "is_state_address_of\n"));
+        for (var p : probes.entrySet()) {
+            String why = LiteralFalseProof.reliefProblem(p.getValue());
+            System.out.println("[aiken mutants] C367 probe " + p.getKey() + ": " + why);
+            assertNotNull(why, p.getKey() + ": no relief");
         }
-        // #253 r8 C344 (Codex's probes). (1) An aliased unqualified import (use joust/instance.{is_state_address_of as
-        // check_dest}) called with True in mint_matches: resolved to its canonical function, so the caller analysis reaches
-        // mint_matches and Coins and Dex are no literal-False callers.
-        var renamed = new LinkedHashMap<>(modules);
-        renamed.put("effects", modules.get("effects").replace("use joust/instance\n", "use joust/instance.{is_state_address_of as check_dest}\n")
-                .replace("  let minted = instance.ledger_tokens_data(self.mint, policy)\n",
-                        "  expect [i, ..] = self.inputs\n  expect check_dest(i.output.address, policy, True)\n  let minted = instance.ledger_tokens_data(self.mint, policy)\n"));
-        assertEquals(2, count(renamed.get("effects"), "check_dest"), "the probe applied");
-        var renamedReaching = reachingAcross(renamed, "instance", "is_staked_state_address");
-        assertTrue(renamedReaching.contains("effects.mint_matches"), "an aliased import resolves to its canonical function: " + renamedReaching);
-        String rm = functionBodies(renamed.get("effects")).get("mint_matches");
-        assertEquals(List.of(true), references(rm.substring(rm.indexOf('(')), "is_state_address_of", "effects", "instance", imports(renamed.get("effects"))));
-        assertEquals("instance.is_state_address_of", imports(renamed.get("effects")).unqualified().get("check_dest"));
-        int reachedBy = 0;
-        for (String c : LITERAL_FALSE_CONTRACTS) {
-            String v = read(PROJECT.resolve("validators/" + AikenParityTest.module(c) + ".ak")), t = read(PROJECT.resolve(transitionsFile(c)));
-            if (!(v + t).contains("effects.mint_matches(")) continue;
-            reachedBy++;
-            assertFalse(onlyByActionFalse(renamedReaching, "is_staked_state_address", v, t), c + ": calls mint_matches, which calls check_dest");
-        }
-        assertEquals(LITERAL_FALSE_CONTRACTS.size(), reachedBy, "Coins and Dex call mint_matches");
-        // #253 r9 C362 (Codex's reproductions). (1) The aliased import with a comment inside its list; (2) the alias bound by a
-        // same-name local whose right-hand side is a multiline if/else calling the alias with True. Both reach mint_matches,
-        // so Coins and Dex are no literal-False callers.
-        String mintCall = "  let minted = instance.ledger_tokens_data(self.mint, policy)\n";
-        var commented = new LinkedHashMap<>(modules);
-        commented.put("effects", modules.get("effects").replace("use joust/instance\n", "use joust/instance.{\n  // destination check\n  is_state_address_of as check_dest,\n}\n")
-                .replace(mintCall, "  expect [i, ..] = self.inputs\n  expect check_dest(i.output.address, policy, True)\n" + mintCall));
-        var multiline = new LinkedHashMap<>(modules);
-        multiline.put("effects", modules.get("effects").replace("use joust/instance\n", "use joust/instance.{is_state_address_of as check_dest}\n")
-                .replace(mintCall, "  expect [i, ..] = self.inputs\n  let check_dest = if destroy { True }\n    else { check_dest(i.output.address, policy, True) }\n"
-                        + "  expect check_dest\n" + mintCall));
-        for (var probed : List.of(Map.entry("a comment inside the import list", commented), Map.entry("a multiline if/else binder", multiline))) {
-            var m = probed.getValue();
-            assertNotEquals(modules.get("effects"), m.get("effects"), probed.getKey() + ": the probe applied");
-            assertEquals("instance.is_state_address_of", imports(m.get("effects")).unqualified().get("check_dest"), probed.getKey());
-            String body = functionBodies(m.get("effects")).get("mint_matches");
-            assertEquals(List.of(true), references(body.substring(body.indexOf('(')), "is_state_address_of", "effects", "instance", imports(m.get("effects"))),
-                    probed.getKey() + ": the call with True is the function's");
-            var r = reachingAcross(m, "instance", "is_staked_state_address");
-            assertTrue(r.contains("effects.mint_matches"), probed.getKey() + ": " + r);
-            for (String c : LITERAL_FALSE_CONTRACTS) {
-                String v = read(PROJECT.resolve("validators/" + AikenParityTest.module(c) + ".ak")), t = read(PROJECT.resolve(transitionsFile(c)));
-                assertFalse(onlyByActionFalse(r, "is_staked_state_address", v, t), c + ": " + probed.getKey());
-            }
-        }
-        // Fail closed: an import entry of another form, a binder's right-hand side followed by a line opening a bracket, and
-        // an unterminated literal are not proved (the proof fails, nothing is guessed); a `//` inside a literal is no comment.
-        var odd = new LinkedHashMap<>(modules);
-        odd.put("effects", modules.get("effects").replace("use joust/instance\n", "use joust/instance.{is_state_address_of as}\n"));
-        assertThrows(Unprovable.class, () -> imports(odd.get("effects")));
-        assertFalse(libraryForwardsStaked(odd), "an import entry of another form");
-        assertThrows(Unprovable.class, () -> references("(x) -> Bool {\n  let f = g\n  (x)\n  f\n}", "f", "m", "m", imports("")));
-        assertThrows(Unprovable.class, () -> code("fn x() { trace @\"open\n }"));
-        assertEquals(List.of(true), references("(x) -> Bool {\n  let f = if a { True }\n    else { f(x) }\n  f\n}", "f", "m", "m", imports("")),
-                "the else line is the right-hand side's: the call is the function's, the last f the local");
-        assertEquals(List.of(), references("(x) -> Bool { trace @\"f(1)\" // f(2)\n True }", "f", "m", "m", imports("")), "in a literal or a comment: none");
-        for (String c : LITERAL_FALSE_CONTRACTS) {
-            String v = read(PROJECT.resolve("validators/" + AikenParityTest.module(c) + ".ak")), t = read(PROJECT.resolve(transitionsFile(c)));
-            assertFalse(onlyByActionFalse(reaching, "is_staked_state_address", v + "\nfn x(a, p) { trace @\"//\" instance.is_state_address_of(a, p, False) }", t),
-                    c + ": a call after a literal holding //");
-        }
-        // (2) A same-name unqualified binding on its own right-hand side: the occurrence in the right-hand side is the function
-        // (the binder's scope starts after it), the later one the local.
-        var own = new LinkedHashMap<>(modules);
-        own.put("instance", modules.get("instance").replace("\n// ---- tests",
-                "\npub fn w(a, p) {\n  let is_state_address_of = is_state_address_of(a, p, True)\n  is_state_address_of\n}\n\n// ---- tests"));
-        assertNotEquals(modules.get("instance"), own.get("instance"));
-        String wb = functionBodies(own.get("instance")).get("w");
-        assertEquals(List.of(true), references(wb.substring(wb.indexOf('(')), "is_state_address_of", "instance", "instance", imports(own.get("instance"))));
-        assertTrue(reachingAcross(own, "instance", "is_staked_state_address").contains("instance.w"), "the right-hand side's call reaches the target");
-        var none0 = imports("");
-        assertEquals(List.of(true), references("(x) -> Bool {\n  let f = f(x)\n  f\n}", "f", "m", "m", none0), "its own right-hand side");
-        assertEquals(List.of(false), references("(x) -> Bool {\n  let f =\n    g(f)\n  f\n}", "f", "m", "m", none0), "a right-hand side on the next line");
-        assertEquals(List.of(true), references("(x) -> Bool {\n  let f = a\n    && f(x)\n  f\n}", "f", "m", "m", none0), "a continued right-hand side");
-        assertEquals(List.of(true, true), references("(x) -> Bool { g(1) && n.f(2) }", "f", "m", "n", imports("use joust/n.{f as g}")),
-                "an aliased import and the qualified name");
-        assertEquals(List.of(), references("(x) -> Bool { f(1) }", "f", "m", "n", imports("use joust/n.{f as g}")), "the original spelling is not imported");
-        // The same-name local stays a local: mint_matches' by_action parameter (an Int) is no reference to effects.by_action,
-        // and the probe's local after its binding is none either; the qualified value is.
-        String mm = functionBodies(probe.get("effects")).get("mint_matches");
-        assertEquals(List.of(false), references(mm.substring(mm.indexOf('(')), "is_state_address_of", "effects", "instance", imports(probe.get("effects"))));
-        // A local's scope is its block: a nested fn's parameter, or a let in an inner block, shadows only there.
-        var none = imports("");
-        assertEquals(List.of(true), references("(x) -> Bool { list.any(x, fn(f) { f(1) }) && f(2) }", "f", "m", "m", none));
-        assertEquals(List.of(false), references("(x) -> Bool { let y = { let f = 1\n f } && g(f) }", "f", "m", "m", none));
-        assertEquals(List.of(), references("(f: Int) -> Bool { f == 1 }", "f", "m", "m", none), "the definition's own parameter");
-        assertEquals(List.of(true, false), references("(x) -> Bool { i.f(1) && list.any(x, i.f) && j.f }", "f", "m", "n",
-                imports("use joust/n as i\nuse joust/k as j")), "through the alias only, called and as a value");
-        assertEquals(List.of(true), references("(x) -> Bool { f(1) }", "f", "m", "n", imports("use joust/n.{f}")), "imported unqualified");
-        String km = functionBodies(modules.get("effects")).get("mint_matches");
-        assertEquals(List.of(), references(km.substring(km.indexOf('(')), "by_action", "effects", "effects", imports(modules.get("effects"))));
-        for (String c : LITERAL_FALSE_CONTRACTS) {
-            String v = read(PROJECT.resolve("validators/" + AikenParityTest.module(c) + ".ak")), t = read(PROJECT.resolve(transitionsFile(c)));
-            assertFalse(onlyByActionFalse(reaching, "is_staked_state_address", v + "\nfn x(a, p) { let f = instance.is_state_address_of\n f(a, p, True) }", t),
-                    c + ": is_state_address_of through a local function value");
-            assertFalse(onlyByActionFalse(reaching, "is_staked_state_address", v + "\nfn x(xs) { list.any(xs, effects.by_action) }", t),
-                    c + ": by_action passed as a value");
-        }
-        // No other contract of the run reaches the function through by_action's flag.
-        for (String c : AikenParityTest.CONTRACTS) {
-            if (LITERAL_FALSE_CONTRACTS.contains(c)) continue;
-            String v = read(PROJECT.resolve("validators/" + AikenParityTest.module(c) + ".ak"));
-            assertFalse(v.contains("effects.by_action("), c + " calls effects.by_action: the equivalents' contracts are Coins and Dex");
-        }
+    }
+
+    /** {@code files} with {@code from} replaced by {@code to} in {@code file} (once; it must occur). */
+    static Map<String, String> edit(Map<String, String> files, String file, String from, String to) {
+        String text = files.get(file);
+        assertNotNull(text, file);
+        assertTrue(text.contains(from), file + " holds the probe's anchor: " + from);
+        var out = new TreeMap<>(files);
+        out.put(file, text.replaceFirst(java.util.regex.Pattern.quote(from), java.util.regex.Matcher.quoteReplacement(to)));
+        return out;
     }
 
     @Test
@@ -1416,7 +1331,8 @@ class AikenMutationTest {
         // Support-library checks, inside each check function (#234 review D1, C7).
         var transitions = new LinkedHashMap<String, String>();
         for (String c : contracts) transitions.put(c, read(PROJECT.resolve(transitionsFile(c))));
-        var libModules = libModules(PROJECT);
+        // #253 r10 C367: the project's whole pinned file set, for the word-level reach and the literal-False proof.
+        var lfFiles = LiteralFalseProof.files(PROJECT);
         // #245 r2 C92: reachability across the support modules, from each generated contract (its validator and its
         // transitions), through every module's imports and aliases (effects.ledger reaches value.from_ledger).
         var moduleTexts = supportModuleTexts();
@@ -1485,22 +1401,22 @@ class AikenMutationTest {
                     // C135: through calls in any support module (effects.ak's is_state_address_of call, say), by every
                     // contract; and, after the build, whether the mutant changes an M1 contract's compiled script at all.
                     M3_ONLY_SEEN.add(sm.id());
-                    // #253 r9 C362: a reach the scanner cannot prove counts as reached by every contract (no exemption, no relief).
-                    java.util.Set<String> proved;
+                    // #253 r10 C367: the word-level reach (LiteralFalseProof.reach: every occurrence of a tracked name in every
+                    // region of the project's files); a reach not proved counts as every contract's (no exemption, no relief).
+                    List<String> reachedBy;
                     try {
-                        proved = reachingAcross(libModules, module, sm.fn());
+                        var modules = LiteralFalseProof.reach(lfFiles, sm.fn()).reachedBy();
+                        reachedBy = contracts.stream().filter(c -> modules.contains(AikenParityTest.module(c))).toList();
                     } catch (Unprovable e) {
-                        proved = null;
-                        System.out.println("[aiken mutants] C362: the reach of " + sm.id() + " is not proved (" + e.getMessage() + "): reached by every contract");
+                        reachedBy = List.copyOf(contracts);
+                        System.out.println("[aiken mutants] C367: the reach of " + sm.id() + " is not proved (" + e.getMessage() + "): reached by every contract");
                     }
-                    var reaching = proved;
-                    var reachedBy = reaching == null ? List.copyOf(contracts) : contracts.stream().filter(c -> reaching.stream().anyMatch(q -> validators.get(c).contains(q + "(")
-                            || transitions.get(c).contains(q + "("))).toList();
                     if (!reachedBy.isEmpty()) M3_ONLY_REACHED.put(sm.id(), "called by " + reachedBy);
-                    // #253 (r5): whether each contract reaching it does so only through effects.by_action's literal False.
-                    if (reaching != null && !reachedBy.isEmpty() && libraryForwardsStaked(libModules)
-                            && reachedBy.stream().allMatch(c -> onlyByActionFalse(reaching, sm.fn(), validators.get(c), transitions.get(c)))) {
-                        LITERAL_FALSE_ONLY.put(sm.id(), List.copyOf(reachedBy));
+                    // #253 (r5), r10 C367: the literal-False relief, only where every site is a pinned one (LiteralFalseProof).
+                    if (sm.fn().equals(LiteralFalseProof.TARGET) && !reachedBy.isEmpty()) {
+                        String why = LiteralFalseProof.reliefProblem(lfFiles);
+                        if (why == null) LITERAL_FALSE_ONLY.put(sm.id(), List.copyOf(reachedBy));
+                        else System.out.println("[aiken mutants] C367: no literal-False relief for " + sm.id() + ": " + why);
                     }
                     // The m3b merge: AikenReach's verdict too (reached by either: no exemption).
                     var crossBy = contracts.stream().filter(c -> reach.get(c).contains(module + "." + sm.fn())).toList();
@@ -1647,7 +1563,7 @@ class AikenMutationTest {
 
     /**
      * #253 (r5, the coordinator's decision): the pinned mutants inside {@code instance.is_staked_state_address} that M1 contracts
-     * reach, by id, with the contracts each reaches exactly when the run's proof holds ({@link #onlyByActionFalse}).
+     * reach, by id, with the contracts each reaches exactly when the run's proof holds ({@link LiteralFalseProof#reliefProblem}).
      */
     static final Map<String, List<String>> LITERAL_FALSE_ONLY = new java.util.concurrent.ConcurrentSkipListMap<>();
 
@@ -1674,145 +1590,6 @@ class AikenMutationTest {
     static final Map<String, java.util.Set<String>> M3_ONLY_CALLERS = new java.util.concurrent.ConcurrentSkipListMap<>();
     /** #253 r5 C193: per pinned M3-only mutant, the contracts whose compiled script it changes. */
     static final Map<String, java.util.Set<String>> M3_ONLY_CHANGED = new java.util.concurrent.ConcurrentSkipListMap<>();
-
-    /**
-     * #253 (r5): whether a contract's generated code reaches {@code fn} (in {@code instance}) only through
-     * {@code effects.by_action} with the literal {@code False} as its staked flag: of the functions reaching it
-     * ({@code reaching}, across modules), the contract calls none but {@code effects.by_action}, and each of its calls
-     * of it ends in {@code , False)}. With {@code is_state_address_of}'s staked arm the only call of {@code fn}
-     * (the pinned text {@code if staked { is_staked_state_address(address, policy) } else {...}}), that arm never runs.
-     */
-    static boolean onlyByActionFalse(java.util.Set<String> reaching, String fn, String validator, String transitions) {
-        try {
-            return onlyByFalse(reaching, fn, validator, transitions);
-        } catch (Unprovable e) {
-            return false;   // #253 r9 C362: not proved, not claimed
-        }
-    }
-
-    private static boolean onlyByFalse(java.util.Set<String> reaching, String fn, String validator, String transitions) {
-        if (!fn.equals("is_staked_state_address")) return false;
-        // Comments left out (a comment naming a function is no reference).
-        String code = code(validator + "\n" + transitions);   // #253 r9 C362: lexically, a `//` inside a literal is none
-        // #253 r5 V619 (C193's probes): no occurrence at all of a reaching name but by_action's, called or not (a function
-        // passed as a value, or bound to a local, reaches it as surely as a call), qualified or imported unqualified.
-        for (String q : reaching) {
-            if (q.equals("effects.by_action")) continue;
-            String name = q.substring(q.indexOf('.') + 1);
-            if (Pattern.compile("(?<![\\w])" + Pattern.quote(name) + "(?![\\w])").matcher(code).find()) return false;
-        }
-        var call = Pattern.compile("effects\\.by_action\\(([^()]*(?:\\([^()]*\\)[^()]*)*)\\)").matcher(code);
-        int calls = 0;
-        while (call.find()) {
-            calls++;
-            if (!call.group(1).strip().endsWith(", False")) return false;
-        }
-        // Every occurrence of by_action is one of those calls (none passed as a value, none called unqualified).
-        return calls > 0 && calls == Pattern.compile("(?<![\\w])by_action(?![\\w])").matcher(code).results().count();
-    }
-
-    /**
-     * #253 (r5): the library half of the literal-False proof. {@code is_staked_state_address} is called once in the support
-     * library, in {@code is_state_address_of}'s {@code if staked} arm, and {@code effects.by_action} passes its own
-     * {@code staked} parameter there (so its literal argument decides the arm).
-     */
-    static boolean libraryForwardsStaked(Map<String, String> modules) {
-        try {
-            return forwardsStaked(modules);
-        } catch (Unprovable e) {
-            return false;   // #253 r9 C362: not proved, not claimed
-        }
-    }
-
-    private static boolean forwardsStaked(Map<String, String> modules) {
-        // #253 r6 C210: the two forwarding bodies pinned whole (normalized: whitespace and comment lines left out), so the
-        // flag's binding is established through both (a `let staked = True` before the call, or any other change, voids it).
-        String of = functionBodies(modules.getOrDefault("instance", "")).getOrDefault("is_state_address_of", "").replaceAll("\\s+", "");
-        String by = functionBodies(modules.getOrDefault("effects", "")).getOrDefault("by_action", "").replaceAll("\\s+", "");
-        if (!of.equals(PINNED_IS_STATE_ADDRESS_OF) || !by.equals(PINNED_BY_ACTION)) return false;
-        // The target named exactly twice in the whole library: its definition and is_state_address_of's call (an alias, a
-        // value or another call names it a third time).
-        int target = 0;
-        for (String text : modules.values()) {
-            for (String body : functionBodies(text).values()) {
-                target += (int) Pattern.compile("(?<![\\w])is_staked_state_address(?![\\w])").matcher(body).results().count();
-            }
-        }
-        if (target != 2) return false;
-        // #253 r8 C344: and through the one resolution (an aliased or unqualified import, a value): exactly one reference in
-        // the whole library, is_state_address_of's call.
-        int resolved = 0;
-        for (var m : modules.entrySet()) {
-            Imports im = imports(m.getValue());
-            for (var fb : functionBodies(m.getValue()).entrySet()) {
-                var refs = references(fb.getValue().substring(fb.getValue().indexOf('(')), "is_staked_state_address", m.getKey(), "instance", im);
-                if (!refs.isEmpty() && !(m.getKey().equals("instance") && fb.getKey().equals("is_state_address_of") && refs.equals(List.of(true)))) return false;
-                resolved += refs.size();
-            }
-        }
-        if (resolved != 1) return false;
-        // The forwarding functions are only defined and called, never referenced as values (a function binding one of them
-        // to a local, or passing it, could reach the target with any flag). #253 r7 C336: resolved per occurrence
-        // ({@link #references}): a qualified reference through the module's alias is the function whatever the body binds; an
-        // unqualified one is a local where a binder of the name is in scope before it, else the function. Every reference to
-        // the function must be a call.
-        for (var f : Map.of("is_state_address_of", "instance", "by_action", "effects").entrySet()) {
-            for (var m : modules.entrySet()) {
-                Imports im = imports(m.getValue());
-                for (String body : functionBodies(m.getValue()).values()) {
-                    if (references(body.substring(body.indexOf('(')), f.getKey(), m.getKey(), f.getValue(), im).contains(false)) return false;
-                }
-            }
-        }
-        return true;
-    }
-
-    /** #253 r7 C336: the end of the block {@code from} is in: its closing brace's index (the text's length if none). */
-    static int blockEnd(String body, int from) {
-        int depth = 0;
-        for (int i = from; i < body.length(); i++) {
-            char c = body.charAt(i);
-            if (c == '{') depth++;
-            else if (c == '}' && depth-- == 0) return i;
-        }
-        return body.length();
-    }
-
-    /**
-     * #253 r7 C336: a module's imports of the support library: alias to module, and (#253 r8 C344) a name imported
-     * unqualified, by the local name it is bound to ({@code f} or the {@code g} of {@code f as g}), to its canonical
-     * {@code module.fn}.
-     */
-    record Imports(Map<String, String> aliases, Map<String, String> unqualified) { }
-
-    static Imports imports(String text) {
-        var aliases = new java.util.HashMap<String, String>();
-        var unqualified = new java.util.HashMap<String, String>();
-        // #253 r9 C362: on the code alone (comments and literal contents blanked lexically, offsets kept), so a comment inside
-        // an import list hides no entry; an entry of any other form than `name` or `name as alias` fails the proof closed.
-        String code = code(text);
-        Matcher u = Pattern.compile("(?m)^use\\s+joust/(\\w+)(?:\\.\\{([^}]*)\\})?(?:\\s+as\\s+(\\w+))?").matcher(code);
-        while (u.find()) {
-            aliases.put(u.group(3) != null ? u.group(3) : u.group(1), u.group(1));
-            if (u.group(2) != null) {
-                for (String n : u.group(2).split(",")) {
-                    String entry = n.strip();
-                    if (entry.isEmpty()) continue;   // a trailing comma
-                    Matcher e = Pattern.compile("([A-Za-z_]\\w*)(?:\\s+as\\s+([A-Za-z_]\\w*))?").matcher(entry);
-                    if (!e.matches()) throw new Unprovable("an import entry of another form: " + entry);
-                    if (Character.isLowerCase(e.group(1).charAt(0)) || e.group(1).charAt(0) == '_') {
-                        unqualified.put(e.group(2) != null ? e.group(2) : e.group(1), u.group(1) + "." + e.group(1));
-                    }
-                }
-            }
-        }
-        // Any other mention of the support library in a use statement (another form): not proved.
-        long uses = Pattern.compile("(?m)^\\s*use\\s+joust/").matcher(code).results().count();
-        if (uses != Pattern.compile("(?m)^use\\s+joust/(\\w+)(?:\\.\\{([^}]*)\\})?(?:\\s+as\\s+(\\w+))?").matcher(code).results().count()) {
-            throw new Unprovable("a use of the support library of another form");
-        }
-        return new Imports(aliases, unqualified);
-    }
 
     /**
      * #253 r9 C362 (the coordinator's ruling: fail closed): the scanner met a construct where it cannot establish a name's
@@ -1854,136 +1631,6 @@ class AikenMutationTest {
         return out.toString();
     }
 
-    /**
-     * #253 r7 C336, r8 C344: the occurrences in {@code body} (a definition's text from its parameter list, in module
-     * {@code own} with imports {@code im}) that refer to the function {@code target.name}, each as whether it is a call;
-     * the one resolution of the literal-False proof's forwarding half ({@link #libraryForwardsStaked}) and its caller
-     * analysis ({@link #reachingAcross}). Per occurrence:
-     * <ul>
-     *   <li>qualified ({@code q.name}): the function where {@code q} is an alias of {@code target} (or its own name where no
-     *   import rebinds it), called or a value, whatever the body binds; after another qualifier, a field (none);</li>
-     *   <li>unqualified: the function by any local name bound to it, {@code name} itself in {@code target}'s own module or
-     *   where {@code own} imports it so, and (C344) the {@code g} of an aliased import {@code target.{name as g}}, resolved
-     *   to its canonical module and function; unless a binder of that local name is in scope there. A binder's scope
-     *   (C344) starts after its right-hand side, which runs to the next {@code let} or {@code expect} of its block (an
-     *   over-approximation: an occurrence up to there counts as the function), and ends with its block; a {@code fn}'s
-     *   parameters are in scope in its body, the definition's in the whole body.</li>
-     * </ul>
-     */
-    static List<Boolean> references(String text, String name, String own, String target, Imports im) {
-        String body = code(text);   // #253 r9 C362: names in comments or literals are none
-        String canonical = target + "." + name;
-        // The unqualified spellings of the target in this module.
-        var spellings = new java.util.TreeSet<String>();
-        if (own.equals(target) && !im.unqualified().containsKey(name) || canonical.equals(im.unqualified().get(name))) spellings.add(name);
-        im.unqualified().forEach((local, fn) -> {
-            if (fn.equals(canonical)) spellings.add(local);
-        });
-        var out = new java.util.ArrayList<Boolean>();
-        // The qualified occurrences: always the target's own name.
-        Matcher o = Pattern.compile("(?<![\\w])" + Pattern.quote(name) + "(?![\\w])").matcher(body);
-        var counted = new java.util.HashSet<Integer>();
-        while (o.find()) {
-            int at = o.start();
-            int i = at - 1;
-            while (i >= 0 && Character.isWhitespace(body.charAt(i))) i--;
-            if (!(i >= 0 && body.charAt(i) == '.' && !(i > 0 && body.charAt(i - 1) == '.'))) continue;
-            int e = i - 1;
-            while (e >= 0 && Character.isWhitespace(body.charAt(e))) e--;
-            int b = e;
-            while (b >= 0 && (Character.isLetterOrDigit(body.charAt(b)) || body.charAt(b) == '_')) b--;
-            // An alias of the target, or the target's own name where no import rebinds it (over-approximating: safe).
-            String qualifier = body.substring(b + 1, e + 1);
-            if (target.equals(im.aliases().get(qualifier)) || qualifier.equals(target) && !im.aliases().containsKey(qualifier)) {
-                counted.add(at);
-                out.add(callAfter(body, o.end()));
-            }
-        }
-        // The unqualified occurrences of each spelling, a binder of that spelling in scope excepted.
-        for (String local : spellings) {
-            String q = Pattern.quote(local);
-            var binders = new java.util.ArrayList<int[]>();   // {the binder's position, its scope's start, its scope's end}
-            // #253 r9 C362: `expect f == x` binds nothing (an `=` of `==`).
-            Matcher let = Pattern.compile("(?<![\\w.])(?:let|expect)\\s+(" + q + ")\\s*(?::|=(?!=))").matcher(body);
-            while (let.find()) binders.add(new int[]{let.start(1), rhsEnd(body, let.end()), blockEnd(body, let.start(1))});
-            Matcher header = Pattern.compile("(?:\\A\\s*|(?<![\\w.])fn\\s*\\w*\\s*)\\(([^)]*)\\)").matcher(body);
-            while (header.find()) {
-                // The definition's own parameters: the whole body; a nested fn's: its body's block.
-                int open = body.indexOf('{', header.end());
-                int end = header.start() == 0 ? body.length() : open < 0 ? header.end() : blockEnd(body, open + 1);
-                // #253 r9 C362: a parameter list cut at a nested parenthesis cannot be read: not proved where it names the spelling.
-                if (header.group(1).contains("(") && Pattern.compile("(?<![\\w])" + q + "(?![\\w])")
-                        .matcher(body.substring(header.start(), open < 0 ? body.length() : open)).find()) {
-                    throw new Unprovable("a parameter list the scanner cannot read names " + local);
-                }
-                Matcher p = Pattern.compile("(?:^|,)\\s*(?:[a-z_]\\w*\\s+)?(" + q + ")\\s*(?=:|,|$)").matcher(header.group(1));
-                while (p.find()) binders.add(new int[]{header.start(1) + p.start(1), header.start(), end});
-            }
-            Matcher u = Pattern.compile("(?<![\\w])" + q + "(?![\\w])").matcher(body);
-            while (u.find()) {
-                int at = u.start();
-                if (counted.contains(at) || binders.stream().anyMatch(b -> b[0] == at)) continue;
-                int i = at - 1;
-                while (i >= 0 && Character.isWhitespace(body.charAt(i))) i--;
-                if (i >= 0 && body.charAt(i) == '.' && !(i > 0 && body.charAt(i - 1) == '.')) continue;   // a qualified name: above
-                if (binders.stream().anyMatch(b -> b[1] <= at && at < b[2])) continue;   // a local in scope
-                out.add(callAfter(body, u.end()));
-            }
-        }
-        return out;
-    }
-
-    /** Whether the name ending at {@code at} is called (an opening parenthesis next, after whitespace). */
-    static boolean callAfter(String body, int at) {
-        int j = at;
-        while (j < body.length() && Character.isWhitespace(body.charAt(j))) j++;
-        return j < body.length() && body.charAt(j) == '(';
-    }
-
-    /**
-     * #253 r8 C344: where the right-hand side of a binder ending at {@code from} (after its {@code =} or {@code :}) ends, for
-     * its scope's start: at the binder's own nesting depth, the first line end where the expression is complete (the line
-     * does not end in an operator, a comma or an opening bracket, and the next does not begin with an operator), the next
-     * {@code let} or {@code expect}, or its block's end. Never before the expression's end (an occurrence up to there
-     * counts as the function).
-     */
-    static int rhsEnd(String body, int from) {
-        int depth = 0;
-        Matcher kw = Pattern.compile("(?<![\\w.])(?:let|expect)(?![\\w])").matcher(body);
-        for (int i = from; i < body.length(); i++) {
-            char c = body.charAt(i);
-            if (c == '{' || c == '(' || c == '[') depth++;
-            else if (c == '}' || c == ')' || c == ']') {
-                if (depth-- == 0) return i;
-            } else if (depth == 0 && c == '\n') {
-                String before = body.substring(from, i).strip();
-                int j = i + 1;
-                while (j < body.length() && Character.isWhitespace(body.charAt(j))) j++;
-                boolean open = before.isEmpty() || "=&|+-*/<>,.?!(".indexOf(before.charAt(before.length() - 1)) >= 0;
-                boolean continues = j < body.length() && "=&|+-*/<>.?".indexOf(body.charAt(j)) >= 0;
-                // #253 r9 C362: an if's `else` (and a when's `is`) on the next line continues the expression; a next line
-                // opening a bracket may continue it or start the next one: not proved.
-                Matcher word = Pattern.compile("(else|is)(?![\\w])").matcher(body).region(j, body.length());
-                if (j < body.length() && word.lookingAt()) continues = true;
-                if (!open && !continues && j < body.length() && "([{".indexOf(body.charAt(j)) >= 0) {
-                    throw new Unprovable("a binder's right-hand side followed by a line opening a bracket");
-                }
-                if (!open && !continues) return i;
-            } else if (depth == 0 && (c == 'l' || c == 'e') && kw.find(i) && kw.start() == i) return i;
-        }
-        return body.length();
-    }
-
-    /** #253 r6 C210: {@code instance.is_state_address_of}, normalized: the staked arm is the target's one call. */
-    static final String PINNED_IS_STATE_ADDRESS_OF = "pubfnis_state_address_of(address:Address,policy:PolicyId,staked:Bool,)->Bool{ifstaked"
-            + "{is_staked_state_address(address,policy)}else{is_state_address(address,policy)}}";
-    /** #253 r6 C210: {@code effects.by_action}, normalized: its {@code staked} parameter passed straight to is_state_address_of. */
-    static final String PINNED_BY_ACTION = "pubfnby_action(self:Transaction,policy:PolicyId,by:OutputReference,tags:List<Int>,staked:Bool,)->Bool"
-            + "{list.foldl(self.inputs,False,fn(i,found){if!found&&i.output_reference==by&&instance.is_state_address_of(i.output.address,policy,"
-            + "staked,){lettok=lifecycle_token_of(i.output.value,policy)expectseq(tok)expectSome(rd)=pairs.get_first(self.redeemers,"
-            + "Spend(i.output_reference),)lettag=builtin.fst_pair(builtin.un_constr_data(rd))builtin.length_of_bytearray(tok)>0&&list.has(tags,tag)}"
-            + "else{found}},)}";
-
     static int count(String text, String what) {
         int n = 0;
         for (int i = text.indexOf(what); i >= 0; i = text.indexOf(what, i + 1)) n++;
@@ -2000,52 +1647,6 @@ class AikenMutationTest {
     /** The contracts AikenReach cannot resolve (it refuses), with why: no cross-check for them. */
     static final java.util.Set<String> REACH_UNRESOLVED = new java.util.TreeSet<>();
 
-    /** The support modules' texts ({@code lib/joust/<module>.ak}), by module name. */
-    static Map<String, String> libModules(Path project) {
-        try (Stream<Path> s = Files.list(project.resolve("lib/joust"))) {
-            var out = new TreeMap<String, String>();
-            for (Path f : s.filter(x -> x.toString().endsWith(".ak")).toList()) out.put(f.getFileName().toString().replace(".ak", ""), read(f));
-            return out;
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-    }
-
-    /**
-     * #253 C135: the functions ({@code module.fn}) of any support module that reach {@code module.fn} (itself included),
-     * through calls inside a module (unqualified) and across modules ({@code other.fn(}, as the support modules call each
-     * other: effects.ak's {@code instance.is_state_address_of(...)}).
-     */
-    static java.util.Set<String> reachingAcross(Map<String, String> modules, String module, String fn) {
-        var bodies = new LinkedHashMap<String, Map<String, String>>();
-        modules.forEach((m, text) -> bodies.put(m, functionBodies(text)));
-        var imports = new LinkedHashMap<String, Imports>();
-        modules.forEach((m, text) -> imports.put(m, imports(text)));
-        var out = new java.util.LinkedHashSet<String>(List.of(module + "." + fn));
-        boolean grew = true;
-        while (grew) {
-            grew = false;
-            for (var mod : bodies.entrySet()) {
-                for (var e : mod.getValue().entrySet()) {
-                    String q = mod.getKey() + "." + e.getKey();
-                    if (out.contains(q)) continue;
-                    // #253 r7 C336: per occurrence ({@link #references}), called or a value, through an alias, an unqualified
-                    // import or the own module, a same-name local excepted where it is in scope.
-                    String body = e.getValue().substring(e.getValue().indexOf('('));
-                    boolean calls = out.stream().anyMatch(f -> {
-                        String m = f.substring(0, f.indexOf('.')), name = f.substring(f.indexOf('.') + 1);
-                        return !references(body, name, mod.getKey(), m, imports.get(mod.getKey())).isEmpty();
-                    });
-                    if (calls) {
-                        out.add(q);
-                        grew = true;
-                    }
-                }
-            }
-        }
-        return out;
-    }
-
     /** Adapter mutants in functions no M1 contract calls (listed, not run). */
     static final java.util.Set<String> UNREACHED = new java.util.TreeSet<>();
 
@@ -2057,25 +1658,6 @@ class AikenMutationTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-    }
-
-    /** The functions of a module's text that reach {@code fn} (itself included), through calls inside the module. */
-    static java.util.Set<String> reaching(String text, String fn) {
-        var bodies = functionBodies(text);
-        var out = new java.util.LinkedHashSet<String>(List.of(fn));
-        boolean grew = true;
-        while (grew) {
-            grew = false;
-            for (var e : bodies.entrySet()) {
-                if (out.contains(e.getKey())) continue;
-                String body = e.getValue().substring(e.getValue().indexOf('(') + 1);
-                if (out.stream().anyMatch(f -> Pattern.compile("(?<![\\w.])" + Pattern.quote(f) + "\\(").matcher(body).find())) {
-                    out.add(e.getKey());
-                    grew = true;
-                }
-            }
-        }
-        return out;
     }
 
     /** Every module of the emitted support library ({@code lib/joust/<m>.ak}): its name and its text. */

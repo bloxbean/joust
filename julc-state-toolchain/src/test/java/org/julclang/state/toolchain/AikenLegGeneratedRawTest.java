@@ -72,7 +72,7 @@ class AikenLegGeneratedRawTest {
 
     static Plan plan(String contract, ThrowingConsumer<FourWay> run) throws Exception {
         var p = PROGRAMS.get(contract);
-        // A fresh identity per run: rule 8 runs once per program and arm.
+        // A fresh identity per run (#253 r9 C364: rule 8 takes each exact context of a program's arm once, in the run's own plan).
         AikenLeg.attachGenerated(p.f(), p.cborHex(), contract + ":c126-" + IDS.incrementAndGet());
         var plan = new Plan(new org.julclang.state.testkit.Untranslated(), new AikenLeg.PlanRaw());
         AikenLeg.CAPTURE.set(plan.skips());
