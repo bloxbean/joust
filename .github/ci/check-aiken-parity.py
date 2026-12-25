@@ -610,7 +610,8 @@ PROBLEM_LINE = re.compile(r'^\s*\[aiken (?:leg|native) m\d\]\s+(?:RULE 8 GATE|RA
 # #262 C331: the four-way contexts a leg skipped (not raw edits; AikenLeg.M3_UNTRANSLATED, one UNTRANSLATED line each), as
 # AikenLeg.M3_EXPECTED_UNTRANSLATED pins them: on M3 exactly the five certificates past Conway's tags in JscV2M3cAttackTest,
 # which the leg cannot retarget (malformed) and the native pass compares; on M4 none. Any other, or one missing, fails.
-UNTRANSLATED_LINE = re.compile(r'^\s*\[aiken (?:leg|native) m\d\]\s+UNTRANSLATED (.*?)\s*$', re.M)
+# #262 r5 C350: the RULE 8 line's class section, RawBases.byClass's "{k=v, k=v}": each class "D12 class <...>=<count>".
+RULE8_CLASSES = r'D12 class [^=]+=\d+(?:, D12 class [^=]+=\d+)*'
 _PAST_CONWAY = ('[engine:junit-jupiter]/[class:org.julclang.state.toolchain.JscV2M3cAttackTest]/'
                 '[method:aCertificatePastConway_isRefused_notTakenByTheLastArm()] #{} CERTIFY (certifying): not retargeted: malformed:'
                 ' a TxCert of another shape: Constr {} [Constr 1 [#<hash>]{}]')
@@ -670,23 +671,49 @@ def check_milestone(root, m, traced):
     for c, n, _a, _r, mm in rows:
         if int(n) == 0 or int(mm):
             problems.append(f"{m} {c}: {n} contexts, {mm} mismatches on the Aiken leg")
-    rule8 = milestone_line(leg_out, rf'^\s*{tag} RULE 8 m\d+:', rf'\s*{tag} RULE 8 {m}: (\d+) bases \(.*\), (\d+) edits: (\d+) paired, (\d+) vacuous, (\d+) unpaired, (\d+) untranslated;.*$',
+    # #262 r5 C350: the whole RULE 8 line, its refuse-more count and its class section included (each class "name=count",
+    # their sum the count; "{}" only for none), and its edits the sum of the paired, vacuous, unpaired and untranslated.
+    rule8 = milestone_line(leg_out, rf'^\s*{tag} RULE 8 m\d+:', rf'\s*{tag} RULE 8 {m}: (\d+) bases \((\d+) distinct jointly accepted contexts,'
+                           rf' (\d+) arms; the mutation runs (\d+) per arm\), (\d+) edits: (\d+) paired, (\d+) vacuous, (\d+) unpaired,'
+                           rf' (\d+) untranslated; refuse-more (\d+) by class \{{({RULE8_CLASSES})?\}}\s*$',
                            f"the {m} rule 8 line (RULE 8 {m})", problems)
-    edits = 0
+    edits, rule8_paired, rule8_refuse_more = 0, None, None
     if rule8:
-        bases, edits, paired, untranslated = int(rule8.group(1)), int(rule8.group(2)), int(rule8.group(3)), int(rule8.group(6))
-        if bases == 0 or edits == 0 or paired == 0 or untranslated:
-            problems.append(f"{m} rule 8: {bases} bases, {edits} edits, {paired} paired, {untranslated} untranslated")
+        bases, arms, edits, paired, vacuous, unpaired, untranslated, refuse_more = (int(rule8.group(i)) for i in (1, 3, 5, 6, 7, 8, 9, 10))
+        rule8_paired, rule8_refuse_more = paired, refuse_more
+        if bases == 0 or arms == 0 or edits == 0 or paired == 0 or untranslated:
+            problems.append(f"{m} rule 8: {bases} bases, {arms} arms, {edits} edits, {paired} paired, {untranslated} untranslated")
+        if paired + vacuous + unpaired + untranslated != edits:
+            problems.append(f"{m} rule 8: {edits} edits, but {paired} paired + {vacuous} vacuous + {unpaired} unpaired + {untranslated} untranslated")
+        by_class = [int(n) for n in re.findall(r'=(\d+)(?=, D12 class |$)', rule8.group(11) or '')]
+        if sum(by_class) != refuse_more or any(n == 0 for n in by_class):
+            problems.append(f"{m} rule 8: refuse-more {refuse_more}, but its classes count {by_class}")
+    # #262 r5 C350: the totals line's candidates are every "rule 8: <number> edited" line (a truncated one too); on M4 the
+    # separate "rule 8: <number> edits both refuse" line is its own summary; any other "rule 8: <number>" line is unknown.
     if m == 'm3':
-        totals = milestone_line(leg_out, rf'^\s*{tag} rule 8:.*\bedited contexts\b', rf'\s*{tag} rule 8: (\d+) edited contexts of (\d+) contracts, (\d+) accepted by Aiken alone, (\d+) refused by it alone in a refuse-more class\s*$',
+        totals = milestone_line(leg_out, rf'^\s*{tag} rule 8: \d+ edited\b', rf'\s*{tag} rule 8: (\d+) edited contexts of (\d+) contracts, (\d+) accepted by Aiken alone, (\d+) refused by it alone in a refuse-more class\s*$',
                                 "the m3 rule 8 totals line", problems)
         if totals and (int(totals.group(1)) == 0 or int(totals.group(3))):
             problems.append(f"m3 rule 8: {totals.group(1)} edited contexts, {totals.group(3)} accepted by Aiken alone")
+        known = (r'\d+ edited\b',)
     else:
-        totals = milestone_line(leg_out, rf'^\s*{tag} rule 8:.*\bedited contexts\b', rf'\s*{tag} rule 8: (\d+) edited contexts over (\d+) arms, (\d+) of them inside MapClaims; (\d+) in a D12 refuse-more class; (\d+) problems\s*$',
+        totals = milestone_line(leg_out, rf'^\s*{tag} rule 8: \d+ edited\b', rf'\s*{tag} rule 8: (\d+) edited contexts over (\d+) arms, (\d+) of them inside MapClaims; (\d+) in a D12 refuse-more class; (\d+) problems\s*$',
                                 "the m4 rule 8 totals line", problems)
         if totals and (int(totals.group(1)) == 0 or int(totals.group(3)) == 0 or int(totals.group(5))):
             problems.append(f"m4 rule 8: {totals.group(1)} edited contexts, {totals.group(3)} inside MapClaims, {totals.group(5)} problems")
+        milestone_line(leg_out, rf'^\s*{tag} rule 8: \d+ edits\b', rf'\s*{tag} rule 8: \d+ edits both refuse, the Aiken validator untraced at entry \(D12 class 1/2 or 2\)\s*$',
+                       "the m4 rule 8 both-refuse line", problems)
+        known = (r'\d+ edited\b', r'\d+ edits\b')
+    for line in re.findall(rf'^\s*{tag} rule 8: \d.*$', leg_out, re.M):
+        if not any(re.match(rf'\s*{tag} rule 8: {k}', line) for k in known):
+            problems.append(f"{m}: an unknown rule 8 summary: {line.strip()[:300]}")
+    if totals and rule8:
+        # The two summaries count the same edits: the totals' edited contexts are the RULE 8 line's paired ones, its
+        # refuse-more the RULE 8 line's.
+        t_refuse = int(totals.group(4))
+        if int(totals.group(1)) != rule8_paired or t_refuse != rule8_refuse_more:
+            problems.append(f"{m} rule 8: the totals ({totals.group(1)} edited, {t_refuse} refuse-more) are not the RULE 8 line's"
+                            f" ({rule8_paired} paired, {rule8_refuse_more} refuse-more)")
     ntag = re.escape(f'[aiken native {m}]')
     native = milestone_line(native_out, rf'^\s*{ntag} build:', rf'\s*{ntag} build: {build}; (\d+) tests passed on the Aiken builds, (\d+) failed, (\d+) aborted, (\d+) skipped; (\d+) tests\' evaluations paired with the JuLC run\s*$',
                             f"the {m} native summary ({'traced' if traced else 'default'} build)", problems)
@@ -702,12 +729,22 @@ def check_milestone(root, m, traced):
             problems.append(f"{m} native: {evaluations} evaluations paired, {total.group(2)} mismatches")
     for line in PROBLEM_LINE.findall(leg_out + '\n' + native_out):
         problems.append(f"{m}: a problem line: {line.strip()[:300]}")
+    # #262 r5 C351: the pinned skipped contexts only from the four-way suite, under this leg's exact tag, each a whole
+    # "UNTRANSLATED <payload>" line. Any other line naming UNTRANSLATED (bare, malformed, another tag, another suite, the
+    # native pass's) fails; RAW UNTRANSLATED is a problem line above.
     left = list(EXPECTED_MILESTONE_UNTRANSLATED[m])
-    for x in UNTRANSLATED_LINE.findall(leg_out + '\n' + native_out):
-        if x in left:
-            left.remove(x)
-        else:
-            problems.append(f"{m}: a problem line: a skipped context not expected: UNTRANSLATED {x[:300]}")
+    four_way = spec['leg'][1][0]
+    for c, o in outs.items():
+        for line in o.splitlines():
+            if not re.search(r'\bUNTRANSLATED\b', line) or re.search(r'\bRAW UNTRANSLATED\b', line):
+                continue
+            x = re.fullmatch(rf'{tag}\s+UNTRANSLATED (\S.*?)\s*', line) if c == four_way else None
+            if x is None:
+                problems.append(f"{m}: a problem line: an UNTRANSLATED line not the four-way suite's own ({c}): {line.strip()[:300]}")
+            elif x.group(1) in left:
+                left.remove(x.group(1))
+            else:
+                problems.append(f"{m}: a problem line: a skipped context not expected: UNTRANSLATED {x.group(1)[:300]}")
     for x in left:
         problems.append(f"{m}: an expected skipped context not reported: UNTRANSLATED {x[:300]}")
     return problems, (f"{m} leg ({'traced' if traced else 'default'} build): {contexts} contexts, {edits} rule 8 edits,"

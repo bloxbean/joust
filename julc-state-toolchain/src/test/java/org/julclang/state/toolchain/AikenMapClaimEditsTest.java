@@ -78,4 +78,49 @@ class AikenMapClaimEditsTest {
         // A write that differs only in its present flag (an insert or a removal) changes its entry too: emitted.
         assertTrue(names(context(List.of(write(entry(3, false, 0), entry(3, true, 0))))).contains(w0 + "'s after = its before (a write of nothing)"));
     }
+
+    /** The gate over one arm's base, its evaluated edits those of {@code names}. */
+    static List<String> gate(PlutusData base, java.util.function.Predicate<String> evaluated) {
+        var writes = new java.util.TreeMap<String, AikenLeg.MapWrites>();
+        AikenLeg.mapWriteBase(writes, "Bounds SPEND #1", "base", base);
+        for (String n : names(base)) if (evaluated.test(n)) AikenLeg.mapWriteEdit(writes, "Bounds SPEND #1", "base", n);
+        return AikenLeg.mapWriteProblems(writes);
+    }
+
+    /**
+     * #262 r5 C349 (Codex): the map writes are an inventory of the bases (independent of the edits), so an arm that loses
+     * the family alone, or every semantic write edit, fails; the inventory reads the writes the guard reads.
+     */
+    @Test
+    void theMapWriteGate_takesItsWritesFromTheBase_notFromTheEdits() {
+        PlutusData changing = write(entry(1, true, 5), entry(1, true, 6)), noOp = write(entry(2, true, 7), entry(2, true, 7));
+        PlutusData c = context(List.of(changing, noOp));
+        String w0 = "redeemer 0's claims[0] write 0", w1 = "redeemer 0's claims[0] write 1";
+        assertEquals(List.of(w0, w1), AikenMapClaimEdits.writes(c, false));
+        assertEquals(List.of(w0), AikenMapClaimEdits.writes(c, true));
+        // The control: every edit evaluated.
+        assertEquals(List.of(), gate(c, n -> true));
+        // The family lost alone (the guard taking a changing write).
+        var family = gate(c, n -> !n.equals(w0 + "'s after = its before (a write of nothing)"));
+        assertEquals(1, family.size(), family.toString());
+        assertTrue(family.get(0).contains("a changing write without an evaluated \"a write of nothing\"") && family.get(0).contains(w0), family.toString());
+        // Every semantic write edit of the arm lost (Codex's probe): the arm stays in the inventory and fails.
+        var all = gate(c, n -> !AikenLeg.MAP_WRITE.matcher(n).matches());
+        assertTrue(all.stream().anyMatch(x -> x.startsWith("Bounds SPEND #1: 2 × a write with no evaluated semantic write edit")), all.toString());
+        assertTrue(all.stream().anyMatch(x -> x.contains("a changing write without")), all.toString());
+        // An arm whose writes all write nothing (no family expected) still needs its other write edits.
+        PlutusData noOps = context(List.of(noOp));
+        assertEquals(List.of(), gate(noOps, n -> true));
+        var lost = gate(noOps, n -> !AikenLeg.MAP_WRITE.matcher(n).matches());
+        assertEquals(1, lost.size(), lost.toString());
+        assertTrue(lost.get(0).contains("a write with no evaluated semantic write edit"), lost.toString());
+        // The guard reversed: a write of nothing on a no-op write fails too.
+        var writes = new java.util.TreeMap<String, AikenLeg.MapWrites>();
+        AikenLeg.mapWriteBase(writes, "Bounds SPEND #1", "base", noOps);
+        for (String n : names(noOps)) AikenLeg.mapWriteEdit(writes, "Bounds SPEND #1", "base", n);
+        AikenLeg.mapWriteEdit(writes, "Bounds SPEND #1", "base", "redeemer 0's claims[0] write 0's after = its before (a write of nothing)");
+        assertTrue(AikenLeg.mapWriteProblems(writes).stream().anyMatch(x -> x.contains("on a write that writes nothing")), writes.toString());
+        // A context without MapClaims has no writes.
+        assertEquals(List.of(), AikenMapClaimEdits.writes(new ConstrData(0, List.of()), false));
+    }
 }

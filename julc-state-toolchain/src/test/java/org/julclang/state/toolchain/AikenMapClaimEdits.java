@@ -160,6 +160,29 @@ final class AikenMapClaimEdits {
         return out;
     }
 
+    /**
+     * #262 r5 C349: the writes of every MapClaims redeemer of {@code scriptContext}, named as {@link #variants} names their
+     * edits ("redeemer r's claims[i] write j"), read from the context alone; with {@code changing}, only the writes whose
+     * after differs from their before (those that carry "a write of nothing").
+     */
+    static List<String> writes(PlutusData scriptContext, boolean changing) {
+        var out = new ArrayList<String>();
+        if (!(scriptContext instanceof ConstrData sc) || sc.fields().size() != 3 || !(sc.fields().get(0) instanceof ConstrData info)
+                || info.fields().size() <= 9 || !(info.fields().get(9) instanceof MapData redeemers)) return out;
+        for (int r = 0; r < redeemers.entries().size(); r++) {
+            PlutusData v = redeemers.entries().get(r).value();
+            if (!isMapClaims(v)) continue;
+            List<PlutusData> claims = ((ListData) ((ConstrData) v).fields().get(0)).items();
+            for (int i = 0; i < claims.size(); i++) {
+                List<PlutusData> ws = ((ListData) ((ConstrData) claims.get(i)).fields().get(5)).items();
+                for (int j = 0; j < ws.size(); j++) {
+                    if (!changing || !field(ws.get(j), 0).equals(field(ws.get(j), 1))) out.add("redeemer " + r + "'s claims[" + i + "] write " + j);
+                }
+            }
+        }
+        return out;
+    }
+
     static boolean isMapClaims(PlutusData v) {
         if (!(v instanceof ConstrData c) || c.tag() != 0 || c.fields().size() != 1 || !(c.fields().get(0) instanceof ListData l)) return false;
         if (l.items().isEmpty()) return false;

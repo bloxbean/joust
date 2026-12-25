@@ -649,6 +649,11 @@ class FiveWayTest(unittest.TestCase):
         self.assertTrue(any('trace levels' in p for p in self.five(corpus=self.CORPUS.replace('24 contracts', '8 contracts'))))
 
 
+# #262 r5 C350: a RULE 8 class section as RawBases.byClass prints it (a class name with a comma in it included).
+CLASSES = ("D12 class 2: the inner constructor of the own state (the spent input, carried into the continuing output)=220,"
+           " D12 class 2: the own state's typed decode=3065, D12 class 4: the Voting purpose's voter's vote=4")
+
+
 class MilestoneLegTest(unittest.TestCase):
     """#262 V1011: --m3 and --m4 read the legs' result XML (no skip, no failure) and their summary lines."""
 
@@ -656,9 +661,11 @@ class MilestoneLegTest(unittest.TestCase):
     def leg_out(m, traced=False):
         build = 'traced (-Pjoust.traces)' if traced else 'default'
         t = f'[aiken leg {m}]'
-        totals = (f'{t} rule 8: 900 edited contexts of 12 contracts, 0 accepted by Aiken alone, 40 refused by it alone in a refuse-more class\n'
+        # #262 r5 C350: the totals agree with the RULE 8 line (edited contexts = paired, the same refuse-more count).
+        totals = (f'{t} rule 8: 145147 edited contexts of 12 contracts, 0 accepted by Aiken alone, 3289 refused by it alone in a refuse-more class\n'
                   if m == 'm3' else
-                  f'{t} rule 8: 19948 edited contexts over 61 arms, 1200 of them inside MapClaims; 229 in a D12 refuse-more class; 0 problems\n')
+                  f'{t} rule 8: 185 edits both refuse, the Aiken validator untraced at entry (D12 class 1/2 or 2)\n'
+                  f'{t} rule 8: 145147 edited contexts over 61 arms, 1200 of them inside MapClaims; 3289 in a D12 refuse-more class; 0 problems\n')
         skipped = ''.join(f'{t}     UNTRANSLATED {x}\n' for x in check.EXPECTED_MILESTONE_UNTRANSLATED[m])
         return skipped + (f'{t} build: {build}; 59 four-way tests passed, 0 failed, 0 aborted, 0 skipped\n'
                 f'{t}   Armory: 132 contexts on both validators (40 accepted, 92 refused; 0 out of ledger order as observed, evaluated as observed);'
@@ -666,7 +673,7 @@ class MilestoneLegTest(unittest.TestCase):
                 f'{t}   Ledger: 251 contexts on both validators (81 accepted, 170 refused; 0 out of ledger order as observed, evaluated as observed);'
                 f' refusals with equal whole trace lists 170 of 170 (untraced on both 39; D12 refuse-more 0, I8 exceptions 0), mismatches 0\n'
                 f'{t} RULE 8 {m}: 434 bases (434 distinct jointly accepted contexts, 61 arms; the mutation runs 1 per arm), 145232 edits:'
-                f' 145147 paired, 37 vacuous, 48 unpaired, 0 untranslated; refuse-more 3289 by class {{}}\n' + totals)
+                f' 145147 paired, 37 vacuous, 48 unpaired, 0 untranslated; refuse-more 3289 by class {{{CLASSES}}}\n' + totals)
 
     @staticmethod
     def native_out(m, traced=False):
@@ -676,7 +683,7 @@ class MilestoneLegTest(unittest.TestCase):
                 f'{t} total: 5023 evaluations paired (838 accepted, 4185 refused; 3594 malformed values); refusals with equal whole trace lists'
                 f' 4185 of 4185 (D12 refuse-more 0, I8 exceptions 0); mismatches 0\n')
 
-    def run_m(self, m, traced=False, leg=None, native=None, drop=(), **kw):
+    def run_m(self, m, traced=False, leg=None, native=None, drop=(), others=None, **kw):
         spec = check.MILESTONE_LEGS[m]
         with tempfile.TemporaryDirectory() as root:
             for part in ('leg', 'native'):
@@ -691,6 +698,8 @@ class MilestoneLegTest(unittest.TestCase):
                         out = self.leg_out(m, traced) if leg is None else leg
                     elif c == spec['native'][1][0]:
                         out = self.native_out(m, traced) if native is None else native
+                    elif others and c in others:
+                        out = others[c]
                     suite(d, 'state.toolchain.' + c, out=out, **({'tests': 3} | (kw.get(c) or {})))
             return check.check_milestone(root, m, traced)[0]
 
@@ -740,7 +749,7 @@ class MilestoneLegTest(unittest.TestCase):
                        leg + f'[aiken leg {m}]   UNPAIRED PROBLEM: something\n',
                        leg + f'[aiken leg {m}]   MISMATCH something\n']
             bad_leg.append(leg.replace('0 accepted by Aiken alone', '1 accepted by Aiken alone') if m == 'm3' else leg.replace('; 0 problems', '; 1 problems'))
-            bad_leg.append(leg.replace('900 edited contexts', '0 edited contexts') if m == 'm3' else leg.replace('1200 of them inside MapClaims', '0 of them inside MapClaims'))
+            bad_leg.append(leg.replace('145147 edited contexts', '0 edited contexts') if m == 'm3' else leg.replace('1200 of them inside MapClaims', '0 of them inside MapClaims'))
             for b in bad_leg:
                 self.assertNotEqual(b, leg)
                 self.assertTrue(self.run_m(m, leg=b), (m, b))
@@ -811,6 +820,69 @@ class MilestoneLegTest(unittest.TestCase):
         # The coverage report's own lines are no failure.
         ok = '[aiken leg m4] raw coverage: 64 expected arms of 11 contracts (from their descriptions), 64 covered, 0 excluded, 0 missing\n'
         self.assertEqual([], self.run_m('m4', leg=self.leg_out('m4') + ok + '[aiken leg m4]   raw arm Bounds MINT #1: 40 edits\n'))
+
+    def test_c350_aTruncatedOrAlteredRule8Summary_fails(self):
+        # #262 r5 C350 (Codex's probes and more): the RULE 8 line whole (its refuse-more count and class section too), the
+        # totals line's candidates by "rule 8: <number> edited", M4's both-refuse line its own, the two summaries agreeing.
+        for m in ('m3', 'm4'):
+            for traced in (False, True):
+                leg = self.leg_out(m, traced)
+                rule8 = next(x for x in leg.splitlines() if f'RULE 8 {m}:' in x)
+                totals = next(x for x in leg.splitlines() if ' edited contexts ' in x)
+                t = f'[aiken leg {m}]'
+                bad = {
+                    'a truncated second totals line': leg + f'{t} rule 8: 145147 edited\n',
+                    'the totals truncated': leg.replace(totals, totals[:totals.index(' edited') + len(' edited')]),
+                    'RULE 8 truncated after untranslated;': leg.replace(rule8, rule8[:rule8.index('untranslated;') + len('untranslated;')]),
+                    'RULE 8 with its refuse-more label replaced': leg.replace(rule8, rule8.replace('refuse-more 3289', 'XXX 3289')),
+                    'RULE 8 without its class section': leg.replace(rule8, rule8[:rule8.index(' by class')]),
+                    'the class section truncated': leg.replace(rule8, rule8[:-25]),
+                    'the class section unclosed': leg.replace(rule8, rule8[:-1]),
+                    'a malformed class entry': leg.replace(rule8, rule8.replace("typed decode=3065", "typed decode 3065")),
+                    'the classes not summing to the count': leg.replace(rule8, rule8.replace('=3065', '=3064')),
+                    'an empty class section beside a count': leg.replace(rule8, rule8.replace('{' + CLASSES + '}', '{}')),
+                    'edits not the sum of their kinds': leg.replace(rule8, rule8.replace('145232 edits', '145233 edits')),
+                    'the totals not the RULE 8 paired': leg.replace(totals, totals.replace('145147 edited', '145146 edited')),
+                    'the totals refuse-more not the RULE 8 one': leg.replace(totals, totals.replace('3289 ', '3288 ')),
+                    'an unknown rule 8 summary': leg + f'{t} rule 8: 12 contexts somewhere\n',
+                    'trailing text after RULE 8': leg.replace(rule8, rule8 + ' extra'),
+                }
+                if m == 'm4':
+                    both = next(x for x in leg.splitlines() if 'edits both refuse' in x)
+                    bad['the both-refuse line truncated'] = leg.replace(both, both[:both.index('refuse') + len('refuse')])
+                    bad['the both-refuse line missing'] = leg.replace(both + '\n', '')
+                    bad['a second, truncated both-refuse line'] = leg + f'{t} rule 8: 185 edits\n'
+                for what, b in bad.items():
+                    self.assertNotEqual(b, leg, what)
+                    self.assertTrue(self.run_m(m, traced, leg=b), (m, traced, what))
+                self.assertEqual([], self.run_m(m, traced, leg=leg), (m, traced, 'the control'))
+        # An empty class section with no refuse-more is well formed.
+        leg = self.leg_out('m4')
+        none = (leg.replace('refuse-more 3289 by class {' + CLASSES + '}', 'refuse-more 0 by class {}')
+                .replace('; 3289 in a D12 refuse-more class', '; 0 in a D12 refuse-more class'))
+        self.assertEqual([], self.run_m('m4', leg=none))
+
+    def test_c351_theSkippedContexts_onlyFromTheFourWaySuite_underItsTag(self):
+        # #262 r5 C351 (Codex's probe): an expected payload moved to the native suite, under another tag, bare or malformed
+        # markers, and the parity suite's: each fails; the pinned five count only as the M3 four-way suite's own lines.
+        m3 = self.leg_out('m3')
+        x = check.EXPECTED_MILESTONE_UNTRANSLATED['m3'][0]
+        line = f'[aiken leg m3]     UNTRANSLATED {x}\n'
+        moved = m3.replace(line, '')
+        for native_line in (f'[aiken native m4]     UNTRANSLATED {x}\n', f'[aiken native m3]     UNTRANSLATED {x}\n', line):
+            p = self.run_m('m3', leg=moved, native=self.native_out('m3') + native_line)
+            self.assertTrue(any('not the four-way suite' in q for q in p), native_line)
+            self.assertTrue(any('not reported' in q for q in p), native_line)
+        for bad in ('[aiken leg m3]     UNTRANSLATED\n', '[aiken leg m3]     UNTRANSLATED \n', 'UNTRANSLATED\n', f'UNTRANSLATED {x}\n',
+                    f'[aiken leg m4]     UNTRANSLATED {x}\n', f'[aiken leg m3]UNTRANSLATED {x}\n', f'  [aiken parity] UNTRANSLATED {x}\n'):
+            self.assertTrue(any('not the four-way suite' in q or 'not expected' in q for q in self.run_m('m3', leg=m3 + bad)), bad)
+            self.assertTrue(any('not the four-way suite' in q or 'not expected' in q for q in self.run_m('m4', leg=self.leg_out('m4') + bad)), bad)
+        # A pinned payload printed by the toolchain's parity suite of the same leg: not the four-way suite's.
+        p = self.run_m('m3', leg=moved, others={'AikenToolchainM3ParityTest': line})
+        self.assertTrue(any('not the four-way suite' in q for q in p) and any('not reported' in q for q in p), p)
+        # The control: the five in the four-way suite alone.
+        self.assertEqual([], self.run_m('m3', leg=m3))
+
 
 if __name__ == '__main__':
     unittest.main()

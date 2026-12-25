@@ -1213,38 +1213,84 @@ final class AikenLeg {
     static final Map<String, int[]> VALUE_FAMILIES = new java.util.concurrent.ConcurrentSkipListMap<>();
 
     /**
-     * #262 r4 (the coordinator's condition on the write-of-nothing guard, AikenMapClaimEdits): per arm, the distinct bases
-     * whose MapClaims redeemer has a write ({@code [0]}) and those carrying "a write of nothing" ({@code [1]}), over the
-     * evaluated (ledger-shaped, paired) edits. Every arm with a write must carry the family on a base (mapWriteProblems).
+     * #262 r4, r5 C349 (the write-of-nothing guard's condition, AikenMapClaimEdits): the map writes as an inventory of the
+     * evaluated bases, independent of the edits. Per arm, every write of every MapClaims redeemer of each accepted,
+     * ledger-shaped base the arm's edits run on ({@link #mapWriteBase}: base and "redeemer r's claims[i] write j"); of those
+     * the writes that change their entry (before differs from after: the guard's own condition); the writes with an
+     * evaluated semantic write edit ({@code seen}), and those with an evaluated "a write of nothing" ({@code nothing}).
+     * {@link #mapWriteProblems} requires every write seen and every changing write, and only those, to carry the family.
      */
-    static final Map<String, Set<org.julclang.state.testkit.DataKey>[]> MAP_WRITES = new java.util.concurrent.ConcurrentSkipListMap<>();
-
-    static final java.util.regex.Pattern MAP_WRITE = java.util.regex.Pattern.compile("^redeemer \\d+'s claims\\[\\d+\\] write \\d+.*");
-
-    @SuppressWarnings("unchecked")
-    static void mapWrite(String arm, String name, org.julclang.state.testkit.DataKey base) {
-        if (!MAP_WRITE.matcher(name).matches()) return;
-        var sets = MAP_WRITES.computeIfAbsent(arm, k -> new Set[] {java.util.concurrent.ConcurrentHashMap.newKeySet(),
-                java.util.concurrent.ConcurrentHashMap.newKeySet()});
-        sets[0].add(base);
-        if (name.endsWith("'s after = its before (a write of nothing)")) sets[1].add(base);
+    record MapWrites(Set<String> writes, Set<String> changing, Set<String> seen, Set<String> nothing) {
+        static MapWrites of() {
+            return new MapWrites(ConcurrentHashMap.newKeySet(), ConcurrentHashMap.newKeySet(), ConcurrentHashMap.newKeySet(),
+                    ConcurrentHashMap.newKeySet());
+        }
     }
 
-    /** The lines of {@link #MAP_WRITES} (arm: bases with a write, bases carrying a write of nothing). */
+    static final Map<String, MapWrites> MAP_WRITES = new java.util.concurrent.ConcurrentSkipListMap<>();
+
+    static final java.util.regex.Pattern MAP_WRITE = java.util.regex.Pattern.compile("^(redeemer \\d+'s claims\\[\\d+\\] write \\d+)(?:\\b.*)$");
+    static final String WRITE_OF_NOTHING = "'s after = its before (a write of nothing)";
+
+    /** The inventory of {@code base} (its key {@code key}) on {@code arm}: its writes and changing writes, from the base alone. */
+    static void mapWriteBase(Map<String, MapWrites> into, String arm, String key, PlutusData base) {
+        var w = into.computeIfAbsent(arm, k -> MapWrites.of());
+        AikenMapClaimEdits.writes(base, false).forEach(x -> w.writes().add(key + "\t" + x));
+        AikenMapClaimEdits.writes(base, true).forEach(x -> w.changing().add(key + "\t" + x));
+    }
+
+    /** An evaluated (ledger-shaped, paired) semantic edit {@code name} of {@code base} on {@code arm}. */
+    static void mapWriteEdit(Map<String, MapWrites> into, String arm, String key, String name) {
+        var m = MAP_WRITE.matcher(name);
+        if (!m.matches()) return;
+        var w = into.computeIfAbsent(arm, k -> MapWrites.of());
+        w.seen().add(key + "\t" + m.group(1));
+        if (name.equals(m.group(1) + WRITE_OF_NOTHING)) w.nothing().add(key + "\t" + m.group(1));
+    }
+
+    /** The lines of {@link #MAP_WRITES}: per arm, its bases with a map write, its writes, changing writes and carried families. */
     static List<String> mapWriteLines() {
         var out = new ArrayList<String>();
-        MAP_WRITES.forEach((arm, s) -> out.add(arm + ": " + s[0].size() + " bases with a map write, " + s[1].size() + " carry \"a write of nothing\""));
-        return out;
-    }
-
-    /** Every arm with a map write carries "a write of nothing" on at least one base. */
-    static List<String> mapWriteProblems() {
-        var out = new ArrayList<String>();
-        MAP_WRITES.forEach((arm, s) -> {
-            if (s[1].isEmpty()) out.add(arm + ": " + s[0].size() + " bases with a map write, none carries \"a write of nothing\" (the guard took all)");
+        MAP_WRITES.forEach((arm, w) -> {
+            if (w.writes().isEmpty() && w.seen().isEmpty()) return;
+            long bases = w.writes().stream().map(x -> x.substring(0, x.indexOf('\t'))).distinct().count();
+            long carrying = w.nothing().stream().map(x -> x.substring(0, x.indexOf('\t'))).distinct().count();
+            out.add(arm + ": " + bases + " bases with a map write, " + carrying + " carry \"a write of nothing\" (writes " + w.writes().size()
+                    + ", changing " + w.changing().size() + ", with a write of nothing " + w.nothing().size() + ", with a semantic write edit "
+                    + w.seen().size() + ")");
         });
         return out;
     }
+
+    static List<String> mapWriteProblems() {
+        return mapWriteProblems(MAP_WRITES);
+    }
+
+    /**
+     * #262 r5 C349: per arm, every write of the inventory has an evaluated semantic write edit, every changing write an
+     * evaluated "a write of nothing", and no edit names a write the inventory lacks or a no-op write's write of nothing.
+     */
+    static List<String> mapWriteProblems(Map<String, MapWrites> writes) {
+        var out = new ArrayList<String>();
+        writes.forEach((arm, w) -> {
+            report(out, arm, "a write with no evaluated semantic write edit", minus(w.writes(), w.seen()));
+            report(out, arm, "a changing write without an evaluated \"a write of nothing\"", minus(w.changing(), w.nothing()));
+            report(out, arm, "a semantic write edit of a write the base does not have", minus(w.seen(), w.writes()));
+            report(out, arm, "\"a write of nothing\" on a write that writes nothing (the guard)", minus(w.nothing(), w.changing()));
+        });
+        return out;
+    }
+
+    private static java.util.SortedSet<String> minus(Set<String> a, Set<String> b) {
+        var out = new java.util.TreeSet<>(a);
+        out.removeAll(b);
+        return out;
+    }
+
+    private static void report(List<String> out, String arm, String what, java.util.SortedSet<String> xs) {
+        if (!xs.isEmpty()) out.add(arm + ": " + xs.size() + " × " + what + " (first: " + xs.first().replace('\t', ' ') + ")");
+    }
+
     /** #253 r5 ruling B: the spent-input-only retag's verdicts, unmutated runs only (arm and both verdicts, counted). */
     static final Map<String, int[]> SPENT_ONLY = new java.util.concurrent.ConcurrentSkipListMap<>();
     /** #253 r5: per contract, the inner-constructor edits the retired every-equal family made alike, and those it retagged more in. */
@@ -1686,6 +1732,10 @@ final class AikenLeg {
                 return found;
             }
         }
+        // #262 r5 C349: the base's map writes, from the base alone (an unmutated, ledger-shaped M4 base whose edits run here).
+        String mapBase = mutant == null && offLedger == null && extra && M4.contains(contract)
+                ? org.julclang.state.testkit.DataKey.digest(julcContext) : null;
+        if (mapBase != null) mapWriteBase(MAP_WRITES, arm, mapBase, julcContext);
         // #253 r5: the base pair as a structural translation (RawTranslation), once per arm; when not, every edit is untranslated.
         // The renaming is the leg's own on the base pair (RawTranslation.learn: the hash, and what the translation renamed
         // besides it, such as a governor's approval targets); every edit must be translated by it.
@@ -1898,7 +1948,7 @@ final class AikenLeg {
                 ak[0]++;
             }
             RAW_COVERAGE.edit(arm, v.list());
-            if (v.list().equals(AikenMapClaimEdits.LIST)) mapWrite(arm, v.name(), contextKey);
+            if (mapBase != null && v.list().equals(AikenMapClaimEdits.LIST)) mapWriteEdit(MAP_WRITES, arm, mapBase, v.name());
             if (v.name().contains(" copied before it (another out-ref) with payment credential tag 2")) {
                 // #245 r3 C104: a malformed copy ahead of the entry (a reference input's: reads.holds_instance meets it first).
                 int[] b = RAW_BEFORE.computeIfAbsent(contract + "\t" + v.list(), k -> new int[3]);
