@@ -285,6 +285,8 @@ class JscV2M1aFourWayTest {
         var f = LEGS.get("StdBytes");
         f.check("init", null, List.of(), at(OWNER, 0, 0), OWNER);
         Rec s = stdBytes();
+        // #253 r6 C219: BurnInstance (MINT #1: no destroy, so onlyBurns), an arm of the all-constructor inventory.
+        f.burnTheInstance(s, OWNER);
         byte[] b70 = new byte[70];
         for (int i = 0; i < b70.length; i++) b70[i] = (byte) (i * 37 + 200);
         var samples = List.of(Bytes.of(new byte[0]), bs("01"), bs("ff00"), bs("0102030405"), bs("80000000000000000001"), Bytes.of(b70));

@@ -72,9 +72,12 @@ class ScriptContextsTest {
         assertEquals(ctx, ScriptContexts.retarget(moved, B, A), "retargeting back gives the context");
     }
 
-    /** #234 review C15, C16: what retargeting cannot do faithfully is refused, never produced. */
+    /**
+     * #234 review C15, C16: what retargeting cannot do faithfully is refused, never produced. ADR-0026 M3c: a certifying
+     * script info and the TxInfo's certificate naming the script are retargeted (they were refused before M3).
+     */
     @Test
-    void retarget_refusesACollision_andThePurposesItDoesNotRetarget() {
+    void retarget_refusesACollision_andRetargetsCertificates() {
         PlutusData userData = PlutusData.constr(0, PlutusData.integer(0));
         // A mint (and an output) holding both policies: renamed, the ledger would hold one entry.
         PlutusData both = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(userData).output(out(A, value(A, B), userData))
@@ -91,12 +94,39 @@ class ScriptContextsTest {
         PlutusData cert = PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(A)), PlutusData.constr(1));   // RegStaking(Script A, None)
         PlutusData certifying = new PlutusData.ConstrData(0, List.of(sc.fields().get(0), sc.fields().get(1),
                 PlutusData.constr(3, PlutusData.integer(0), cert)));
-        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(certifying, A, B));
+        PlutusData certifyingB = ScriptContexts.retarget(certifying, A, B);
+        assertEquals(0, count(certifyingB, A), "the script info's certificate names B");
+        assertEquals(certifying, ScriptContexts.retarget(certifyingB, B, A));
         var info = (PlutusData.ConstrData) sc.fields().get(0);
         var f = new java.util.ArrayList<>(info.fields());
-        f.set(5, new PlutusData.ListData(List.of(cert)));
+        // A delegation (2) of the script's stake credential to a pool, and a registration with deposit (0) of it.
+        PlutusData deleg = PlutusData.constr(2, PlutusData.constr(1, PlutusData.bytes(A)), PlutusData.constr(0, PlutusData.bytes(OTHER)));
+        f.set(5, new PlutusData.ListData(List.of(cert, deleg)));
         PlutusData withCert = new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, f), sc.fields().get(1), sc.fields().get(2)));
-        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withCert, A, B));
+        PlutusData withCertB = ScriptContexts.retarget(withCert, A, B);
+        assertEquals(0, count(withCertB, A));
+        assertEquals(1, count(withCertB, OTHER), "the pool's key hash stays");
+        // A DRep registration (4) of the script, and a vote delegation (2: stake and vote) to the script as DRep.
+        PlutusData drepReg = PlutusData.constr(4, PlutusData.constr(1, PlutusData.bytes(A)), PlutusData.integer(500_000_000L));
+        PlutusData voteDeleg = PlutusData.constr(2, PlutusData.constr(0, PlutusData.bytes(OTHER)),
+                PlutusData.constr(2, PlutusData.bytes(OTHER), PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(A)))));
+        f.set(5, new PlutusData.ListData(List.of(drepReg, voteDeleg)));
+        PlutusData dreps = new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, f), sc.fields().get(1), sc.fields().get(2)));
+        assertEquals(0, count(ScriptContexts.retarget(dreps, A, B), A));
+        // #253 V601: a key credential (0) holding the script's bytes (a vector's "own hash under the wrong constructor") is
+        // decided by position: it holds B under the same constructor.
+        f.set(5, new PlutusData.ListData(List.of(PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(A)), PlutusData.constr(1)))));
+        PlutusData keyCred = new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, f), sc.fields().get(1), sc.fields().get(2)));
+        var keyCredInfo = (PlutusData.ConstrData) ((PlutusData.ConstrData) ScriptContexts.retarget(keyCred, A, B)).fields().get(0);
+        assertEquals(new PlutusData.ListData(List.of(PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(B)), PlutusData.constr(1)))),
+                keyCredInfo.fields().get(5));
+        // #253 V605: the script's bytes at a position not retargeted (a pool registration's key hash, 7; a certificate of an
+        // unknown kind) refuse rather than pass through.
+        for (PlutusData c : List.of(PlutusData.constr(7, PlutusData.bytes(A), PlutusData.bytes(OTHER)), PlutusData.constr(11, PlutusData.bytes(A)))) {
+            f.set(5, new PlutusData.ListData(List.of(c)));
+            PlutusData unrenamed = new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, f), sc.fields().get(1), sc.fields().get(2)));
+            assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(unrenamed, A, B), c.toString());
+        }
         // A certificate of another script is carried unchanged.
         f.set(5, new PlutusData.ListData(List.of(PlutusData.constr(0, PlutusData.constr(1, PlutusData.bytes(OTHER)), PlutusData.constr(1)))));
         PlutusData otherCert = new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, f), sc.fields().get(1), sc.fields().get(2)));
@@ -113,24 +143,198 @@ class ScriptContextsTest {
         return new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, f), sc.fields().get(1), sc.fields().get(2)));
     }
 
-    /** #234 review C19: V3 TxInfo's votes (12) and proposals (13) naming the script are refused; datums (10) are user data. */
+    /**
+     * #234 review C19, ADR-0026 M3c: V3 TxInfo's voters (12) and proposal procedures (13) naming the script are retargeted
+     * at their typed positions (the voter's credential; the return credential and a guardrail script hash); a new
+     * constitution's script and datums (10) are user data.
+     */
     @Test
-    void retarget_refusesVotesAndProposalsNamingTheScript_butKeepsADatumWithTheSameBytes() {
+    void retarget_votesAndProposals_atTypedPositions_butKeepsADatumWithTheSameBytes() {
         // votes: Map Voter (Map GovernanceActionId Vote); a DRep voter (1) with a script credential (1).
         PlutusData voter = PlutusData.constr(1, PlutusData.constr(1, PlutusData.bytes(A)));
         PlutusData actionId = PlutusData.constr(0, PlutusData.bytes(new byte[32]), PlutusData.integer(0));
         PlutusData votes = new PlutusData.MapData(List.of(new PlutusData.Pair(voter,
                 new PlutusData.MapData(List.of(new PlutusData.Pair(actionId, PlutusData.constr(1)))))));
-        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withInfoField(12, votes), A, B));
-        // proposal procedures: [ProposalProcedure deposit returnCredential action], the return credential a script.
+        PlutusData votesB = ScriptContexts.retarget(withInfoField(12, votes), A, B);
+        assertEquals(0, count(votesB, A));
+        assertEquals(withInfoField(12, votes), ScriptContexts.retarget(votesB, B, A));
+        // Both voters at once: renamed, the map would hold B twice.
+        PlutusData both = new PlutusData.MapData(List.of(new PlutusData.Pair(voter, new PlutusData.MapData(List.of())),
+                new PlutusData.Pair(PlutusData.constr(1, PlutusData.constr(1, PlutusData.bytes(B))), new PlutusData.MapData(List.of()))));
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withInfoField(12, both), A, B));
+        // proposal procedures: [ProposalProcedure deposit returnCredential action], the return credential a script; a
+        // treasury withdrawal (2) whose guardrail is the script.
         PlutusData proposal = PlutusData.constr(0, PlutusData.integer(100_000_000_000L), PlutusData.constr(1, PlutusData.bytes(A)),
                 PlutusData.constr(6));
-        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withInfoField(13, new PlutusData.ListData(List.of(proposal))), A, B));
+        PlutusData treasury = PlutusData.constr(0, PlutusData.integer(1), PlutusData.constr(0, PlutusData.bytes(OTHER)),
+                PlutusData.constr(2, new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.constr(0, PlutusData.bytes(OTHER)), PlutusData.integer(5)))),
+                        PlutusData.constr(0, PlutusData.bytes(A))));
+        PlutusData proposals = withInfoField(13, new PlutusData.ListData(List.of(proposal, treasury)));
+        PlutusData proposalsB = ScriptContexts.retarget(proposals, A, B);
+        assertEquals(0, count(proposalsB, A));
+        assertEquals(count(proposals, A), count(proposalsB, B), "the return credential, the guardrail and the minting purposes");
+        assertEquals(proposals, ScriptContexts.retarget(proposalsB, B, A));
+        // A treasury withdrawal that already repeats a key is carried as it is (only a renamed key meeting an unrenamed one
+        // is refused).
+        PlutusData repeated = PlutusData.constr(0, PlutusData.integer(1), PlutusData.constr(0, PlutusData.bytes(OTHER)),
+                PlutusData.constr(2, new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.constr(0, PlutusData.bytes(OTHER)), PlutusData.integer(5)),
+                        new PlutusData.Pair(PlutusData.constr(0, PlutusData.bytes(OTHER)), PlutusData.integer(6)))), PlutusData.constr(0, PlutusData.bytes(A))));
+        assertEquals(0, count(ScriptContexts.retarget(withInfoField(13, new PlutusData.ListData(List.of(repeated))), A, B), A));
+        PlutusData meets = PlutusData.constr(0, PlutusData.integer(1), PlutusData.constr(0, PlutusData.bytes(OTHER)),
+                PlutusData.constr(2, new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.constr(1, PlutusData.bytes(A)), PlutusData.integer(5)),
+                        new PlutusData.Pair(PlutusData.constr(1, PlutusData.bytes(B)), PlutusData.integer(6)))), PlutusData.constr(1)));
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withInfoField(13, new PlutusData.ListData(List.of(meets))), A, B));
+        // #253 V601: a new constitution (5) whose guardrail script is the script: the proposing script's own guardrail, B's
+        // for B (Constitution's field 0, an optional script hash).
+        PlutusData constitution = PlutusData.constr(0, PlutusData.integer(1), PlutusData.constr(0, PlutusData.bytes(OTHER)),
+                PlutusData.constr(5, PlutusData.constr(1), PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(A)))));
+        PlutusData constitutions = new PlutusData.ListData(List.of(constitution));
+        var cInfo = (PlutusData.ConstrData) ((PlutusData.ConstrData) ScriptContexts.retarget(withInfoField(13, constitutions), A, B)).fields().get(0);
+        assertEquals(new PlutusData.ListData(List.of(PlutusData.constr(0, PlutusData.integer(1), PlutusData.constr(0, PlutusData.bytes(OTHER)),
+                PlutusData.constr(5, PlutusData.constr(1), PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(B))))))), cInfo.fields().get(13));
+        // #253 V605: the script's bytes in a parameter change's parameters (a position not retargeted) refuse.
+        PlutusData paramChange = PlutusData.constr(0, PlutusData.integer(1), PlutusData.constr(0, PlutusData.bytes(OTHER)),
+                PlutusData.constr(0, PlutusData.constr(1), new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.integer(0), PlutusData.bytes(A)))),
+                        PlutusData.constr(1)));
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withInfoField(13, new PlutusData.ListData(List.of(paramChange))), A, B));
         // A datum holding A's bytes (field 10, the datum map) is user data: carried unchanged.
         PlutusData datums = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[32]), PlutusData.bytes(A))));
         PlutusData moved = ScriptContexts.retarget(withInfoField(10, datums), A, B);
         var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) moved).fields().get(0);
         assertEquals(datums, info.fields().get(10));
+    }
+
+    /**
+     * #253 C123: a committee update (governance action 4: prev action, removed members, added members with their terms,
+     * quorum) naming the script as a removed or an added member's credential is retargeted (#253 V601: of either
+     * constructor), the terms and the quorum kept; a renamed member meeting an unrenamed one is refused, in either list.
+     */
+    @Test
+    void retarget_committeeUpdate_removedAndAddedMembers() {
+        PlutusData quorum = PlutusData.constr(0, PlutusData.integer(2), PlutusData.integer(3));
+        PlutusData update = PlutusData.constr(0, PlutusData.integer(1), PlutusData.constr(0, PlutusData.bytes(OTHER)),
+                PlutusData.constr(4, PlutusData.constr(1),
+                        new PlutusData.ListData(List.of(PlutusData.constr(1, PlutusData.bytes(A)), PlutusData.constr(0, PlutusData.bytes(A)))),
+                        new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.constr(1, PlutusData.bytes(A)), PlutusData.integer(90)),
+                                new PlutusData.Pair(PlutusData.constr(0, PlutusData.bytes(A)), PlutusData.integer(91)),
+                                new PlutusData.Pair(PlutusData.constr(1, PlutusData.bytes(OTHER)), PlutusData.integer(92)))),
+                        quorum));
+        PlutusData updates = new PlutusData.ListData(List.of(update));
+        PlutusData moved = ScriptContexts.retarget(withInfoField(13, updates), A, B);
+        var info = (PlutusData.ConstrData) ((PlutusData.ConstrData) moved).fields().get(0);
+        var action = (PlutusData.ConstrData) ((PlutusData.ConstrData) ((PlutusData.ListData) info.fields().get(13)).items().get(0)).fields().get(2);
+        assertEquals(new PlutusData.ListData(List.of(PlutusData.constr(1, PlutusData.bytes(B)), PlutusData.constr(0, PlutusData.bytes(B)))),
+                action.fields().get(1), "the removed members renamed, by position (#253 V601: the key credential too)");
+        assertEquals(new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.constr(1, PlutusData.bytes(B)), PlutusData.integer(90)),
+                new PlutusData.Pair(PlutusData.constr(0, PlutusData.bytes(B)), PlutusData.integer(91)),
+                new PlutusData.Pair(PlutusData.constr(1, PlutusData.bytes(OTHER)), PlutusData.integer(92)))),
+                action.fields().get(2), "the added script member renamed, its term kept, the others kept");
+        assertEquals(quorum, action.fields().get(3));
+        assertEquals(withInfoField(13, updates), ScriptContexts.retarget(moved, B, A), "a round trip");
+        // Collisions: the removed list or the added map already holding the other script's credential.
+        PlutusData removedBoth = PlutusData.constr(0, PlutusData.integer(1), PlutusData.constr(0, PlutusData.bytes(OTHER)),
+                PlutusData.constr(4, PlutusData.constr(1),
+                        new PlutusData.ListData(List.of(PlutusData.constr(1, PlutusData.bytes(A)), PlutusData.constr(1, PlutusData.bytes(B)))),
+                        new PlutusData.MapData(List.of()), quorum));
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withInfoField(13, new PlutusData.ListData(List.of(removedBoth))), A, B));
+        PlutusData addedBoth = PlutusData.constr(0, PlutusData.integer(1), PlutusData.constr(0, PlutusData.bytes(OTHER)),
+                PlutusData.constr(4, PlutusData.constr(1), new PlutusData.ListData(List.of()),
+                        new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.constr(1, PlutusData.bytes(A)), PlutusData.integer(90)),
+                                new PlutusData.Pair(PlutusData.constr(1, PlutusData.bytes(B)), PlutusData.integer(91)))), quorum));
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retarget(withInfoField(13, new PlutusData.ListData(List.of(addedBoth))), A, B));
+    }
+
+    /**
+     * ADR-0026 M2: the runtime fills the own policy into a call redeemer's wire values (assetsIn) and into a withdrawal
+     * redeemer's Approvals; those are renamed (and the value put in ledger order), a bytes argument is not.
+     */
+    @Test
+    void retargetWithRuntime_renamesWireValuesAndApprovals_notBytesArguments() {
+        PlutusData wire = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(A),
+                new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[]{1}), PlutusData.integer(3)))))));
+        PlutusData call = PlutusData.constr(1, PlutusData.bytes(A), PlutusData.integer(3), wire);
+        PlutusData approvals = PlutusData.constr(0, new PlutusData.ListData(List.of(
+                PlutusData.constr(0, PlutusData.bytes(A), PlutusData.bytes(new byte[32]), PlutusData.integer(3)))));
+        PlutusData ctx = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(call).buildPlutusData();
+        var sc = (PlutusData.ConstrData) ScriptContexts.retargetWithRuntime(ctx, A, B);
+        var r = (PlutusData.ConstrData) sc.fields().get(1);
+        assertEquals(PlutusData.bytes(A), r.fields().get(0), "a bytes argument holding the same bytes is user data");
+        assertEquals(0, count(r.fields().get(2), A));
+        assertEquals(1, count(r.fields().get(2), B));
+        var renamed = (PlutusData.ConstrData) ScriptContexts.runtimeRedeemer(approvals, A, B);
+        assertEquals(0, count(renamed, A));
+        assertEquals(1, count(renamed, B));
+        // A redeemer that is neither is carried unchanged; to itself is the identity.
+        assertSame(call, ScriptContexts.runtimeRedeemer(call, OTHER, B));
+        assertEquals(ctx, ScriptContexts.retargetWithRuntime(ctx, A, A.clone()), "to itself is the identity (#253 C132)");
+    }
+
+    /**
+     * #245 r4 C117 (Codex's case): an Approvals-shaped redeemer is retargeted only in its authorisation role, the redeemer of
+     * a Rewarding purpose of a script this transaction withdraws from. A Minting look-alike, and a Rewarding redeemer of a
+     * script not withdrawn from, keep the policy (so the leg refuses them as untranslated, never renames them).
+     */
+    @Test
+    void retargetWithRuntime_approvals_onlyInTheirAuthorisationRole() {
+        PlutusData approvals = PlutusData.constr(0, new PlutusData.ListData(List.of(
+                PlutusData.constr(0, PlutusData.bytes(A), PlutusData.bytes(new byte[32]), PlutusData.integer(3)))));
+        var gov = new org.julclang.ledger.Credential.ScriptCredential(new org.julclang.ledger.ScriptHash(OTHER));
+        PlutusData lookAlike = ScriptContextTestBuilder.minting(new PolicyId(A))
+                .redeemerEntry(new org.julclang.ledger.ScriptPurpose.Minting(new PolicyId(OTHER)), approvals).buildPlutusData();
+        assertEquals(1, count(redeemers(ScriptContexts.retargetWithRuntime(lookAlike, A, B)), A), "a Minting look-alike is not renamed");
+        PlutusData notWithdrawn = ScriptContextTestBuilder.minting(new PolicyId(A))
+                .redeemerEntry(new org.julclang.ledger.ScriptPurpose.Rewarding(gov), approvals).buildPlutusData();
+        assertEquals(1, count(redeemers(ScriptContexts.retargetWithRuntime(notWithdrawn, A, B)), A), "no withdrawal, no authorisation role");
+        PlutusData approving = ScriptContextTestBuilder.minting(new PolicyId(A)).withdrawal(gov, BigInteger.ZERO)
+                .redeemerEntry(new org.julclang.ledger.ScriptPurpose.Rewarding(gov), approvals).buildPlutusData();
+        PlutusData moved = redeemers(ScriptContexts.retargetWithRuntime(approving, A, B));
+        assertEquals(0, count(moved, A));
+        assertEquals(1, count(moved, B));
+        // The script's own redeemer, shaped as Approvals, evaluated as a Minting: kept.
+        PlutusData own = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(approvals).buildPlutusData();
+        assertEquals(approvals, ((PlutusData.ConstrData) ScriptContexts.retargetWithRuntime(own, A, B)).fields().get(1));
+    }
+
+    static PlutusData redeemers(PlutusData context) {
+        return ((PlutusData.ConstrData) ((PlutusData.ConstrData) context).fields().get(0)).fields().get(9);
+    }
+
+    /**
+     * #245 r1 (#253's retarget rules carried to the runtime's positions): a call redeemer's wire value out of ledger order is
+     * not re-sorted: naming the script as a policy it is refused, else it is carried as it is (a token name is not renamed).
+     */
+    @Test
+    void retargetWithRuntime_wireValuesNeverResorted() {
+        PlutusData one = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[]{1}), PlutusData.integer(1))));
+        byte[] high = StateHarness.fill(28, 0xFF);
+        PlutusData unsortedNamingA = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(high), one), new PlutusData.Pair(PlutusData.bytes(A), one)));
+        PlutusData ctxA = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(PlutusData.constr(1, PlutusData.integer(3), unsortedNamingA)).buildPlutusData();
+        assertThrows(IllegalArgumentException.class, () -> ScriptContexts.retargetWithRuntime(ctxA, A, B));
+        PlutusData nameA = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(A), PlutusData.integer(1))));
+        PlutusData unsortedNameOnly = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(high), nameA), new PlutusData.Pair(PlutusData.bytes(OTHER), one)));
+        PlutusData ctxName = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(PlutusData.constr(1, PlutusData.integer(3), unsortedNameOnly)).buildPlutusData();
+        var r = (PlutusData.ConstrData) ((PlutusData.ConstrData) ScriptContexts.retargetWithRuntime(ctxName, A, B)).fields().get(1);
+        assertEquals(unsortedNameOnly, r.fields().get(1), "not re-sorted, and a token name is not renamed");
+    }
+
+    /**
+     * #234 r13 C194 (on M2): a call redeemer of any constructor tag (2^31, 2^40: opaque data) is read by its full tag: its
+     * wire value naming the script is renamed and the tag kept, never an ArithmeticException of the Approvals check.
+     */
+    @Test
+    void retargetWithRuntime_aRedeemerOfAnyTag_isReadWhole() {
+        PlutusData one = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[]{1}), PlutusData.integer(1))));
+        PlutusData namingA = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(A), one)));
+        for (BigInteger tag : List.of(BigInteger.ONE.shiftLeft(31), BigInteger.ONE.shiftLeft(40))) {
+            PlutusData redeemer = new PlutusData.ConstrData(tag, List.of(PlutusData.integer(3), namingA));
+            PlutusData ctx = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(redeemer).buildPlutusData();
+            var r = (PlutusData.ConstrData) ((PlutusData.ConstrData) ScriptContexts.retargetWithRuntime(ctx, A, B)).fields().get(1);
+            assertEquals(tag, r.constructorTag(), "the tag kept whole");
+            assertEquals(new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(B), one))), r.fields().get(1), "the wire value renamed");
+            PlutusData empty = ScriptContextTestBuilder.minting(new PolicyId(A)).redeemer(new PlutusData.ConstrData(tag, List.of())).buildPlutusData();
+            assertEquals(new PlutusData.ConstrData(tag, List.of()),
+                    ((PlutusData.ConstrData) ScriptContexts.retargetWithRuntime(empty, A, B)).fields().get(1));
+        }
     }
 
     /**
@@ -579,17 +783,29 @@ class ScriptContextsTest {
         }
         System.out.println("[ScriptContexts] the script's hash put at each byte string: " + renamed + " renamed, " + refusedN + " refused");
         assertTrue(renamed > 0 && refusedN > 0);
-        // A signatory, a staking pointer's place, a token name, a datum hash, the transaction id, a certificate, a vote and a
-        // proposal are not renamed: each refuses.
+        // A signatory, a datum hash and the transaction id are not renamed: each refuses. #253 (ADR-0026 M3c): certificates,
+        // votes and proposals (5, 12, 13) are renamed at their typed positions only: each has byte strings renamed (a
+        // credential, a voter, a guardrail) and byte strings refused (a pool's key hash, an action id, a previous action).
         PlutusData base = kitchenSink(scriptInfos().get(0));
         for (int field : new int[]{5, 8, 10, 11, 12, 13}) {
+            List<Step> at = List.of(new Step('f', 0, false), new Step('f', field, false));
             var paths = new java.util.ArrayList<List<Step>>();
-            positions(get(base, List.of(new Step('f', 0, false), new Step('f', field, false))), List.of(), paths);
-            List<Step> leaf = paths.stream().filter(p -> get(get(base, List.of(new Step('f', 0, false), new Step('f', field, false))), p) instanceof PlutusData.BytesData)
-                    .findFirst().orElseThrow();
-            var full = new java.util.ArrayList<>(List.of(new Step('f', 0, false), new Step('f', field, false)));
-            full.addAll(leaf);
-            refused(set(base, full, b(A)), "TxInfo field " + field);
+            positions(get(base, at), List.of(), paths);
+            int fieldRenamed = 0, fieldRefused = 0;
+            for (List<Step> leaf : paths) {
+                if (!(get(get(base, at), leaf) instanceof PlutusData.BytesData)) continue;
+                var full = new java.util.ArrayList<>(at);
+                full.addAll(leaf);
+                try {
+                    ScriptContexts.retarget(set(base, full, b(A)), A, B);
+                    fieldRenamed++;
+                } catch (IllegalArgumentException e) {
+                    fieldRefused++;
+                }
+            }
+            boolean m3 = field == 5 || field == 12 || field == 13;
+            assertTrue(fieldRefused > 0, "TxInfo field " + field + " has positions not renamed");
+            assertEquals(m3, fieldRenamed > 0, "TxInfo field " + field + " renamed " + fieldRenamed + ", refused " + fieldRefused);
         }
         refused(withTokenName(base, A), "a token name");
         // The changed parameters (BuiltinData) of a proposal are residual-checked too.

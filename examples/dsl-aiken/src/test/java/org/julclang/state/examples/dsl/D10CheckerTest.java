@@ -195,4 +195,49 @@ class D10CheckerTest {
                 Path.of("."), new ArrayList<>());
         assertTrue(bad.contains("DEAD " + helper + ": no group (rule 3)"), bad.toString());
     }
+
+    /**
+     * ADR-0026 r21 (#245 C84): a BUILTIN or LEDGER exemption relieves rule 3 only where the masking failure is a builtin's or
+     * the ledger's; masked by a generated or library check ({@code check:}), its kind's instances need confirmed groups.
+     */
+    @Test
+    void aBuiltinExemptionMaskedByACheck_relievesNoInstance_andOneWithoutAMaskIsAProblem() {
+        String mintable = "value.mintable: builtin.length_of_bytearray(name) <= 32";
+        String guard = "value.insert_raw: guard n > 32";
+        var all = List.of(mintable, guard);
+        java.util.function.Function<D10.Exemption, List<String>> run = x -> D10.problems(List.of(), List.of(x), List.of(), all, Set.of(guard),
+                Set.of(mintable), Set.of(), Map.of(), Map.of(), Map.of(), false, Path.of("."), new ArrayList<>());
+        String boundary = "java:org.julclang.state.examples.dsl.D10CheckerTest#aBuiltinExemptionMaskedByACheck_relievesNoInstance_andOneWithoutAMaskIsAProblem";
+        var byBuiltin = run.apply(new D10.Exemption(mintable, "M1", D10.Exempt.BUILTIN, "a builtin fails at once", boundary, "builtin:insert"));
+        assertEquals(List.of(), byBuiltin.stream().filter(p -> !p.startsWith("F22")).toList(), byBuiltin.toString());
+        var byCheck = run.apply(new D10.Exemption(mintable, "M1", D10.Exempt.BUILTIN, "insert_raw's guard refuses it", boundary, "check:" + guard));
+        assertTrue(byCheck.stream().anyMatch(p -> p.startsWith("rule 3: the kind " + mintable)), byCheck.toString());
+        var none = run.apply(new D10.Exemption(mintable, "M1", D10.Exempt.BUILTIN, "a builtin fails at once", boundary));
+        assertTrue(none.stream().anyMatch(p -> p.startsWith("r21: the BUILTIN exemption of " + mintable)), none.toString());
+    }
+
+    /**
+     * ADR-0026 r23 (#245 C83): rule 4 requires the exact key (another check of the kind does not stand for it); a check named
+     * individually as unable to raise its key needs its equivalent's recorded vector, on which both refuse untraced.
+     */
+    @Test
+    void redecode_needsTheExactKey_orForTheNamedCheckItsUntracedVector() {
+        String stash = "StashReader require \"#read:spend0.1\"", tipper = "Tipper require \"#read:spend0.1\"";
+        var exempt = List.of(new D10.Exemption("#read", "M2", D10.Exempt.REDECODE, "the decoder refuses with the same key",
+                "java:org.julclang.state.examples.dsl.D10CheckerTest#redecode_needsTheExactKey_orForTheNamedCheckItsUntracedVector"));
+        var eqs = List.of(new D10.Equivalent(stash, "M2", "r23", List.of("r23:v")),
+                new D10.Equivalent(tipper, "M2", "the decoder", List.of("builtin:the decoder")));
+        java.util.function.Function<Map<String, Set<String>>, List<String>> run = keys -> D10.problems(eqs, exempt, List.of(), List.of(stash, tipper),
+                Set.of(), Set.of(), Set.of(), Map.of(), Map.of(), keys, true, Path.of("."), new ArrayList<>()).stream()
+                .filter(p -> p.startsWith("REDECODE") || p.startsWith("r23")).toList();
+        assertEquals(List.of(), run.apply(Map.of(stash, Set.of("(untraced) v"), tipper, Set.of("#read:spend0.1"))));
+        assertTrue(run.apply(Map.of(stash, Set.of("(untraced) v"), tipper, Set.of("#read:spend1.1"))).stream().anyMatch(p -> p.contains(tipper)),
+                "another key of the kind does not stand for this one");
+        assertTrue(run.apply(Map.of(stash, Set.of("(untraced) w"), tipper, Set.of("#read:spend0.1"))).stream().anyMatch(p -> p.startsWith("r23: no recorded vector")),
+                "the named vector must be recorded");
+        var other = List.of(new D10.Equivalent(tipper, "M2", "r23", List.of("r23:v")));
+        var problems = D10.problems(other, exempt, List.of(), List.of(tipper), Set.of(), Set.of(), Set.of(), Map.of(), Map.of(),
+                Map.of(tipper, Set.of("(untraced) v")), true, Path.of("."), new ArrayList<>());
+        assertTrue(problems.stream().anyMatch(p -> p.startsWith("r23: " + tipper + " is not a check named individually")), problems.toString());
+    }
 }

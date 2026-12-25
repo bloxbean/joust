@@ -1,0 +1,433 @@
+{
+  "preamble": {
+    "title": "org.julclang.state.examples.dsl.Counter2",
+    "description": "JOUST contract Counter2 (ADR-0013 D3)",
+    "version": "0.0.0",
+    "plutusVersion": "v3",
+    "compiler": {
+      "name": "joust"
+    }
+  },
+  "validators": [
+    {
+      "title": "Counter2Validator.mint",
+      "redeemer": {
+        "title": "redeemer",
+        "schema": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.Counter2Validator.Lifecycle"
+        }
+      }
+    },
+    {
+      "title": "Counter2Validator.spend",
+      "datum": {
+        "title": "datum",
+        "schema": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.Counter2.State"
+        }
+      },
+      "redeemer": {
+        "title": "redeemer",
+        "schema": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.Counter2Validator.Calls"
+        }
+      }
+    }
+  ],
+  "x-joust": {
+    "version": 2,
+    "contract": "Counter2",
+    "package": "org.julclang.state.examples.dsl",
+    "validator": "Counter2Validator",
+    "client": "Counter2Client",
+    "state": {
+      "$ref": "#/definitions/org.julclang.state.examples.dsl.Counter2.State"
+    },
+    "stakeSelf": false,
+    "minAda": 2200000,
+    "maxDatumBytes": 128,
+    "assetAware": false,
+    "owned": [],
+    "creations": [
+      {
+        "name": "init",
+        "kind": "init",
+        "redeemer": {
+          "purpose": "mint",
+          "constructor": "CreateInstance",
+          "index": 0
+        },
+        "args": [],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "needsService": false,
+        "recipe": {
+          "transition": "init",
+          "redeemerFields": [
+            "seed",
+            "ctx"
+          ],
+          "target": "org.julclang.state.examples.dsl.Counter2.State",
+          "shared": false,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [],
+          "stepEvents": false
+        }
+      }
+    ],
+    "actions": [
+      {
+        "name": "increment",
+        "kind": "action",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Increment",
+          "index": 0
+        },
+        "fields": [
+          "by"
+        ],
+        "args": [
+          {
+            "name": "by",
+            "type": "BigInteger",
+            "schema": {
+              "dataType": "integer"
+            }
+          }
+        ],
+        "ctx": false,
+        "payable": false,
+        "takesAssets": false,
+        "policies": {
+          "signedBy": [],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": false,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "increment",
+          "redeemerFields": [
+            "by"
+          ],
+          "target": "org.julclang.state.examples.dsl.Counter2.State",
+          "shared": false,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "by"
+          ],
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "reset",
+        "kind": "action",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Reset",
+          "index": 1
+        },
+        "fields": [],
+        "args": [],
+        "ctx": false,
+        "payable": false,
+        "takesAssets": false,
+        "policies": {
+          "signedBy": [
+            "owner"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": false,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "reset",
+          "redeemerFields": [],
+          "target": "org.julclang.state.examples.dsl.Counter2.State",
+          "shared": false,
+          "signers": [
+            {
+              "field": "owner",
+              "index": 1
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [],
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "close",
+        "kind": "destroy",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Close",
+          "index": 2
+        },
+        "fields": [
+          "ctx"
+        ],
+        "args": [],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "policies": {
+          "signedBy": [
+            "owner"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": false,
+          "payouts": true,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "close",
+          "redeemerFields": [
+            "ctx"
+          ],
+          "burn": {
+            "constructor": "BurnInstance",
+            "index": 1
+          },
+          "target": "org.julclang.state.examples.dsl.Counter2.State",
+          "shared": false,
+          "signers": [
+            {
+              "field": "owner",
+              "index": 1
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [],
+          "stepEvents": false
+        }
+      }
+    ],
+    "views": [
+      {
+        "name": "current",
+        "returns": {
+          "dataType": "integer"
+        },
+        "args": []
+      }
+    ],
+    "tokens": {
+      "instance": "blake2b_256(seed txId ++ I2OSP(seed index, 2)), 32 bytes",
+      "object": "0x4f ++ blake2b_224(seed txId ++ I2OSP(seed index, 2)), 29 bytes",
+      "intent": "0x49 ++ blake2b_224(seed txId ++ I2OSP(seed index, 2)), 29 bytes"
+    },
+    "encoding": {
+      "canonicalMaps": true,
+      "note": "inline datums are canonical CBOR: map keys sorted (SortedMaps); records are constructor 0",
+      "json": {
+        "integer": "a decimal string (or a safe JavaScript integer)",
+        "bytes": "lowercase hex",
+        "constructor": "an object by field title; a sum type adds \"$variant\" (its constructor title)",
+        "Bool": "true or false",
+        "Optional": "null for None, else the value",
+        "list": "an array",
+        "map": "an array of [key, value] pairs, in canonical key order",
+        "Data": "hex CBOR of any Plutus data"
+      }
+    }
+  },
+  "definitions": {
+    "org.julclang.state.api.Ctx": {
+      "title": "Ctx",
+      "anyOf": [
+        {
+          "title": "Ctx",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "caller",
+              "dataType": "bytes"
+            },
+            {
+              "title": "received",
+              "dataType": "integer"
+            },
+            {
+              "title": "balance",
+              "dataType": "integer"
+            },
+            {
+              "title": "validFrom",
+              "dataType": "integer"
+            },
+            {
+              "title": "validTo",
+              "dataType": "integer"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.Counter2Validator.Calls": {
+      "title": "Calls",
+      "anyOf": [
+        {
+          "title": "Increment",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "by",
+              "dataType": "integer"
+            }
+          ]
+        },
+        {
+          "title": "Reset",
+          "dataType": "constructor",
+          "index": 1,
+          "fields": []
+        },
+        {
+          "title": "Close",
+          "dataType": "constructor",
+          "index": 2,
+          "fields": [
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.ledger.TxOutRef": {
+      "title": "TxOutRef",
+      "anyOf": [
+        {
+          "title": "TxOutRef",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "txId",
+              "dataType": "bytes"
+            },
+            {
+              "title": "index",
+              "dataType": "integer"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.Counter2Validator.Lifecycle": {
+      "title": "Lifecycle",
+      "anyOf": [
+        {
+          "title": "CreateInstance",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "seed",
+              "$ref": "#/definitions/org.julclang.ledger.TxOutRef"
+            },
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        },
+        {
+          "title": "BurnInstance",
+          "dataType": "constructor",
+          "index": 1,
+          "fields": []
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.Counter2.State": {
+      "title": "State",
+      "anyOf": [
+        {
+          "title": "State",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "count",
+              "dataType": "integer"
+            },
+            {
+              "title": "owner",
+              "dataType": "bytes"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

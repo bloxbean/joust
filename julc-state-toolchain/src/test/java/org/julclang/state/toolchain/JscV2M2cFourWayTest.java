@@ -194,6 +194,10 @@ class JscV2M2cFourWayTest {
         assertEquals(2, f.javaDiffs.size(), f.javaDiffs.toString());
         assertTrue(f.javaDiffs.get(0).contains("the Java example accepts, the port refuses"), f.javaDiffs.toString());
         JsLeg.check(f);
+        // ADR-0026 r14 (#234 V208): each #pay, #send and #funds instance is a confirmed member of its own D10 group with its
+        // mask (the D10 lists name the group); a vector refused by every leg, whose would-be transaction each group mutant accepts.
+        assertEquals("refused", f.check("close", shop, List.of(), at(fill(0x0A), 0, -5_000_000), fill(0x0A)));   // pay-Kiosk-close
+        assertEquals("domain:pay", f.lastRefusal);
         report(f);
     }
 
@@ -214,11 +218,20 @@ class JscV2M2cFourWayTest {
         assertEquals("refused", f.check("collect", pot, List.of(), deposits(f, at(BUYER, 0, 0)), BUYER));
         ok(f.check("handOver", pot, List.of(Bytes.of(BUYER)), null, fill(0x0A)));
         f.modifierRefused("handOver", pot, List.of(Bytes.of(BUYER)), null, STRANGER);
+        // ADR-0026 M2: the new owner is a checked Key (an owner no one can sign for is refused where it enters).
+        assertEquals("refused", f.check("handOver", pot, List.of(Bytes.of(new byte[27])), null, fill(0x0A)));
+        assertEquals("input:newOwner", f.lastRefusal);
+        // examples/fees' Java Pot does not check the key (the port checks every Key where it enters, D5): the one known difference.
+        assertTrue(f.javaDiffs.remove("Pot.handOver [#" + "00".repeat(27) + "] : the Java example accepts, the port refuses"), f.javaDiffs.toString());
         ok(f.check("close", pot, List.of(), at(fill(0x0A), 0, 10_000_000), fill(0x0A)));
         f.mutants("collect", pot, List.of(), two, BUYER);
         f.mutants("handOver", pot, List.of(Bytes.of(BUYER)), null, fill(0x0A));
         assertEquals(List.of(), f.javaDiffs, "the port and examples/fees' Pot agree on every vector");
         JsLeg.check(f);
+        // ADR-0026 r14 (#234 V208): each #pay, #send and #funds instance is a confirmed member of its own D10 group with its
+        // mask (the D10 lists name the group); a vector refused by every leg, whose would-be transaction each group mutant accepts.
+        assertEquals("refused", f.check("close", pot, List.of(), at(fill(0x0A), 0, -5_000_000), fill(0x0A)));   // pay-Pot-close
+        assertEquals("domain:pay", f.lastRefusal);
         report(f);
     }
 
@@ -235,9 +248,20 @@ class JscV2M2cFourWayTest {
         assertEquals("refused", f.check("sell", stall, List.of(n(1_999_999)), at(BUYER, 1_999_999, 0), BUYER));
         ok(f.check("close", stall, List.of(), at(fill(0x0A), 0, 10_000_000), fill(0x0A)));
         f.modifierRefused("close", stall, List.of(), at(STRANGER, 0, 10_000_000), STRANGER);
+        // ADR-0026 M2: a deployment whose fee is outside (0, 100%) creates no instance (its init's require, on every leg).
+        for (long bad : List.of(0L, 10_000L, -1L)) {
+            var w = new FourWay("Stall", SOURCES.get("Stall.jsc"), TRANSITIONS.get("Stall"), rec("Config", inst(POT_POLICY, POT_ID), n(bad)), MODULES);
+            assertEquals("refused", w.check("init", null, List.of(), at(fill(0x0A), 0, 0), fill(0x0A)), "feeBps " + bad);
+            assertTrue(w.lastRefusal.endsWith(":fee in (0, 100%)"), w.lastRefusal);
+            JsLeg.check(w);
+        }
         f.mutants("sell", stall, List.of(ada(10)), at(BUYER, 10_000_000, 0), BUYER);
         assertEquals(List.of(), f.javaDiffs, "the port and examples/fees' Stall agree on every vector");
         JsLeg.check(f);
+        // ADR-0026 r14 (#234 V208): each #pay, #send and #funds instance is a confirmed member of its own D10 group with its
+        // mask (the D10 lists name the group); a vector refused by every leg, whose would-be transaction each group mutant accepts.
+        assertEquals("refused", f.check("close", stall, List.of(), at(fill(0x0A), 0, -5_000_000), fill(0x0A)));   // pay-Stall-close
+        assertEquals("domain:pay", f.lastRefusal);
         report(f);
     }
 
@@ -268,6 +292,31 @@ class JscV2M2cFourWayTest {
         assertEquals("refused", f.check("credit", empty, List.of(), deposits(f, at(BUYER, 0, 0),
                 new DepositV(vv(new byte[0], new byte[0], ada(1)), rec("Note", Bytes.of(new byte[27]), Bytes.hex("01")))), BUYER));
         assertEquals("input:deposits", f.lastRefusal);
+        // #245 r2 C94: a 65-byte Note.to, with the proposed next state that credits it (group map-Tips-credit65): the honest
+        // credit's transaction (its deposit, its value) with the memo's key replaced on chain and the next state crediting
+        // that key. Both validators refuse it: JuLC's decode of the memo (a Key has 28 bytes), Aiken's dec__key length check,
+        // and behind it Map.set's key bound (64 bytes); each alone refuses, with both gone the Aiken validator accepts it.
+        // The control: the same transaction with the 28-byte key and its credit, accepted by both.
+        {
+            byte[] key65 = new byte[65];
+            java.util.Arrays.fill(key65, (byte) 0x65);
+            Tx one = deposits(f, at(BUYER, 0, 0), new DepositV(vv(new byte[0], new byte[0], ada(1)), note(A, "01")));
+            var last = Opt.some(rec("Last", Bytes.of(BUYER), vv(new byte[0], new byte[0], ada(1))));
+            Object[] control = f.receiverRaw("credit", empty, one, List.of(new org.julclang.core.PlutusData.ConstrData(0,
+                    List.of(org.julclang.core.PlutusData.bytes(A), org.julclang.core.PlutusData.bytes(new byte[]{1})))),
+                    tips(map(Bytes.of(A), ada(1)), ValueV.NONE, last), BUYER);
+            assertEquals(true, control[1], "the control: " + f.lastVerdict);
+            AikenLeg.VECTOR.set("c94:tips-note-to-65");
+            try {
+                Object[] r = f.receiverRaw("credit", empty, one, List.of(new org.julclang.core.PlutusData.ConstrData(0,
+                        List.of(org.julclang.core.PlutusData.bytes(key65), org.julclang.core.PlutusData.bytes(new byte[]{1})))),
+                        tips(map(Bytes.of(key65), ada(1)), ValueV.NONE, last), BUYER);
+                assertEquals("refused", r[0], "a 65-byte Note.to: the transition program");
+                assertEquals(false, r[1], "a 65-byte Note.to: the validator " + f.lastVerdict);
+            } finally {
+                AikenLeg.VECTOR.remove();
+            }
+        }
         Rec credited = tips(map(Bytes.of(A), ada(4), Bytes.of(B), ada(2)), taken, Opt.some(rec("Last", Bytes.of(BUYER),
                 vv(new byte[0], new byte[0], ada(6), TOKEN_POLICY, N00FF, n(1), TOKEN_POLICY, N01, n(2)))));
         ok(f.check("credit", credited, List.of(), deposits(f, at(BUYER, 0, 0), new DepositV(vv(new byte[0], new byte[0], ada(1)), note(B, "04"))), BUYER));
@@ -278,10 +327,36 @@ class JscV2M2cFourWayTest {
         ok(f.check("close", empty, List.of(), funds(f, at(fill(0x0A), 0, 2_000_000), ValueV.NONE, ValueV.NONE), fill(0x0A)));
         f.modifierRefused("close", credited, List.of(), funds(f, at(STRANGER, 0, 8_000_000), ValueV.NONE, taken), STRANGER);
         ok(f.check("lastValue", credited, List.of(), null, null));
+        // ADR-0026 M2: a credit that grows the state past maxDatumBytes (1024) is refused by the datum limit alone (every
+        // leg but the validators accepts it): the largest credits map that fits, then one key more and the last deposit.
+        Rec full = null;
+        for (int k = 1; k < 64; k++) {
+            var kv = new java.util.ArrayList<Object>();
+            for (int i = 1; i <= k; i++) {
+                kv.add(Bytes.of(fill(i)));
+                kv.add(ada(1));
+            }
+            Rec r = tips(JscV2M1aFourWayTest.map(kv.toArray()), ValueV.NONE, Opt.NONE);
+            if (TransitionParityTest.data(f.java(r)).serializeToHex().length() / 2 > 1024) break;
+            full = r;
+        }
+        f.transactionLevel("credit", full, List.of(), deposits(f, at(BUYER, 0, 0), new DepositV(vv(new byte[0], new byte[0], ada(1)),
+                note(fill(0xF0), "05"))), BUYER);
         f.mutants("credit", empty, List.of(), three, BUYER);
         f.mutants("claim", credited, List.of(), funds(f, at(A, 0, 6_000_000), ValueV.NONE, taken), A);
         f.mutants("close", credited, List.of(), funds(f, at(fill(0x0A), 0, 8_000_000), ValueV.NONE, taken), fill(0x0A));
         JsLeg.check(f);
+        // ADR-0026 r14 (#234 V208): each #pay, #send and #funds instance is a confirmed member of its own D10 group with its
+        // mask (the D10 lists name the group); a vector refused by every leg, whose would-be transaction each group mutant accepts.
+        // claim of a credit of -5 ADA: the require refuses it too (pay-Tips-claim); close with -5 ADA (pay-Tips-close); close of a
+        // taken value with a negative quantity (send-Tips-close).
+        assertEquals("refused", f.check("claim", tips(map(Bytes.of(A), ada(-5)), ValueV.NONE, Opt.NONE), List.of(), funds(f, at(A, 0, 6_000_000), ValueV.NONE, ValueV.NONE), A));
+        assertTrue(f.lastRefusal.endsWith(":no credit"), f.lastRefusal);
+        assertEquals("refused", f.check("close", empty, List.of(), funds(f, at(fill(0x0A), 0, -5_000_000), ValueV.NONE, ValueV.NONE), fill(0x0A)));
+        assertEquals("domain:pay", f.lastRefusal);
+        assertEquals("refused", f.check("close", tips(MapV.EMPTY, vv(TOKEN_POLICY, N01, n(-1)), Opt.NONE), List.of(),
+                funds(f, at(fill(0x0A), 0, 2_000_000), ValueV.NONE, ValueV.NONE), fill(0x0A)));
+        assertEquals("domain:send", f.lastRefusal);
         report(f);
     }
 
@@ -304,10 +379,26 @@ class JscV2M2cFourWayTest {
         assertTrue(tipped.contains(java.util.HexFormat.of().formatHex(JAR_ID)), "the deposit names the params' jar");
         ok(f.check("tip", s, List.of(Bytes.of(B), Bytes.hex(""), ada(2)), jar(funds(f, at(BUYER, 2_000_000, 5_000_000), ValueV.NONE, ValueV.NONE),
                 rec("Tips.State", Bytes.of(fill(0x0A)), MapV.EMPTY, ValueV.NONE, Opt.NONE)), BUYER));
+        // ADR-0026 M2: the memo's key is checked where it enters (a deposit the jar could never collect is refused here).
+        assertEquals("refused", f.check("tip", s, List.of(Bytes.of(new byte[27]), Bytes.hex(""), ada(2)), jar(funds(f, at(BUYER, 2_000_000, 5_000_000),
+                ValueV.NONE, ValueV.NONE), rec("Tips.State", Bytes.of(fill(0x0A)), MapV.EMPTY, ValueV.NONE, Opt.NONE)), BUYER));
+        assertEquals("input:to", f.lastRefusal);
         assertEquals("refused", f.check("tip", s, List.of(Bytes.of(A), Bytes.hex("01"), ada(51)),
                 jar(funds(f, at(BUYER, 51_000_000, 5_000_000), ValueV.NONE, ValueV.NONE), jarState), BUYER));
         assertEquals("refused", f.check("tip", s, List.of(Bytes.of(A), Bytes.hex("01"), ada(3)),
                 jar(funds(f, at(BUYER, 2_999_999, 5_000_000), ValueV.NONE, ValueV.NONE), jarState), BUYER));
+        // ADR-0026 D10 rule 3 (r6): a tip of nothing is refused by the range check, and by the #deposit check alone too (a
+        // deposit of no value): the vector on which tipper-deposit's #deposit member is confirmed.
+        assertEquals("refused", f.check("tip", s, List.of(Bytes.of(A), Bytes.hex("01"), ada(0)),
+                jar(funds(f, at(BUYER, 0, 5_000_000), ValueV.NONE, ValueV.NONE), jarState), BUYER));
+        // ADR-0026 D10 (#245, the value library's walks): an offered token with a reserved name (29 bytes, 0x4F: an owned
+        // object's kind) under another policy, after a plain one of the same policy. The accept takes it (reserved names
+        // are refused under the own policy only), the deposit refuses it (under any policy but lovelace's): checked down
+        // the whole token list, not at its head only.
+        byte[] reserved29 = new byte[29];
+        reserved29[0] = 0x4F;
+        assertEquals("refused", f.check("tip", s, List.of(Bytes.of(A), Bytes.hex("01"), ada(3)), jar(funds(f, at(BUYER, 3_000_000, 5_000_000),
+                vv(TOKEN_POLICY, N01, n(1), TOKEN_POLICY, Bytes.of(reserved29), n(1)), ValueV.NONE), jarState), BUYER));
         // A read state whose map is not canonical: a checked input (#read:), refused where the call starts.
         var unsorted = new MapV(List.of(Bytes.of(B), Bytes.of(A)), List.of(ada(1), ada(1)));
         assertEquals("refused", f.check("tip", s, List.of(Bytes.of(A), Bytes.hex("01"), ada(3)), jar(funds(f, at(BUYER, 3_000_000, 5_000_000),
@@ -329,6 +420,38 @@ class JscV2M2cFourWayTest {
                 BUYER);
         f.mutants("refund", s, List.of(Bytes.of(A), ada(2), true), funds(f, at(fill(0x0A), 0, 10_000_000), ValueV.NONE, ValueV.NONE), fill(0x0A));
         JsLeg.check(f);
+        // ADR-0026 r14 (#234 V208): each #pay, #send and #funds instance is a confirmed member of its own D10 group with its
+        // mask (the D10 lists name the group); a vector refused by every leg, whose would-be transaction each group mutant accepts.
+        // close with -5 ADA (pay-Tipper-close); refund(a, -1): the range require refuses it too (send-Tipper-refund); a tip
+        // offered lovelace beside its tokens, which it does not accept (funds-Tipper-tip).
+        assertEquals("refused", f.check("close", s, List.of(), at(fill(0x0A), 0, -5_000_000), fill(0x0A)));
+        assertEquals("domain:pay", f.lastRefusal);
+        assertEquals("refused", f.check("refund", s, List.of(Bytes.of(A), n(-1), false), funds(f, at(fill(0x0A), 0, 10_000_000), ValueV.NONE, ValueV.NONE), fill(0x0A)));
+        assertTrue(f.lastRefusal.endsWith(":refund out of range"), f.lastRefusal);
+        assertEquals("refused", f.check("tip", s, List.of(Bytes.of(A), Bytes.hex("0102"), ada(3)),
+                jar(funds(f, at(BUYER, 3_000_000, 5_000_000), vv(new byte[0], new byte[0], n(5), TOKEN_POLICY, N01, n(1)), ValueV.NONE), jarState), BUYER));
+        assertEquals("domain:accepted", f.lastRefusal);
+        // #245 r2 C93: a tip offering one unit of a foreign asset with a 33-byte name (assets_in is redeemer data), which the
+        // tip accepts and deposits with the lovelace: in the settle the accepted asset and the outgoing deposit cancel, so the
+        // continuing output owes no negative quantity of it. Both validators refuse it: JuLC's builtin value insertion
+        // (InsertCoin: a token name over 32 bytes), Aiken's value library. The D10 group scale-Tipper-tip33 is confirmed on
+        // it: insert_raw's name guard, without_lovelace's and add's valid, and scale_value's valid, each kept alone, refuse it;
+        // with the four gone the Aiken validator accepts. The reference interpreter (and the JVM) accept such funds: the
+        // semantics take funds.received from the ledger, where no name exceeds 32 bytes; the transition program refuses
+        // them, so the validators are evaluated directly (never f.check, whose legs would differ on this ledger-impossible input).
+        {
+            byte[] name33 = new byte[33];
+            java.util.Arrays.fill(name33, (byte) 0x33);
+            AikenLeg.VECTOR.set("c93:tipper-foreign33-deposited");
+            try {
+                assertEquals(Boolean.FALSE, f.validator("tip", s, List.of(Bytes.of(A), Bytes.hex("01"), ada(3)),
+                        jar(funds(f, at(BUYER, 3_000_000, 5_000_000), vv(TOKEN_POLICY, Bytes.of(name33), n(1)), ValueV.NONE), jarState), BUYER, null),
+                        "a 33-byte foreign name, accepted and deposited: refused");
+            } finally {
+                AikenLeg.VECTOR.remove();
+            }
+            assertTrue(String.valueOf(f.lastVerdict).contains("REJECTED"), String.valueOf(f.lastVerdict));
+        }
         report(f);
     }
 
@@ -451,6 +574,10 @@ class JscV2M2cFourWayTest {
         f.mutants("set", INBOX, List.of(true, Opt.some(n(4)), rec("Bonus", n(2))), null, fill(0x0A));
         f.mutants("keyed", INBOX, List.of(), deposits(f, at(BUYER, 0, 0), new DepositV(lovelace(1_000_000), Bytes.of(A))), BUYER);
         JsLeg.check(f);
+        // ADR-0026 r14 (#234 V208): each #pay, #send and #funds instance is a confirmed member of its own D10 group with its
+        // mask (the D10 lists name the group); a vector refused by every leg, whose would-be transaction each group mutant accepts.
+        assertEquals("refused", f.check("close", INBOX, List.of(), at(fill(0x0A), 0, -5_000_000), fill(0x0A)));   // pay-Inbox-close
+        assertEquals("domain:pay", f.lastRefusal);
         report(f);
     }
     // ------------------------------------------------------------------ Stash: params checked at init (review r3, C7)
@@ -468,10 +595,19 @@ class JscV2M2cFourWayTest {
         ValueV held = vv(TOKEN_POLICY, N01, n(1), h, N01, n(1));
         Rec made = rec("State", n(7), held);
         ok(f.check("init", null, List.of(), at(fill(0x0A), 0, 0), fill(0x0A)));
+        // #253 r6 C219: BurnInstance (MINT #1: no destroy, so onlyBurns), an arm of the all-constructor inventory.
+        f.burnTheInstance(made, fill(0x0A));
         // stay and read are open and never name the caller: no signer.
         ok(f.check("stay", made, List.of(), at(fill(0x0A), 0, 0), null));
         f.mutants("stay", made, List.of(), at(fill(0x0A), 0, 0), null);
         JsLeg.check(f);
+        // ADR-0026 M2: params whose Value makes the initial state over the datum limit (the default, 512 bytes): the init
+        // succeeds and its transaction is refused (datum_fits), on both validators.
+        var wide = new java.util.ArrayList<Object>();
+        for (int i = 1; i <= 24; i++) wide.addAll(List.of(org.julclang.state.testkit.StateHarness.fill(28, i), N01, n(1)));
+        var big = new FourWay("Stash", SOURCES.get("Stash.jsc"), TRANSITIONS.get("Stash"), stashParams(vv(wide.toArray()), h), MODULES);
+        big.transactionLevel("init", null, List.of(), at(fill(0x0A), 0, 0), fill(0x0A));
+        JsLeg.check(big);
         // Params outside the domain: refused by the init on every leg (input:params), so no such instance exists.
         var bad = new LinkedHashMap<String, Rec>();
         bad.put("a Value of a 1-byte policy", stashParams(vv(new byte[]{1}, N01, n(1)), h));
@@ -500,10 +636,29 @@ class JscV2M2cFourWayTest {
         var r = LEGS.get("StashReader");
         Rec reader = rec("State", n(0));
         ok(r.check("init", null, List.of(), at(fill(0x0A), 0, 0), fill(0x0A)));
+        // #253 r6 C219: BurnInstance (MINT #1: no destroy, so onlyBurns), an arm of the all-constructor inventory.
+        r.burnTheInstance(reader, fill(0x0A));
         ok(r.check("peek", reader, List.of(), at(BUYER, 0, 0).withReads(Map.of("stash", rec("Stash.State", n(7), held))), null));
-        assertEquals("refused", r.check("peek", reader, List.of(), at(BUYER, 0, 0).withReads(Map.of("stash",
-                rec("Stash.State", n(7), vv(new byte[]{1}, N01, n(1))))), null));
+        // ADR-0026 r23 (#245 C83): the vector on which StashReader's read check fails itself (a tag-0 read state of Stash's
+        // arity, its Value's policy 1 byte long: check__value's from_data fails, foreign_state passes); without the check the
+        // decoder's from_data of the same field fails; both refuse untraced (the mutation run records it by this name).
+        AikenLeg.VECTOR.set("stashreader-malformed-value");
+        try {
+            assertEquals("refused", r.check("peek", reader, List.of(), at(BUYER, 0, 0).withReads(Map.of("stash",
+                    rec("Stash.State", n(7), vv(new byte[]{1}, N01, n(1))))), null));
+        } finally {
+            AikenLeg.VECTOR.remove();
+        }
         assertEquals("input:got", r.lastRefusal);
+        assertFalse(r.lastVerdict.toString().contains("#read:"), "refused untraced, by the check's own failure: " + r.lastVerdict);
+        // #245 C83: a read state of another constructor (tag 1) with Stash's fields, its Value well formed, never reaches
+        // StashReader's read check: the reference input's own check (I39, JuLC's foreignState, Aiken's reads.foreign_state:
+        // constructor 0 and the field count) refuses it first, untraced, on both validators. So does a read state of
+        // another arity; and the read check itself answers True or fails (check__value), so no vector refuses with its key.
+        var stashData = (org.julclang.core.PlutusData.ConstrData) r.memoData(rec("Stash.State", n(7), held));
+        assertFalse(r.readerRaw("peek", reader, List.of(), at(BUYER, 0, 0).withReads(Map.of("stash", rec("Stash.State", n(7), held))), "stash",
+                new org.julclang.core.PlutusData.ConstrData(1, stashData.fields()), null), "a read state of tag 1: " + r.lastVerdict);
+        assertFalse(r.lastVerdict.toString().contains("#read:"), "refused before the read check: " + r.lastVerdict);
         r.mutants("peek", reader, List.of(), at(BUYER, 0, 0).withReads(Map.of("stash", rec("Stash.State", n(7), held))), null);
         JsLeg.check(r);
         System.out.println("[M2c five-way] Stash: " + refused + " params refused by the init on every leg (input:params; the mint validator"

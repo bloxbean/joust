@@ -25,12 +25,15 @@ import java.util.List;
  *       <li>The positions the ledger fills with the script's hash are renamed: value policy ids (outputs, resolved and
  *           reference inputs, mint), credentials (payment and staking-hash parts of addresses, withdrawals; decided by
  *           position, a key credential holding the hash too: #253 V601), reference-script hashes, and the minting and
- *           rewarding purposes (the redeemer map's keys, the script info). A value out of ledger order is never re-sorted
+ *           rewarding purposes (the redeemer map's keys, the script info); ADR-0026 M3c (#253): a certificate's credentials (and a
+ *           delegatee's DRep), a voter's credential (the votes' keys, the voting purpose), and a proposal procedure's return
+ *           credential, guardrail scripts (a parameter change, a treasury withdrawal, a new constitution), treasury
+ *           withdrawal credentials and a committee update's members. A value out of ledger order is never re-sorted
  *           (#253 V602): one naming {@code from} as a policy is refused, one that does not is kept as it is. A map that
  *           would hold a key twice (a value, the mint, the withdrawals, the redeemers) is refused.</li>
  *       <li>One residual check over the whole result, outside the opaque positions ({@link #OPAQUE}): the script's hash
- *           anywhere else (a certificate, a vote, a proposal, a signatory, a staking pointer, a token name, ...) is
- *           refused. Certifying, voting and proposing purposes are not retargeted yet (ADR-0026 M3 brings them).</li>
+ *           anywhere else (a pool certificate's key hashes, a stake pool voter, a parameter change's parameters, a
+ *           signatory, a staking pointer, a token name, ...) is refused.</li>
  *     </ol></li>
  *   <li>{@link #ledgerOrdered}: every value in ledger order, policies ascending (lovelace's empty policy first) and each
  *       policy's token names ascending, as the ledger holds a value. The harness applies it where it builds a transaction
@@ -45,8 +48,9 @@ public final class ScriptContexts {
      * checked for the script's hash. The script's redeemer (ScriptContext field 1), the redeemer map's values (TxInfo field
      * 9), the datum map's values (TxInfo field 10), an inline datum's payload (OutputDatum constructor 2, field 0, in inputs,
      * reference inputs and outputs) and the spending script info's datum payload (the Some's field 0, never its wrapper).
-     * {@link #opaqueOut} is their one implementation. (A ParameterChange's changed parameters are BuiltinData too, but a
-     * proposal is not retargeted: they are residual-checked like the rest of it.)
+     * {@link #opaqueOut} is their one implementation. (A ParameterChange's changed parameters are BuiltinData too, but
+     * they are not opaque here: a proposal is retargeted only at its typed positions, and its parameters are residual-checked
+     * like the rest of it, #253 V605.)
      */
     public static final List<String> OPAQUE = List.of("ScriptContext.redeemer", "TxInfo.redeemers[*].value", "TxInfo.datums[*].value",
             "OutputDatum.inline.datum", "ScriptInfo.spending.datum.some");
@@ -65,6 +69,90 @@ public final class ScriptContexts {
         String where = where(opaqueOut(renamed), from, "ScriptContext");
         if (where != null) throw new IllegalArgumentException("not retargeted: the script's hash at a position not retargeted: " + where);
         return renamed;
+    }
+
+    /**
+     * {@link #retarget}, and the positions in redeemers that JOUST's runtime fills with the script's hash (ADR-0026 M2): a
+     * call redeemer's wire values (a top-level field shaped as a Value, such as {@code assetsIn}: the own policy renamed
+     * and the value put in ledger order, as the runtime would build it for the other script; as in {@link #retarget}, a
+     * wire value out of ledger order is never re-sorted: naming the script as a policy it is refused, else it stays), and a withdrawal redeemer
+     * shaped as {@code Approvals} (each approval's policy). The script's own redeemer and the redeemer map are both
+     * rewritten. A bytes argument or a datum that merely holds the same bytes is left alone (as in {@link #retarget}).
+     * #245 r4 C117: an Approvals is retargeted only in its authorisation role: the redeemer of a Rewarding purpose whose
+     * script credential this transaction withdraws from (as the script's own redeemer only when it evaluates that
+     * purpose); an Approvals-shaped redeemer of any other purpose (a Minting look-alike) is left as it is.
+     */
+    public static PlutusData retargetWithRuntime(PlutusData scriptContext, byte[] from, byte[] to) {
+        ConstrData sc = constr(retarget(scriptContext, from, to), 0, 3, "ScriptContext");
+        if (Arrays.equals(from, to)) return sc;
+        ConstrData info = constr(sc.fields().get(0), 0, -1, "TxInfo");
+        var f = new ArrayList<>(info.fields());
+        var withdrawn = new ArrayList<PlutusData>();
+        for (Pair w : ((MapData) f.get(6)).entries()) withdrawn.add(w.key());
+        var entries = new ArrayList<Pair>();
+        for (Pair p : ((MapData) f.get(9)).entries()) entries.add(new Pair(p.key(), runtimeRedeemer(p.value(), from, to, approving(p.key(), withdrawn))));
+        f.set(9, new MapData(entries));
+        PlutusData si = sc.fields().get(2);
+        return new ConstrData(0, List.of(new ConstrData(0, f), runtimeRedeemer(sc.fields().get(1), from, to, approving(si, withdrawn)), si));
+    }
+
+    /** #245 r4 C117: whether {@code purpose} (or a script info) is a Rewarding of a script credential in {@code withdrawn}. */
+    static boolean approving(PlutusData purpose, List<PlutusData> withdrawn) {
+        return purpose instanceof ConstrData c && c.constructorTag().equals(java.math.BigInteger.TWO) && c.fields().size() == 1
+                && c.fields().get(0) instanceof ConstrData cred && cred.constructorTag().equals(java.math.BigInteger.ONE) && withdrawn.contains(cred);
+    }
+
+    /**
+     * #245 r4 C115/C117: a wire value (a map of policy to a map of name to quantity) with the policy {@code from} renamed
+     * {@code to} and then in ledger order, as {@link #retargetWithRuntime} renames one (one out of ledger order naming
+     * {@code from} is refused, never re-sorted).
+     */
+    public static PlutusData renamedWireValue(PlutusData value, byte[] from, byte[] to) {
+        return value(value, from, to);
+    }
+
+    /** {@link #runtimeRedeemer(PlutusData, byte[], byte[], boolean)} in an authorisation role (the testkit's vectors). */
+    static PlutusData runtimeRedeemer(PlutusData r, byte[] from, byte[] to) {
+        return runtimeRedeemer(r, from, to, true);
+    }
+
+    /** A redeemer with its Approvals (the whole redeemer, in an authorisation role only) or its top-level wire values retargeted. */
+    static PlutusData runtimeRedeemer(PlutusData r, byte[] from, byte[] to, boolean approving) {
+        if (!(r instanceof ConstrData c)) return r;
+        if (approving && isApprovals(c)) {
+            var approvals = new ArrayList<PlutusData>();
+            for (PlutusData a : ((ListData) c.fields().get(0)).items()) {
+                ConstrData x = (ConstrData) a;
+                approvals.add(new ConstrData(0, List.of(hash(x.fields().get(0), from, to), x.fields().get(1), x.fields().get(2))));
+            }
+            return new ConstrData(0, List.of(new ListData(approvals)));
+        }
+        var fields = new ArrayList<PlutusData>();
+        boolean changed = false;
+        for (PlutusData x : c.fields()) {
+            PlutusData y = isWireValue(x) && mentions(x, from) ? value(x, from, to) : x;
+            changed |= y != x;
+            fields.add(y);
+        }
+        return changed ? new ConstrData(c.constructorTag(), fields) : r;
+    }
+
+    /** A map of policy to a map of name to quantity. */
+    static boolean isWireValue(PlutusData d) {
+        return d instanceof MapData m && m.entries().stream().allMatch(e -> e.key() instanceof BytesData
+                && e.value() instanceof MapData inner && inner.entries().stream()
+                .allMatch(n -> n.key() instanceof BytesData && n.value() instanceof PlutusData.IntData));
+    }
+
+    /**
+     * Approvals([Approval(policy, target, action)]). By the full tags (#234 r13 C194, on M2): a redeemer is opaque data, of
+     * any constructor tag, and tag() refuses one outside an int.
+     */
+    static boolean isApprovals(ConstrData c) {
+        return c.constructorTag().signum() == 0 && c.fields().size() == 1 && c.fields().get(0) instanceof ListData l && !l.items().isEmpty()
+                && l.items().stream().allMatch(a -> a instanceof ConstrData x && x.constructorTag().signum() == 0 && x.fields().size() == 3
+                && x.fields().get(0) instanceof BytesData && x.fields().get(1) instanceof BytesData
+                && x.fields().get(2) instanceof PlutusData.IntData);
     }
 
     /**
@@ -461,7 +549,10 @@ public final class ScriptContexts {
         f.set(4, value(f.get(4), from, to));                  // mint
         f.set(6, keys(f.get(6), k -> credential(k, from, to), "the withdrawals"));
         f.set(9, keys(f.get(9), k -> purpose(k, from, to), "the redeemers"));
-        // Not renamed (M3): certificates (5), votes (12), proposals (13), and every other field; the residual check decides.
+        // ADR-0026 M3c (#253): certificates (5), the votes' voters (12) and proposal procedures (13), at their typed positions.
+        f.set(5, map(f.get(5), c -> cert(c, from, to)));
+        f.set(12, renamedKeys(f.get(12), v -> voter(v, from, to), "the votes"));
+        f.set(13, map(f.get(13), x -> proposal(x, from, to)));
         return new ConstrData(0, List.of(new ConstrData(0, f), sc.fields().get(1), purpose(sc.fields().get(2), from, to)));
     }
 
@@ -488,13 +579,115 @@ public final class ScriptContexts {
         return at(d, 0, h -> hash(h, from, to));
     }
 
-    /** The minting purpose's policy and the rewarding purpose's credential (as a purpose and as a script info). */
+    /**
+     * The minting purpose's policy and the rewarding purpose's credential (as a purpose and as a script info); ADR-0026 M3c:
+     * the certifying purpose's certificate, the voting purpose's voter, the proposing purpose's procedure (each index kept).
+     */
     private static PlutusData purpose(PlutusData d, byte[] from, byte[] to) {
         return switch (((ConstrData) d).tag()) {
             case 0 -> at(d, 0, h -> hash(h, from, to));
             case 2 -> at(d, 0, c -> credential(c, from, to));
-            default -> d;   // spending names an input; certifying, voting and proposing are not retargeted (M3)
+            case 3 -> at(d, 1, c -> cert(c, from, to));
+            case 4 -> at(d, 0, v -> voter(v, from, to));
+            case 5 -> at(d, 1, x -> proposal(x, from, to));
+            default -> d;   // spending names an input
         };
+    }
+
+    /**
+     * A certificate (V3 TxCert, validated): the credential of a staking (de)registration or delegation (0-3) and of a DRep's
+     * certificates (4-6), both committee credentials (9, 10), and a delegatee's DRep (2, 3). A pool certificate (7, 8) names
+     * key hashes and a pool delegatee a pool id: not renamed (the residual check refuses the script's hash there).
+     */
+    private static PlutusData cert(PlutusData d, byte[] from, byte[] to) {
+        return switch (((ConstrData) d).tag()) {
+            case 0, 1, 4, 5, 6, 10 -> at(d, 0, x -> credential(x, from, to));
+            case 2, 3 -> at(at(d, 0, x -> credential(x, from, to)), 1, x -> delegatee(x, from, to));
+            case 9 -> at(at(d, 0, x -> credential(x, from, to)), 1, x -> credential(x, from, to));
+            default -> d;   // 7, 8: pool certificates
+        };
+    }
+
+    /** A delegatee: stake (0) to a pool, vote (1) to a DRep, both (2): the DRep renamed. */
+    private static PlutusData delegatee(PlutusData d, byte[] from, byte[] to) {
+        return switch (((ConstrData) d).tag()) {
+            case 1 -> at(d, 0, x -> drep(x, from, to));
+            case 2 -> at(d, 1, x -> drep(x, from, to));
+            default -> d;
+        };
+    }
+
+    /** A DRep: a credential (0), or always abstain (1) or no confidence (2). */
+    private static PlutusData drep(PlutusData d, byte[] from, byte[] to) {
+        return ((ConstrData) d).tag() == 0 ? at(d, 0, x -> credential(x, from, to)) : d;
+    }
+
+    /** A voter: a committee member (0) or a DRep (1) by credential; a stake pool (2) by key hash, not renamed. */
+    private static PlutusData voter(PlutusData d, byte[] from, byte[] to) {
+        return ((ConstrData) d).tag() == 2 ? d : at(d, 0, x -> credential(x, from, to));
+    }
+
+    /**
+     * A proposal procedure (deposit, return credential, governance action): the return credential; the guardrail script of
+     * a parameter change (0), a treasury withdrawal (2, its withdrawal credentials too) and a new constitution (5, #253
+     * V601); a committee update's (4, #253 C123) removed and added members. A parameter change's parameters and every other
+     * position are not renamed (#253 V605: the residual check refuses the script's hash there).
+     */
+    private static PlutusData proposal(PlutusData d, byte[] from, byte[] to) {
+        PlutusData a = ((ConstrData) d).fields().get(2);
+        java.util.function.UnaryOperator<PlutusData> guardrail = m -> some(m, h -> hash(h, from, to));
+        switch (((ConstrData) a).tag()) {
+            case 0 -> a = at(a, 2, guardrail);
+            case 2 -> a = at(at(a, 0, m -> renamedKeys(m, k -> credential(k, from, to), "a treasury withdrawal")), 1, guardrail);
+            case 4 -> a = at(at(a, 1, l -> renamedItems(l, k -> credential(k, from, to), "a committee update's removed members")),
+                    2, m -> renamedKeys(m, k -> credential(k, from, to), "a committee update's added members"));
+            case 5 -> a = at(a, 1, c -> at(c, 0, guardrail));
+            default -> { }
+        }
+        var f = ((ConstrData) d).fields();
+        return new ConstrData(0, List.of(f.get(0), credential(f.get(1), from, to), a));
+    }
+
+    /**
+     * A map with its keys renamed by {@code f}: refused when a renamed key equals a key that was not renamed (the map would
+     * hold it twice where the original held two keys); keys the map already repeats are carried as they are (a vector's).
+     */
+    private static PlutusData renamedKeys(PlutusData d, java.util.function.UnaryOperator<PlutusData> f, String what) {
+        var entries = new ArrayList<Pair>();
+        var unchanged = new java.util.HashSet<String>();
+        var renamed = new java.util.HashSet<String>();
+        for (Pair p : ((MapData) d).entries()) {
+            PlutusData k = f.apply(p.key());
+            String enc = encoding(k);
+            (enc.equals(encoding(p.key())) ? unchanged : renamed).add(enc);
+            entries.add(new Pair(k, p.value()));
+        }
+        for (String r : renamed) {
+            if (unchanged.contains(r)) throw new IllegalArgumentException("not retargeted: " + what + " would hold a renamed key twice");
+        }
+        return new MapData(entries);
+    }
+
+    /** {@code d}'s CBOR as hex: PlutusData compared by value (a BytesData's array is not). */
+    private static String encoding(PlutusData d) {
+        return java.util.HexFormat.of().formatHex(org.julclang.core.cbor.PlutusDataCborEncoder.encode(d));
+    }
+
+    /** A list with its items renamed by {@code f}: refused as {@link #renamedKeys} (a set of members). */
+    private static PlutusData renamedItems(PlutusData d, java.util.function.UnaryOperator<PlutusData> f, String what) {
+        var items = new ArrayList<PlutusData>();
+        var unchanged = new java.util.HashSet<String>();
+        var renamed = new java.util.HashSet<String>();
+        for (PlutusData x : ((ListData) d).items()) {
+            PlutusData y = f.apply(x);
+            String enc = encoding(y);
+            (enc.equals(encoding(x)) ? unchanged : renamed).add(enc);
+            items.add(y);
+        }
+        for (String r : renamed) {
+            if (unchanged.contains(r)) throw new IllegalArgumentException("not retargeted: " + what + " would hold a renamed member twice");
+        }
+        return new ListData(items);
     }
 
     /** A Maybe's payload rewritten by {@code f} (Some = constructor 0); a None as it is. */

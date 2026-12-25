@@ -1,0 +1,8 @@
+# #253 V608: the pinned M3-only support mutants, one per line: <id><TAB><reason>. The one list read by examples:dsl-aiken's
+# AikenMutationTest (which exempts them while no M1 contract reaches them, by a call or a changed compiled script) and by
+# julc-state-toolchain's aikenLegM3NativeTest (AikenLeg.PINNED_M3_MUTANTS, which must kill each on the M3 native contexts).
+# The pins go when the M3 mutation runs land with #245.
+instance.is_staked_state_address: ledger.credential_is_script(credential)	reached only by M3 stakeSelf contracts
+instance.is_staked_state_address: ledger.credential_hash(credential) == policy	reached only by M3 stakeSelf contracts
+instance.is_staked_state_address: stake == self_stake	reached only by M3 stakeSelf contracts
+instance.is_state_address_of: if staked { is_staked_state_address(address, policy) } else { is_state_address(address, policy) }	reached only by M3 contracts, staked or not (objects, keyed, intents, effects; TallyV2's adoption calls it with False)

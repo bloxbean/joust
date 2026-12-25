@@ -1,0 +1,45 @@
+jsc 1
+package org.julclang.state.examples.dsl
+
+import contract { Pot } from "./Pot.jsc"
+
+// TEST ONLY. Not an example: never deployed, never shipped, not in examples/dsl and not in the size table (ADR-0026 D10,
+// #245). A probe of examples:dsl-aiken whose scenarios are the toolchain's four-way tests (AikenProbeFourWayTest).
+// examples/dsl's Stall without its price floor: there the fee is at least 200 by construction (price >= 2 ADA, feeBps
+// >= 1), so its two checks that refuse a fee of 0 are dead. Here a small price makes the fee round to 0, so a sale with no
+// fee deposit, counting the whole price, is accepted only once both checks are gone (D10 group booth-fee-zero), and each
+// alone refuses it. tip deposits any amount, with no other check.
+contract Booth {
+  params { pot: Instance<Pot>, pot2: Instance<Pot>, feeBps: Int }
+  state { owner: Key, sales: Int }
+
+  init() {
+    require(params.feeBps > 0 && params.feeBps < 10_000, "fee in (0, 100%)")
+    return { owner: caller, sales: 0 }
+  }
+
+  // Sells for price lovelace: the booth keeps the price less the fee, the pot gets the fee.
+  action sell(price: Int) payable open {
+    require(received == price, "pay exactly the price")
+    const fee = price * params.feeBps / 10_000
+    require(fee >= 1, "the fee rounds to zero")
+    deposit(params.pot, Value.lovelace(fee), caller)
+    return { ...state, sales: sales + price - fee }
+  }
+
+  // Deposits amount lovelace into the pot, from what the call is paid; nothing checks amount but the deposit's own checks.
+  action tip(amount: Int) payable open {
+    deposit(params.pot, Value.lovelace(amount), caller)
+    return state
+  }
+
+  // #245 C88 and C81: two deposits in one call, into the pot and pot2. The run's Booth legs give pot2 the pot itself (both
+  // validators refuse: made_all's distinct, where JuLC's loop reads every later deposit and Aiken's list.any stops at the
+  // first duplicate: the differential row), another instance name under the pot's policy, or the pot's name under another
+  // policy (accepted), so each of made_all's comparisons is the only refusal, or the only difference, of some call.
+  action tip2(a: Int, b: Int) payable open {
+    deposit(params.pot, Value.lovelace(a), caller)
+    deposit(params.pot2, Value.lovelace(b), caller)
+    return state
+  }
+}

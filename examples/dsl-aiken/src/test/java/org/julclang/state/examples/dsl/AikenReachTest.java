@@ -164,4 +164,43 @@ class AikenReachTest {
         // A function the project does not have.
         assertThrows(IllegalStateException.class, () -> project().reaches(List.of(DIRECT_VALIDATOR), "joust/instance", "gone"));
     }
+
+    @Test
+    void aLocalNamedAsAModule_isItsFieldAccess_onlyWhereTheBodyBindsIt() {
+        // #253 r5 C194: Inbox and Pot (funds.deposits: `let funds = effects.funds_of(...)`, then its field) resolve; without
+        // the binding, the name is still refused (fail closed), and the module's own functions stay reached.
+        var reach = AikenReach.of(Map.of("joust/funds", "pub fn deposited_total(ds) -> Int { 0 }\n\npub fn unrelated() { True }\n"));
+        String shadowed = """
+                use joust/funds.{DepositClaim}
+
+                validator v {
+                  spend(d, r, o, self) {
+                    let funds = make(self)
+                    let total = funds.deposited_total(funds.deposits)
+                    funds.deposits == []
+                  }
+                }
+                """;
+        assertEquals(Set.of("joust/funds.deposited_total"), reach.from(List.of(shadowed)));
+        String unbound = shadowed.replace("let funds = make(self)\n", "");
+        assertThrows(IllegalStateException.class, () -> reach.from(List.of(unbound)));
+        String typed = shadowed.replace("let funds = ", "expect funds: Funds = ");
+        assertEquals(Set.of("joust/funds.deposited_total"), reach.from(List.of(typed)));
+        // A function's parameter of that name (the M2 transitions: `pub fn collect(state: State, _ctx: Ctx, funds: Funds)`).
+        String parameter = "use joust/funds.{Funds}\n\npub fn collect(state: State, _ctx: Ctx, funds: Funds) -> Int {\n"
+                + "  list.foldl(funds.deposits, 0, fn(d, acc) { acc })\n}\n";
+        assertEquals(Set.of(), reach.from(List.of(parameter)));
+        assertEquals(Set.of(), reach.from(List.of(parameter.replace("funds: Funds)", "given funds: Funds)"))));
+        // The same in a module the roots reach (a definition's text starts at its parameter list).
+        var module = AikenReach.of(Map.of("joust/funds", "pub fn unrelated() { True }\n",
+                "m/transitions", "use joust/funds.{Funds}\n\npub fn collect(state: State, funds: Funds) -> Int {\n  funds.deposits\n}\n"));
+        String root = "use m/transitions\n\nvalidator v {\n  spend(d, r, o, s) {\n    transitions.collect(d, r)\n  }\n}\n";
+        assertEquals(Set.of("m/transitions.collect"), module.from(List.of(root)));
+        var unboundModule = AikenReach.of(Map.of("joust/funds", "pub fn unrelated() { True }\n",
+                "m/transitions", "use joust/funds.{Funds}\n\npub fn collect(state: State, fs: Funds) -> Int {\n  funds.deposits\n}\n"));
+        assertThrows(IllegalStateException.class, () -> unboundModule.from(List.of(root)));
+        // Another parameter's name, or the name only inside a type, binds nothing: refused.
+        assertThrows(IllegalStateException.class, () -> reach.from(List.of(parameter.replace("funds: Funds)", "fs: Funds)"))));
+        assertThrows(IllegalStateException.class, () -> reach.from(List.of(parameter.replace("funds: Funds)", "fs: funds)"))));
+    }
 }

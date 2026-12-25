@@ -7,6 +7,8 @@ sourceSets.test.java.srcDir rootProject.file('julc-state-dsl/src/testShared/java
 dependencies {
     implementation project(':julc-state-processor')
     implementation project(':julc-state-dsl')
+    // ADR-0026 D6: AikenToolchain's two phases (JVM only; the Web Image aborts if any of it is reachable, Q5).
+    implementation project(':julc-state-aiken')
     implementation libs.julc.compiler
     implementation libs.julc.stdlib
     implementation libs.julc.cardano.client.lib            // JulcScriptAdapter: script CBOR and hash, as JuLC's processor
@@ -83,11 +85,40 @@ def fourWayInputs = { Test t ->
     t.inputs.dir(rootProject.file('examples/dsl/src/main/jsc')).withPropertyName('dslJscSources').withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
+// ADR-0026 D10, no silent skip (reviews C2/C3/R2 on #242): every test JVM of this module (test, aikenLegTest, the fuzz
+// tasks) gets the Aiken settings the build was given, so that FiveWayFuzzTest's Aiken leg, AikenToolchainParityTest and
+// AikenTestCompiler see them: joust.aiken.required (the shared predicate, true or false, always set), joust.aiken (the
+// compiler's path, -Pjoust.aiken, for a compiler on no PATH, as in CI) and joust.aiken.fiveway (-Djoust.aiken.fiveway or
+// -Pjoust.aiken.fiveway=false: no Aiken leg in a long campaign; ignored when required). Each is a task input.
+def aikenRequired = joustAikenRequired
+def aikenPath = providers.gradleProperty('joust.aiken').map { it.strip() }.orNull
+def aikenFiveway = providers.gradleProperty('joust.aiken.fiveway').orElse(providers.systemProperty('joust.aiken.fiveway')).orNull
+tasks.withType(Test).configureEach { Test t ->
+    t.systemProperty 'joust.aiken.required', aikenRequired.toString()
+    if (aikenPath) {
+        t.systemProperty 'joust.aiken', aikenPath
+        // The binary itself (its content): another build at the same path re-runs the tests (#234 review C2, D5).
+        if (new File(aikenPath).isFile()) t.inputs.file(aikenPath).withPropertyName('aikenCompilerBinary').withPathSensitivity(PathSensitivity.NONE)
+    }
+    if (aikenFiveway != null) t.systemProperty 'joust.aiken.fiveway', aikenFiveway.strip()
+}
+
 // I1 compares with what the Gradle build of the examples wrote.
 tasks.named('test') {
     systemProperty 'joust.s2.debug', System.getProperty('joust.s2.debug', 'false')
     // -Pjoust.writeIrFixtures: rewrite the JavaScript interpreter's java: fixture (js/jsc-interpreter/test/fixtures/java).
     if (project.hasProperty('joust.writeIrFixtures')) systemProperty 'joust.writeIrFixtures', 'true'
+    // aikenLegTest's own tests (they read examples:dsl-aiken's classes, which only that task builds and names): never
+    // here, where joust.aiken.required now reaches the JVM and their "required, so the leg must run" check would fail.
+    filter {
+        excludeTestsMatching 'org.julclang.state.toolchain.AikenLegFourWayTest'
+        excludeTestsMatching 'org.julclang.state.toolchain.AikenToolchainParityTest'
+        excludeTestsMatching 'org.julclang.state.toolchain.AikenLegM3FourWayTest'      // aikenLegM3Test's (ADR-0026 M3c)
+        excludeTestsMatching 'org.julclang.state.toolchain.AikenLegM3NativeTest'       // aikenLegM3NativeTest's (#253 V601)
+        excludeTestsMatching 'org.julclang.state.toolchain.AikenToolchainM3ParityTest'
+        // TEST ONLY (#245): examples:dsl-aiken's M2 probes, whose JuLC classes only aikenLegTest puts on the class path.
+        excludeTestsMatching 'org.julclang.state.toolchain.AikenProbeFourWayTest'
+    }
     fourWayInputs(it)
     dependsOn ':examples:counter:classes', ':examples:bank:classes', ':examples:vault:classes', ':examples:escrow:classes',
             ':examples:dsl:classes', ':examples:guild:classes', ':examples:token:classes', ':examples:treasury:classes',
@@ -100,14 +131,17 @@ tasks.named('test') {
 // validators, read from its classes by path, evaluated on every context the validator leg evaluates. Part of check.
 // Without the pinned compiler examples:dsl-aiken is skipped, and so is this task (-Pjoust.aiken.required=true fails).
 def aikenClasses = project(':examples:dsl-aiken').layout.buildDirectory.dir('classes/java/main')
+// TEST ONLY (#245): the JuLC build of examples:dsl-aiken's probes (its probe source set), for AikenProbeFourWayTest.
+def aikenProbeClasses = project(':examples:dsl-aiken').layout.buildDirectory.dir('classes/java/probe')
 def aikenLegTest = tasks.register('aikenLegTest', Test) {
     group = 'verification'
     description = 'Runs the M1 contracts\' four-way tests with the Aiken validator as a further leg (ADR-0026 M1)'
     testClassesDirs = sourceSets.test.output.classesDirs
-    classpath = sourceSets.test.runtimeClasspath
+    classpath = sourceSets.test.runtimeClasspath + files(aikenProbeClasses)
     useJUnitPlatform()
     filter {
         includeTestsMatching 'org.julclang.state.toolchain.AikenLegFourWayTest'
+        includeTestsMatching 'org.julclang.state.toolchain.AikenToolchainParityTest'   // ADR-0026 M2c: the two phases vs the Gradle path
         // #234 D61: I8's spread pin (r14's exception until #231), compiled by the pinned compiler, here where it is required.
         includeTestsMatching 'org.julclang.state.toolchain.AikenSpreadOrderTest'
         // #234 D65: the leg's script paired with its Aiken description, on the built files too.
@@ -116,19 +150,21 @@ def aikenLegTest = tasks.register('aikenLegTest', Test) {
     jvmArgs '--enable-native-access=ALL-UNNAMED'
     systemProperty 'joust.mapStore', 'memory'
     systemProperty 'joust.aiken.leg.classes', aikenClasses.get().asFile.absolutePath
+    // -Pjoust.traces: examples/dsl and examples:dsl-aiken build traced validators; the leg then compares refusals by
+    // trace class (ADR-0026 I8).
+    systemProperty 'joust.aiken.leg.traces', (project.hasProperty('joust.traces') && project.property('joust.traces').toString() != 'false').toString()
     inputs.dir(aikenClasses).withPropertyName('aikenClasses').withPathSensitivity(PathSensitivity.RELATIVE)
     fourWayInputs(it)
-    dependsOn ':examples:dsl-aiken:classes'
+    dependsOn ':examples:dsl-aiken:classes', ':examples:dsl-aiken:probeClasses'
     dependsOn tasks.named('test').get().dependsOn
     testLogging { showStandardStreams = true; events 'passed', 'failed', 'skipped' }
     // examples:dsl-aiken disables its tasks without the compiler; under -Pjoust.aiken.required=true a missing build is a
     // failure here too, never a skip (#234 review C13).
     def records = new File(aikenClasses.get().asFile, 'META-INF/joust/onchain')
     def required = joustAikenRequired   // the producer's own predicate (gradle/joust-aiken-required.gradle, #234 review C22)
-    systemProperty 'joust.aiken.required', required.toString()
-    // The compiler AikenSpreadOrderTest uses: -Pjoust.aiken=<path> as the build's (gradle/joust-aiken.gradle), else as it finds it.
-    def explicitAiken = providers.gradleProperty('joust.aiken').orNull
-    if (explicitAiken != null && !explicitAiken.isBlank()) systemProperty 'joust.aiken', explicitAiken.strip()
+    // The producer's trace level (review C6 on #242): AikenToolchainParityTest builds phase one as examples:dsl-aiken was
+    // built, and checks it against the build records' traceLevel.
+    systemProperty 'joust.aiken.traces', (project.hasProperty('joust.traces') && project.property('joust.traces').toString() != 'false').toString()
     onlyIf('examples:dsl-aiken built its Aiken validators') {
         if (!records.isDirectory() && required) {
             throw new GradleException("aikenLegTest: examples:dsl-aiken built no Aiken validators ($records), and -Pjoust.aiken.required is set")
@@ -137,6 +173,68 @@ def aikenLegTest = tasks.register('aikenLegTest', Test) {
     }
 }
 tasks.named('check') { dependsOn aikenLegTest }
+
+// ADR-0026 M3c: the four-way tests of the M3 contracts with the Aiken leg on (AikenLegM3FourWayTest: verdicts, and the
+// refusals' keys in both builds), the size table, and the toolchain's two phases against the Gradle path for the M3
+// contracts (AikenToolchainM3ParityTest): examples:dsl-aiken-m3's validators, read from its classes by path. Part of check.
+// -Pjoust.traces builds examples/dsl and examples:dsl-aiken-m3 traced, and the keys compared are then the checks' names too.
+def aikenM3Classes = project(':examples:dsl-aiken-m3').layout.buildDirectory.dir('classes/java/main')
+// #253 V601: both runs' records (the JuLC run's julc.jsonl, the native pass's aiken.jsonl), per build.
+def aikenLegM3Records = layout.buildDirectory.dir("aikenLegM3/${(project.hasProperty('joust.traces') && project.property('joust.traces').toString() != 'false') ? 'traced' : 'default'}")
+def aikenLegM3Common = { Test t ->
+    t.group = 'verification'
+    t.testClassesDirs = sourceSets.test.output.classesDirs
+    t.classpath = sourceSets.test.runtimeClasspath
+    t.useJUnitPlatform()
+    t.jvmArgs '--enable-native-access=ALL-UNNAMED'
+    t.maxHeapSize = '2g'
+    t.systemProperty 'joust.mapStore', 'memory'
+    t.systemProperty 'joust.aiken.leg.m3classes', aikenM3Classes.get().asFile.absolutePath
+    t.systemProperty 'joust.aiken.leg.records', aikenLegM3Records.get().asFile.absolutePath
+    // The kept Aiken project of examples:dsl-aiken-m3's build (the pinned M3-only mutants are built into a copy of it).
+    t.systemProperty 'joust.aiken.m3work', project(':examples:dsl-aiken-m3').layout.buildDirectory.dir('aiken').get().asFile.absolutePath
+    // #253 V608: the pinned M3-only mutants' one list (examples:dsl-aiken's AikenMutationTest reads it too).
+    t.systemProperty 'joust.aiken.m3pins', project(':examples:dsl-aiken').file('src/test/resources/pinned-m3-only-mutants.tsv').absolutePath
+    t.inputs.file(project(':examples:dsl-aiken').file('src/test/resources/pinned-m3-only-mutants.tsv')).withPropertyName('m3pins')
+    if (project.hasProperty('joust.aiken.leg.dump')) t.systemProperty 'joust.aiken.leg.dump', project.property('joust.aiken.leg.dump').toString()
+    if (project.hasProperty('joust.aiken.leg.vectorDump')) t.systemProperty 'joust.aiken.leg.vectorDump', project.property('joust.aiken.leg.vectorDump').toString()
+    t.inputs.dir(aikenM3Classes).withPropertyName('aikenM3Classes').withPathSensitivity(PathSensitivity.RELATIVE)
+    fourWayInputs(t)
+    t.dependsOn ':examples:dsl-aiken-m3:classes'
+    t.dependsOn tasks.named('test').get().dependsOn
+    t.testLogging { showStandardStreams = true; events 'passed', 'failed', 'skipped' }
+    def records = new File(aikenM3Classes.get().asFile, 'META-INF/joust/onchain')
+    def required = joustAikenRequired
+    def traced = (project.hasProperty('joust.traces') && project.property('joust.traces').toString() != 'false').toString()
+    t.systemProperty 'joust.aiken.traces', traced
+    t.systemProperty 'joust.aiken.leg.traces', traced
+    def name = t.name
+    t.onlyIf('examples:dsl-aiken-m3 built its Aiken validators') {
+        if (!records.isDirectory() && required) {
+            throw new GradleException("$name: examples:dsl-aiken-m3 built no Aiken validators ($records), and -Pjoust.aiken.required is set")
+        }
+        records.isDirectory()
+    }
+}
+def aikenLegM3NativeTest = tasks.register('aikenLegM3NativeTest', Test) {
+    description = 'Runs the M3 contracts\' tests on their Aiken builds natively and compares each evaluation with the JuLC run (#253 V601)'
+    aikenLegM3Common(it)
+    filter { includeTestsMatching 'org.julclang.state.toolchain.AikenLegM3NativeTest' }
+    systemProperty 'joust.aiken.leg.native', 'true'
+    inputs.file(aikenLegM3Records.map { it.file('julc.jsonl') }).withPropertyName('julcRecords').optional()
+}
+def aikenLegM3Test = tasks.register('aikenLegM3Test', Test) {
+    description = 'Runs the M3 contracts\' four-way tests with the Aiken validator as a further leg (ADR-0026 M3c), then the native pass'
+    aikenLegM3Common(it)
+    filter {
+        includeTestsMatching 'org.julclang.state.toolchain.AikenLegM3FourWayTest'
+        includeTestsMatching 'org.julclang.state.toolchain.AikenToolchainM3ParityTest'
+    }
+    outputs.file(aikenLegM3Records.map { it.file('julc.jsonl') }).withPropertyName('julcRecords')
+    finalizedBy aikenLegM3NativeTest
+}
+aikenLegM3NativeTest.configure { mustRunAfter aikenLegM3Test }
+tasks.named('check') { dependsOn aikenLegM3Test }
 
 tasks.register('i1Dump', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
@@ -189,6 +287,92 @@ dependencies {
     wasmRuntimeOnly 'org.slf4j:slf4j-nop:2.0.17'
 }
 def toolchainGraalvm = providers.gradleProperty('graalvmHome').orElse(providers.environmentVariable('GRAALVM_HOME'))
+
+// ADR-0026 Q5 (reviews C7/R10 on #242): no Aiken backend in the engine. The image fails to build if a type matching one of
+// these is reachable (-H:AbortOnTypeReachable). GraalVM matches a type's Java name (nested types as Outer$Inner) by
+// ObjectTreePrinter.SimpleMatcher: "p*" a prefix, "*s" a suffix, "*m*" a substring, anything else the whole name. So a
+// class pattern ends with '*' to take its nested types too. checkWasmUnreachable (below) keeps the list complete: every
+// class of the image's JOUST modules that names Aiken, and every class that runs a process, must match one.
+def wasmUnreachable = [
+        'org.julclang.state.aiken.*',                   // julc-state-aiken: the compiler (ProcessBuilder), builds, blueprints
+        'org.julclang.state.processor.Aiken*',          // AikenBackend, AikenContracts and their nested types
+        'org.julclang.state.processor.gen.Aiken*',      // AikenBindingReader, AikenDeclarations, AikenValidatorGenerator, AikenWireCheck
+        'org.julclang.state.dsl.v2.Aiken*',             // AikenBinding, AikenEmitter, AikenGate, AikenNames, AikenStd
+        'org.julclang.state.dsl.v2.JscV2$Aiken*',       // JscV2.AikenLowered (JscV2.lowerAiken's result)
+        'org.julclang.state.dsl.JscMain$Aiken*',        // JscMain.AikenOut (--aiken-out)
+        'org.julclang.state.toolchain.Aiken*',          // AikenToolchain and its nested types
+        'java.lang.ProcessBuilder*',                    // no process runs in a page (the Aiken compiler is one)
+]
+
+// Reviews C7/R10 on #242: the exclusion list is complete. Scans the class files the image's class path takes from JOUST's
+// own modules (julc-state-processor, -dsl, -aiken, -runtime, -api and this module's main and wasm outputs) and fails
+// unless every class that names Aiken (its binary name contains "Aiken", or it is in org.julclang.state.aiken) and every
+// class that references java.lang.ProcessBuilder or java.lang.Runtime.exec matches a pattern of wasmUnreachable, by
+// GraalVM's matcher (self-tested first).
+def checkWasmUnreachable = tasks.register('checkWasmUnreachable') {
+    group = 'verification'
+    description = 'Checks that -H:AbortOnTypeReachable covers every Aiken class and every class that runs a process (ADR-0026 Q5)'
+    def dirs = files(
+            project(':julc-state-processor').sourceSets.main.output.classesDirs,
+            project(':julc-state-dsl').sourceSets.main.output.classesDirs,
+            project(':julc-state-aiken').sourceSets.main.output.classesDirs,
+            project(':julc-state-runtime').sourceSets.main.output.classesDirs,
+            project(':julc-state-api').sourceSets.main.output.classesDirs,
+            sourceSets.main.output.classesDirs,
+            sourceSets.wasm.output.classesDirs)
+    dependsOn ':julc-state-processor:classes', ':julc-state-dsl:classes', ':julc-state-aiken:classes', ':julc-state-runtime:classes',
+            ':julc-state-api:classes', 'classes', 'wasmClasses'
+    inputs.files(dirs).withPropertyName('classes')
+    inputs.property('patterns', wasmUnreachable)
+    def patterns = wasmUnreachable
+    doLast {
+        // GraalVM 25.3's ObjectTreePrinter.SimpleMatcher.matches, as it is.
+        def matches = { String pattern, String name ->
+            if (pattern.startsWith('*') && name.endsWith(pattern.substring(1))) return true
+            if (pattern.endsWith('*') && name.startsWith(pattern.substring(0, pattern.length() - 1))) return true
+            if (pattern.startsWith('*') && pattern.endsWith('*') && pattern.length() > 1 && name.contains(pattern.substring(1, pattern.length() - 1))) return true
+            return name == pattern
+        }
+        def covered = { String name -> patterns.any { matches(it, name) } }
+        // The matcher's own semantics, so that this check cannot pass by a misreading of it.
+        assert covered('org.julclang.state.toolchain.AikenToolchain$Built')
+        assert covered('org.julclang.state.aiken.AikenCompiler')
+        assert covered('java.lang.ProcessBuilder$Redirect')
+        assert !covered('org.julclang.state.toolchain.Toolchain')
+        assert !matches('org.julclang.state.toolchain.AikenToolchain', 'org.julclang.state.toolchain.AikenToolchain$Built')
+        // A class runs a process when its constant pool names ProcessBuilder, or names Runtime and a member exec, in either
+        // order (review R12 on #242: javac may write exec before java/lang/Runtime).
+        def processBuilder = ~/java\/lang\/ProcessBuilder(?![A-Za-z0-9_])/
+        def runtime = ~/java\/lang\/Runtime(?![A-Za-z0-9_$])/
+        def exec = ~/(?<![A-Za-z0-9_$])exec(?![A-Za-z0-9_$])/
+        def runsProcess = { String text -> (text =~ processBuilder).find() || ((text =~ runtime).find() && (text =~ exec).find()) }
+        assert runsProcess('\u0001\u0000\u0004exec\u0001\u0000\u0011java/lang/Runtime\u0007')
+        assert runsProcess('\u0001\u0000\u0011java/lang/Runtime\u0001\u0000\u0004exec\u000c')
+        assert runsProcess('\u0001\u0000\u0018java/lang/ProcessBuilder\u0007')
+        assert !runsProcess('\u0001\u0000\u0011java/lang/Runtime\u0001\u0000\u000agetRuntime\u000c')
+        assert !runsProcess('\u0001\u0000\u001ajava/lang/RuntimeException\u0001\u0000\u0004exec\u000c')
+        assert !runsProcess('\u0001\u0000\u0011java/lang/Runtime\u0001\u0000\u0008executor\u000c')
+        def seen = 0
+        def problems = []
+        dirs.files.findAll { it.isDirectory() }.each { root ->
+            root.eachFileRecurse(groovy.io.FileType.FILES) { f ->
+                if (!f.name.endsWith('.class') || f.name == 'module-info.class') return
+                seen++
+                String name = root.toPath().relativize(f.toPath()).toString().replace(File.separatorChar, (char) '.').replaceAll(/\.class$/, '')
+                boolean aiken = name.contains('Aiken') || name.startsWith('org.julclang.state.aiken.')
+                boolean runs = runsProcess(f.getText('ISO-8859-1'))
+                if ((aiken || runs) && !covered(name)) problems << "${name}${runs ? ' (runs a process)' : ''}"
+            }
+        }
+        if (seen == 0) throw new GradleException('checkWasmUnreachable: no class files to check')
+        if (!problems.isEmpty()) {
+            throw new GradleException("the Web Image's -H:AbortOnTypeReachable patterns (wasmUnreachable) miss these classes:\n  "
+                    + problems.sort().join('\n  '))
+        }
+        logger.lifecycle("checkWasmUnreachable: ${seen} classes, every Aiken or process-running one is unreachable by ${patterns.size()} patterns")
+    }
+}
+tasks.named('check') { dependsOn checkWasmUnreachable }
 def toolchainWasmDir = layout.buildDirectory.dir('wasm')
 // #80 review S1: an image's resources no longer say which jar they came from, so the runtime takes its one copy of a
 // validator's script unverified (ValidatorScripts). This check, over the image's class path, is what makes that safe:
@@ -206,7 +390,7 @@ def checkImageScripts = tasks.register('checkImageScripts') {
     }
 }
 tasks.register('toolchainWasm', Exec) {
-    dependsOn checkImageScripts
+    dependsOn checkImageScripts, checkWasmUnreachable
     group = 'build'
     description = 'Builds build/wasm/joust-toolchain.js(.wasm) with GraalVM Web Image'
     dependsOn 'wasmClasses'
@@ -231,6 +415,12 @@ tasks.register('toolchainWasm', Exec) {
                 // The verifiers' compiled scripts, which the generators embed (MapVerifierInfo).
                 '-H:IncludeResources=META-INF/plutus/.*\\.plutus\\.json',
                 '-H:+UnlockExperimentalVMOptions', '-H:AbortOnTypeReachable=com.github.javaparser.*',
+                // ADR-0026 Q5: no Aiken backend in the engine (no Aiken compiler in a page): the image fails to build if any
+                // of it becomes reachable (Toolchain refuses joust.onchain=aiken; AikenToolchain is JVM only).
+                // JOUST's annotation processor is not part of the engine (the toolchain calls JoustGenerators in its query), but
+                // javac's ServiceLoader would bring it in, and with it the processor's Aiken backend: leave its provider out.
+                '-H:ServiceLoaderFeatureExcludeServiceProviders=org.julclang.state.processor.JoustProcessor',
+                *wasmUnreachable.collect { "-H:AbortOnTypeReachable=${it}".toString() },
                 '-H:+ReportExceptionStackTraces', "-Djoust.version=${project.version}", "-Djulc.version=${libs.versions.julc.get()}",
                 '-o', new File(dir, 'joust-toolchain').absolutePath,
                 'org.julclang.state.toolchain.wasm.JoustToolchainWasm'

@@ -90,7 +90,7 @@ class JscV2M3cFourWayTest {
         org.julclang.stdlib.Builtins.setCryptoProvider(new org.julclang.state.runtime.CclCryptoProvider());
         if (!LEGS.isEmpty()) return;
         Map<String, String> files = new LinkedHashMap<>();
-        for (String c : List.of("StakedVault", "CounterV1", "CounterV2", "Steward", "Guardrail", "TallyV1", "TallyV2", "StakedCounterV1", "StakedCounterV2")) {
+        for (String c : List.of("StakedVault", "CounterV1", "CounterV2", "Steward", "Guardrail", "TallyV1", "TallyV2", "StakedCounterV1", "StakedCounterV2", "StakedMint")) {
             SOURCES.put(c + ".jsc", Files.readString(DSL.resolve(c + ".jsc")));
             files.put("org/julclang/state/examples/dsl/" + c + ".jsc", SOURCES.get(c + ".jsc"));
         }
@@ -128,6 +128,8 @@ class JscV2M3cFourWayTest {
         // The instance: at the base address staked to its own script (I36); deposits; a close by the council's quorum.
         assertTrue(f.interp.stakeSelf() && f.harness.stateAddress().stakingCredential().isPresent());
         ok(f.check("init", null, List.of(), at(A, ada(50).longValue(), 0), A));
+        // #253 V609: the creation's mutants and attack suite (the stakeSelf address attacks: the pinned M3-only mutants).
+        f.mutants("init", null, List.of(), at(A, ada(50).longValue(), 0), A);
         Rec s = rec("State", ada(50));
         ok(f.check("deposit", s, List.of(), at(B, ada(10).longValue(), ada(50).longValue()), B));
         assertEquals("refused", f.check("deposit", s, List.of(), at(B, 0, ada(50).longValue()), B));
@@ -218,18 +220,22 @@ class JscV2M3cFourWayTest {
                 new org.julclang.ledger.ScriptInfo.RewardingScript(p.f.harness.ownCredential()).toPlutusData()));
         variants.add(new org.julclang.state.api.Approval(fill(0x0B), honest, n(1000 + tag)));
         for (int other : List.of(2, 3, 4, 0)) if (other != tag) variants.add(new org.julclang.state.api.Approval(policy, honest, n(1000 + other)));
-        for (var info : others) {
-            byte[] target = com.bloxbean.cardano.client.crypto.Blake2bUtil.blake2bHash224(org.julclang.core.cbor.PlutusDataCborEncoder.encode(info.toPlutusData()));
+        for (int i = 0; i < others.size(); i++) {
+            byte[] target = com.bloxbean.cardano.client.crypto.Blake2bUtil.blake2bHash224(org.julclang.core.cbor.PlutusDataCborEncoder.encode(others.get(i).toPlutusData()));
+            // #253 C138: derived from the own script, so the vector ids mask it by a name both builds give it.
+            AikenLeg.derived(target, p.f.name + "." + method + ": another script info's target #" + i);
             variants.add(new org.julclang.state.api.Approval(policy, target, n(1000 + tag)));
         }
+        int mutantNo = 0;
         for (var a : variants) {
+            String label = "approval mutant #" + mutantNo++;
             var data = StateHarness.data(new org.julclang.state.api.Approvals(JulcList.<org.julclang.state.api.Approval>empty().prepend(a)));
             p.mutate = tx -> {
                 var c = tx.copy();
                 c.withdrawals.replaceAll((k, v) -> data);
                 return c;
             };
-            var v = p.mutantVerdict(method, args, t);
+            var v = AikenLeg.scenario(label, () -> p.mutantVerdict(method, args, t));
             assertFalse(v.accepted(), p.f.name + "." + method + ": a replayed approval " + a + " is accepted\n" + v);
             n++;
         }
@@ -557,9 +563,17 @@ class JscV2M3cFourWayTest {
         byte[] p2 = v2.harness.policy();
         Bytes none = Bytes.of(new byte[0]);
         ok(v1.check("init", null, List.of(), at(ADMIN, ada(10).longValue(), 0), ADMIN));
+        v1.mutants("init", null, List.of(), at(ADMIN, ada(10).longValue(), 0), ADMIN);   // #253 V609: the stakeSelf creation's attack suite
         Rec fresh = rec("State", Bytes.of(ADMIN), none, n(0));
         ok(v1.check("setSuccessor", fresh, List.of(Bytes.of(p2)), null, ADMIN));
         v1.mutants("setSuccessor", fresh, List.of(Bytes.of(p2)), null, ADMIN);
+        // #253 r5 V616: StakedCounterV1's increment and its handlers (withdraw and certify by the council's quorum).
+        ok(v1.check("increment", fresh, List.of(), null, ADMIN));
+        var p1Legs = new PurposeLegs(v1);
+        CredV self1 = scriptCred(p1);
+        ok(p1Legs.as(List.of(A, B), List.of()).check("collect", List.of(ada(5)), null));
+        ok(p1Legs.as(List.of(A, C), List.of()).check("certificate", List.of(cert("RegStaking", self1, Opt.NONE)), null));
+        ok(p1Legs.as(List.of(A, C), List.of()).check("certificate", List.of(cert("DelegStaking", self1, gov("Delegatee", "Stake", Bytes.of(POOL)))), null));
         BigInteger funds = ada(10);
         BigInteger lovelace = BigInteger.valueOf(v1.harness.minAda()).add(funds);
         Rec named = rec("State", Bytes.of(ADMIN), Bytes.of(p2), n(41));
@@ -585,6 +599,55 @@ class JscV2M3cFourWayTest {
     }
 
     @Test
+    @Order(8)
+    void stakedMint() throws Exception {
+        // ADR-0026 M3 (#253): stakeSelf beside actions that mint and burn the own policy's tokens. The mint policy's ByAction
+        // arm checks the spent state UTxO at the staked state address: effects.by_action with the staked flag set on the
+        // Aiken side, JuLC's byAction through its stakeSelf isStateAddress. The state input moved off that address, one
+        // component at a time, is refused on both validators (FourWay.stakedInputRefused): the vectors that tell the staked
+        // address from the unstaked one, and the kills of the pinned is_staked_state_address mutants on the ByAction mint.
+        var f = legs("StakedMint", rec("Config", keys(A, B, C), n(2), Bytes.of(POOL), Bytes.of(PAYEE)));
+        var p = new PurposeLegs(f);
+        byte[] own = f.harness.policy();
+        CredV self = scriptCred(own);
+        assertTrue(f.interp.stakeSelf() && f.harness.stateAddress().stakingCredential().isPresent());
+        ok(f.check("init", null, List.of(), at(ADMIN, ada(10).longValue(), 0), ADMIN));
+        f.mutants("init", null, List.of(), at(ADMIN, ada(10).longValue(), 0), ADMIN);
+        Interpreter.ValueV none = Interpreter.ValueV.NONE;
+        Bytes coin = Bytes.of("coin".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        long balance = f.harness.minAda() + ada(10).longValue();
+        Rec s0 = rec("State", Bytes.of(ADMIN), n(0));
+        Tx forge = f.funds(at(ADMIN, 0, balance), none, none);
+        ok(f.check("forge", s0, List.of(coin, n(5)), forge, ADMIN));
+        assertEquals("refused", f.check("forge", s0, List.of(coin, n(0)), forge, ADMIN));
+        assertTrue(f.lastRefusal.endsWith(":forge something"), f.lastRefusal);
+        f.modifierRefused("forge", s0, List.of(coin, n(5)), f.funds(at(EVE, 0, balance), none, none), EVE);
+        f.mutants("forge", s0, List.of(coin, n(5)), forge, ADMIN);
+        assertEquals(4, f.stakedInputRefused("forge", s0, List.of(coin, n(5)), forge, ADMIN));
+        Rec s5 = rec("State", Bytes.of(ADMIN), n(5));
+        Tx melt = f.funds(at(ADMIN, 0, balance), none, JscV2M2FourWayTest.vv(own, coin, n(5)));
+        ok(f.check("melt", s5, List.of(coin, n(3)), melt, ADMIN));
+        ok(f.check("melt", s5, List.of(coin, n(5)), melt, ADMIN));
+        assertEquals("refused", f.check("melt", s5, List.of(coin, n(6)), melt, ADMIN));
+        assertTrue(f.lastRefusal.endsWith(":bad amount"), f.lastRefusal);
+        f.modifierRefused("melt", s5, List.of(coin, n(3)), f.funds(at(EVE, 0, balance), none, JscV2M2FourWayTest.vv(own, coin, n(5))), EVE);
+        f.mutants("melt", s5, List.of(coin, n(3)), melt, ADMIN);
+        assertEquals(4, f.stakedInputRefused("melt", s5, List.of(coin, n(3)), melt, ADMIN));
+
+        // ---- withdraw and certify, by the council's quorum (as StakedCounterV1)
+        ok(p.as(List.of(A, B), List.of()).check("collect", List.of(ada(5)), null));
+        p.as(List.of(A), List.of()).refused("modifier:quorum params.council params.quorum", "collect", List.of(ada(5)), null);
+        p.as(List.of(A, B), List.of()).withdrawMutants("collect", List.of(ada(5)), null);
+        ok(p.as(List.of(A, C), List.of()).check("certificate", List.of(cert("RegStaking", self, Opt.NONE)), null));
+        ok(p.as(List.of(A, C), List.of()).check("certificate", List.of(cert("DelegStaking", self, gov("Delegatee", "Stake", Bytes.of(POOL)))), null));
+        p.as(List.of(A, C), List.of()).refused("purpose:certify", "certificate", List.of(cert("DelegStaking", self, gov("Delegatee", "Stake", Bytes.of(fill(0x91))))), null);
+        p.as(List.of(A), List.of()).refused("modifier:quorum params.council params.quorum", "certificate",
+                List.of(cert("DelegStaking", self, gov("Delegatee", "Stake", Bytes.of(POOL)))), null);
+        JsLeg.check(f);
+        report(f, p);
+    }
+
+    @Test
     @Order(7)
     void stakedAdoption() throws Exception {
         // Design MD2: the adopting side in a staked contract with handlers. StakedCounterV2 (stakeSelf, a withdraw and a vote
@@ -594,6 +657,7 @@ class JscV2M3cFourWayTest {
         var v2 = legs("StakedCounterV2", rec("Config", Bytes.of(p1), keys(A, B, C), n(2), Bytes.of(PAYEE)));
         byte[] p2 = v2.harness.policy();
         assertTrue(v2.interp.stakeSelf() && v2.harness.stateAddress().stakingCredential().isPresent());
+        ok(v2.check("init", null, List.of(), at(ADMIN, 0, 0), ADMIN));   // #253 r5 V616: StakedCounterV2's own creation
         BigInteger funds = ada(10);
         BigInteger lovelace = BigInteger.valueOf(v1.harness.minAda()).add(funds);
         Rec named = rec("State", Bytes.of(ADMIN), Bytes.of(p2), n(41));
@@ -629,6 +693,7 @@ class JscV2M3cFourWayTest {
         p.as(List.of(A), List.of()).refused("modifier:quorum params.council params.quorum", "decide",
                 List.of(voter("DRepVoter", self), List.of(pair(actionId(fill(0x61), 0), vote("VoteNo")))), null);
         ok(p.as(List.of(), List.of()).check("guard", List.of(proposal(n(1), keyCred(A), action("InfoAction"))), null));
+        ok(p.as(List.of(A, B), List.of()).check("certificate", List.of(cert("RegStaking", self, Opt.NONE)), null));   // #253 r5 V616
         JsLeg.check(v1);
         JsLeg.check(v2);
         report(v2, p);
@@ -948,11 +1013,12 @@ class JscV2M3cFourWayTest {
             if (a.name().equals("seed not consumed")) continue;
             var m = a.mutate().apply(honest);
             if (m == null) continue;
-            var oldSide = v1.harness.evaluate(m);
+            String label = "attack " + a.name();   // #253 C138: the scenario
+            var oldSide = AikenLeg.within(label, () -> v1.harness.evaluate(m));
             var newView = m.copy();
             newView.spendRedeemers.clear();
             newView.mintRedeemer = mine.mintRedeemer;
-            var newSide = v2.harness.evaluate(newView);
+            var newSide = AikenLeg.within(label, () -> v2.harness.evaluate(newView));
             v1.validatorRuns++;
             v2.validatorRuns++;
             assertFalse(oldSide.accepted() && newSide.accepted(), "the migration accepts the attack \"" + a.name() + "\"\n" + oldSide + newSide);

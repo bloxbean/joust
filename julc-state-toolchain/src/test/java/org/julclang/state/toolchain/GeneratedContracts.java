@@ -52,7 +52,12 @@ final class GeneratedContracts {
         }
     }
 
-    record Built(JscGen.Plan plan, FourWay legs, long millis) {}
+    /**
+     * A built program: its plan, its legs, how long the build took, and its Aiken leg's identity ({@link #aiken}: the
+     * program's key in {@link AikenLeg}'s per-program tally), or null without one (off, refused by the gate or the
+     * backend, or no compiler).
+     */
+    record Built(JscGen.Plan plan, FourWay legs, long millis, String aikenProgram) {}
 
     private static final Map<String, Built> CACHE = new LinkedHashMap<>(KEPT, 0.75f, true) {
         @Override
@@ -177,6 +182,118 @@ final class GeneratedContracts {
             }
             throw e;
         }
-        return new Built(p, legs, (System.nanoTime() - t0) / 1_000_000);
+        String aikenProgram = aiken(p, legs);
+        return new Built(p, legs, (System.nanoTime() - t0) / 1_000_000, aikenProgram);
+    }
+
+    /** {@code -Djoust.aiken.fiveway=false}: no Aiken leg (a long fuzzing campaign's throughput; never under required). */
+    static final boolean AIKEN_OFF = "false".equals(System.getProperty("joust.aiken.fiveway")) && !AikenTestCompiler.REQUIRED;
+
+    /**
+     * The distinct programs (by {@link #aikenProgram}) built with the Aiken leg, refused by the dsl's gate (JSC1400 or
+     * JSC1402 from the lowering, a {@code jsc} diagnostic), and refused by the backend after the gate admitted them (each
+     * also a {@link BuildFailure}: the gate and the backend disagree on what is ported; review R8 on #242). Sets, not
+     * counters: a program rebuilt after the cache evicted it, or built by another test of the JVM, is counted once
+     * (review C9 on #242).
+     */
+    static final java.util.Set<String> AIKEN_PROGRAMS = java.util.concurrent.ConcurrentHashMap.newKeySet(),
+            AIKEN_GATE_REFUSED = java.util.concurrent.ConcurrentHashMap.newKeySet(),
+            AIKEN_BACKEND_REFUSED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** A program's identity: its name and the SHA-256 of its files and params (what decides both of its scripts). */
+    static String aikenProgram(JscGen.Plan p) {
+        var text = new StringBuilder(p.name());
+        new java.util.TreeMap<>(p.files()).forEach((k, v) -> text.append('\0').append(k).append('\0').append(v));
+        text.append('\0').append(p.params());
+        try {
+            byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(text.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return p.name() + ":" + java.util.HexFormat.of().formatHex(h, 0, 12);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * #253 r8 C345 (3): the difference between two phase-one builds' Aiken transitions modules (every {@code transitions.ak}
+     * and {@code types.ak} of the project, by path, byte for byte), or null when they are identical. No such module, or a
+     * build without a project: a difference.
+     */
+    static String transitionsDifference(AikenToolchain.Built a, AikenToolchain.Built b) {
+        if (a.project() == null || b.project() == null || !b.ok()) return "a build without an Aiken project (default " + (a.project() != null) + ", traced " + b.ok() + ")";
+        var x = transitionModules(a.project().sources());
+        var y = transitionModules(b.project().sources());
+        if (x.isEmpty()) return "no transitions module in the default build";
+        if (!x.keySet().equals(y.keySet())) return "the transitions modules differ in their paths: default " + x.keySet() + ", traced " + y.keySet();
+        for (var e : x.entrySet()) {
+            if (!java.util.Arrays.equals(e.getValue(), y.get(e.getKey()))) return "the transitions module " + e.getKey() + " differs between the default and the traced build";
+        }
+        return null;
+    }
+
+    private static java.util.SortedMap<String, byte[]> transitionModules(java.util.SortedMap<String, byte[]> sources) {
+        var out = new java.util.TreeMap<String, byte[]>();
+        sources.forEach((k, v) -> {
+            if (k.endsWith("/transitions.ak") || k.endsWith("/types.ak")) out.put(k, v);
+        });
+        return out;
+    }
+
+    /**
+     * ADR-0026 M2c: the program's Aiken leg. Its script comes from the toolchain's two phases ({@link AikenToolchain}: one
+     * {@code aiken build} per program), and it is evaluated on every context the JuLC validator evaluates
+     * ({@link AikenLeg#attachGenerated}: equal verdicts, and the ill-typed vectors). A program with a feature the dsl's
+     * gate refuses (JSC1400, JSC1402 from the lowering) is counted by that feature and keeps four legs plus the JuLC
+     * validator; one the backend refuses after the gate admitted it is a {@link BuildFailure} (review R8 on #242). Without the
+     * pinned compiler the leg is off (a failure under {@code joust.aiken.required}). Returns the program's key
+     * ({@link #aikenProgram}) when its leg is attached, else null.
+     */
+    static String aiken(JscGen.Plan p, FourWay legs) throws Exception {
+        if (AIKEN_OFF) return null;
+        org.julclang.state.aiken.AikenCompiler compiler = AikenTestCompiler.find();
+        if (compiler == null) {
+            FiveWayFuzzTest.TALLY.count("programs without the Aiken leg (no pinned compiler)");
+            return null;
+        }
+        String program = aikenProgram(p);
+        // Generated programs have no committed ABI manifest: generation only (AikenToolchain.buildGeneratedForTests).
+        AikenToolchain.Built built = AikenToolchain.buildGeneratedForTests(p.files(), Map.of());
+        if (!built.ok()) {
+            var errors = built.result().diagnostics().stream().filter(d -> d.severity() == Toolchain.Severity.ERROR).toList();
+            boolean refusals = !errors.isEmpty() && errors.stream().allMatch(d -> "JSC1400".equals(d.code()) || "JSC1402".equals(d.code()));
+            if (refusals && errors.stream().allMatch(d -> "jsc".equals(d.source()))) {
+                FiveWayFuzzTest.TALLY.count("programs the Aiken gate refuses: " + feature(errors.get(0).message()));
+                AIKEN_GATE_REFUSED.add(program);
+                return null;
+            }
+            // Anything else, a refusal by the backend after the gate admitted the program included (an "aiken" diagnostic,
+            // JSC1400 or not), is a bug of the gate or the backend: they disagree on what is ported (review R8 on #242).
+            AIKEN_BACKEND_REFUSED.add(program);
+            throw new BuildFailure("the Aiken toolchain refuses a generated program its gate admits: " + errors + "\n" + p.describe());
+        }
+        // #253 r8 C345 (3): a params refusal's form is computed from the emitted decode, the same in either build only if
+        // the transitions are: compared here, byte for byte, against the traced build's (a difference fails the judgement).
+        if (p.params() != null) legs.aikenTransitionsDifference = transitionsDifference(built, AikenToolchain.buildGeneratedForTests(p.files(),
+                Map.of("joust.traces", "true")));
+        Path dir = Files.createTempDirectory(Files.createDirectories(OUT.resolve("aiken")), p.name());
+        AikenToolchain.Attached attached = AikenToolchain.compileAndAttach(built, compiler, dir);
+        if (!attached.result().ok()) {
+            throw new BuildFailure("the Aiken build of a generated program fails: " + attached.result().diagnostics() + "\n" + p.describe());
+        }
+        var contract = attached.result().contracts().stream().filter(c -> c.name().equals(p.name())).findFirst()
+                .orElseThrow(() -> new BuildFailure("the Aiken toolchain built no contract " + p.name() + "\n" + p.describe()));
+        String cborHex = contract.scriptCborHex();
+        legs.aikenDescription = contract.descriptionJson();   // #245 r4 C118: the evaluated arms of a generated program
+        AikenLeg.attachGenerated(legs, cborHex, program);
+        AIKEN_PROGRAMS.add(program);
+        FiveWayFuzzTest.TALLY.count("programs with the Aiken leg (builds)");
+        return program;
+    }
+
+    /** A refusal's feature, without its details: the words before "is not supported", and its milestone. */
+    private static String feature(String m) {
+        int cut = m.indexOf(" is not supported");
+        String feature = (cut < 0 ? m : m.substring(0, cut)).replaceAll("^JSC14\\d\\d: ", "").replaceAll("\\s*\\([^)]*\\)", "");
+        var milestone = java.util.regex.Pattern.compile("ADR-0026 (M\\d)").matcher(m);
+        return feature + (milestone.find() ? " (" + milestone.group(1) + ")" : "");
     }
 }

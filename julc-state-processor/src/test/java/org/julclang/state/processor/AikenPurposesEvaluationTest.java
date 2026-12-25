@@ -41,6 +41,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -185,6 +186,31 @@ class AikenPurposesEvaluationTest {
 
     static TxOut paid(byte[] to, long lovelace) {
         return new TxOut(wallet(to), Value.lovelace(BigInteger.valueOf(lovelace)), new OutputDatum.NoOutputDatum(), Optional.empty());
+    }
+
+    /**
+     * #253 r8 C347 (Codex): the class-4 handler keys are the executable {@code fail} sites of the resolved handler only.
+     * Through the extractor itself, on Staked's emitted sources: vote's keys are [no abstention]; with Codex's comment
+     * {@code // Compare with fail @"deposit some ADA"} inside vote (a key of deposit, present in the JuLC program) and the
+     * same text inside a string literal, still [no abstention], and RawI8.exception admits no deposit key as a crossed vote.
+     */
+    @Test
+    void c347_handlerKeys_areExecutableFailSitesOnly_aCommentedForeignKeyIsNone() throws Exception {
+        String lib = Files.readString(built.project().resolve("lib/t/aiken/staked/transitions.ak"));
+        assertEquals(java.util.Set.of("no abstention"), AikenRawContextGate.handlerKeysIn(List.of(lib), "vote"));
+        int at = lib.indexOf("pub fn vote(");
+        assertTrue(at >= 0);
+        int line = lib.indexOf('\n', at) + 1;
+        String commented = lib.substring(0, line) + "  // Compare with fail @\"deposit some ADA\"\n  let _s = @\"fail @\\\"deposit some ADA\\\"\"\n" + lib.substring(line);
+        assertEquals(java.util.Set.of("no abstention"), AikenRawContextGate.handlerKeysIn(List.of(commented), "vote"), "a comment or a string is no site");
+        assertTrue(org.julclang.state.testkit.RawI8.strings(julc).contains("deposit some ADA"), "the foreign key is in the JuLC program");
+        // The admission itself: with the keys the extractor returns, a JuLC refusal naming deposit's key is no crossed vote.
+        var p = new org.julclang.state.testkit.RawI8.Position("4", "D12 class 4: this voter's action ids and votes, decoded at entry", "vote0", null, 0);
+        var inv = new org.julclang.state.testkit.RawI8.Inventory(java.util.Set.of()).withHandlerKeys(
+                AikenRawContextGate.handlerKeysIn(List.of(commented), "vote"), org.julclang.state.testkit.RawI8.strings(julc));
+        assertNull(org.julclang.state.testkit.RawI8.exception(p, inv, List.of(), List.of("deposit some ADA")), "a foreign key admitted");
+        // Without the fix's blanking (the extractor on the raw text would take it): the sanitised code has no such site.
+        assertFalse(AikenRawContextGate.code(commented).contains("deposit some ADA"));
     }
 
     @Test

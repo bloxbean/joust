@@ -32,35 +32,47 @@ class AikenHashFixtureTest {
 
     static final Path FIXTURE = Path.of(AikenLegs.prop("joust.aiken.fixture"));
 
+    // #245 (CI, job 156529086412): over the suite's 10-minute default on the CI runner when it ran `aiken build` once per
+    // contract. Each build now runs the compiler once (`aiken build` compiles every validator of the project; each hash is
+    // read from that one checked blueprint), and the bound is explicit: 20 minutes, which fits the runner (the aiken job
+    // allows 150). A build that does not finish in it still fails the test, as any other failure does.
+    @org.junit.jupiter.api.Timeout(value = 20, unit = java.util.concurrent.TimeUnit.MINUTES)
     @Test
     void theScriptHashesOfBothBuildsAreTheFixtures() throws Exception {
         AikenCompiler cc = AikenCompiler.locate(Path.of(AikenLegs.prop("joust.aiken.compiler")));
         var generated = AikenCheckIds.generate(Path.of(AikenLegs.prop("joust.aiken.jsc")), Path.of(AikenLegs.prop("joust.aiken.emitted")));
         var levels = new LinkedHashMap<String, Map<String, String>>();
+        // Both builds at -t compact (#230 review round 4, D7: the require keys kept, as JuLC keeps them); the traced one
+        // also calls debug.check.
         var level = AikenCompiler.TraceLevel.COMPACT;
         for (boolean traced : new boolean[]{false, true}) {
             Path dir = Files.createTempDirectory("joust-aiken-hashes-").resolve("project");
             AikenParityTest.copyProject(AikenLegs.keptProject(), dir);
             for (var g : generated.values()) Files.writeString(dir.resolve("validators/" + g.name() + ".ak"), traced ? g.traced() : g.source());
             var hashes = new TreeMap<String, String>();
+            // One compiler run per build (it compiles every validator, with the pins and the support library checked), each
+            // contract's hash read from that blueprint.
+            String first = AikenParityTest.CONTRACTS.get(0), fm = AikenParityTest.module(first);
+            var r = AikenBuild.compile(cc, dir, fm + "." + fm, AikenParityTest.PKG + "." + first + "Validator", level);
             for (String c : AikenParityTest.CONTRACTS) {
                 String m = AikenParityTest.module(c);
-                hashes.put(c, AikenBuild.compile(cc, dir, m + "." + m, AikenParityTest.PKG + "." + c + "Validator", level).validator().hash());
+                hashes.put(c, r.blueprint().validator(m + "." + m).hash());
             }
             levels.put(traced ? "traced" : "default", hashes);
         }
-        // This run's build: what the processor built and recorded (compact either way).
+        // The level of this build: what the processor built and recorded.
         String built = AikenParityTest.TRACES ? "traced" : "default";
         for (String c : AikenParityTest.CONTRACTS) {
             var rec = BuildRecord.parse(AikenParityTest.read(AikenLegs.AIKEN_CLASSES.resolve(BuildRecord.resourcePath(AikenParityTest.PKG, c))));
             assertEquals("compact", rec.traceLevel(), c);
             assertEquals(rec.scriptHash(), levels.get(built).get(c), c + ": the " + built + " build, regenerated offline");
         }
-        assertNotEquals(levels.get("default"), levels.get("traced"), "naming the checks changes the scripts");
+        assertNotEquals(levels.get("default"), levels.get("traced"), "the traced build's checks change the scripts");
 
         var m = new LinkedHashMap<String, Object>();
         m.put("compiler", AikenPins.COMPILER_VERSION);
         m.put("stdlib", AikenPins.STDLIB_VERSION);
+        m.put("traceLevel", "compact");
         m.put("scriptHashes", levels);
         String json = AikenLegs.JSON.writerWithDefaultPrettyPrinter().writeValueAsString(m) + "\n";
         if (Boolean.getBoolean("joust.aiken.writeFixtures")) {

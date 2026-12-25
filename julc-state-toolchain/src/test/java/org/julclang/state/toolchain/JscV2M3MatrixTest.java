@@ -311,6 +311,7 @@ class JscV2M3MatrixTest {
         assertTrue(f.interp.stakeSelf() && f.harness.stateAddress().stakingCredential().isPresent());
         Rec s = rec("State", Bytes.of(A), n(0), n(0));
         ok(f.check("init", null, List.of(), at(A, 0, 0), A));
+        f.mutants("init", null, List.of(), at(A, 0, 0), A);   // #253 V609: the stakeSelf creation's attack suite
         Tx two = deposits(f, at(B, 0, 0), deposit(2_000_000, Bytes.of(B)), deposit(1_000_000, Bytes.of(C)));
         ok(f.check("credit", s, List.of(), two, B));
         assertEquals("refused", f.check("credit", s, List.of(), deposits(f, at(B, 0, 0)), B));
@@ -380,6 +381,7 @@ class JscV2M3MatrixTest {
         byte[] p1 = v1.harness.policy();
         var v2 = legs("RelayV2", rec("Config", Bytes.of(p1), FEED));
         byte[] p2 = v2.harness.policy();
+        ok(v2.check("init", null, List.of(), at(MASTER, 0, 0), MASTER));   // #253 r5 V616: RelayV2's own creation
         // A third version adopting RelayV2's instances (the successor RelayV2's own migrating destroy moves into).
         var v3 = legs("RelayV2", rec("Config", Bytes.of(p2), FEED));
         byte[] p3 = v3.harness.policy();
@@ -438,6 +440,7 @@ class JscV2M3MatrixTest {
         assertTrue(f.interp.stakeSelf() && f.harness.stateAddress().stakingCredential().isPresent());
         Rec s = rec("State", Bytes.of(A), n(0));
         ok(f.check("init", null, List.of(), at(A, 0, 0), A));
+        f.mutants("init", null, List.of(), at(A, 0, 0), A);   // #253 V609: the stakeSelf creation's attack suite
         ok(f.check("tick", s, List.of(), at(B, 0, 0), B));
         f.mutants("tick", s, List.of(), at(B, 0, 0), B);
         var p = new PurposeLegs(f);

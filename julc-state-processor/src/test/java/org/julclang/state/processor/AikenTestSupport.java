@@ -74,6 +74,7 @@ final class AikenTestSupport {
                 .map(d -> d.getMessage(null)).collect(Collectors.toList());
         var warnings = diags.getDiagnostics().stream().filter(d -> d.getKind() == Diagnostic.Kind.WARNING
                 || d.getKind() == Diagnostic.Kind.MANDATORY_WARNING).map(d -> d.getMessage(null)).collect(Collectors.toList());
+        AikenRawContextGate.compiled(out, options);   // #253 r6: the build identity (its trace setting) for rule 8's pairing
         return new Result(ok, errors, warnings, out);
     }
 

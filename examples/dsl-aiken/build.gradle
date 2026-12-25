@@ -8,13 +8,28 @@ description = 'JOUST example: the .jsc contracts of examples/dsl built with the 
 // Without the pinned compiler every task here is disabled with a notice (the default build stays green); under
 // -Pjoust.aiken.required=true the build fails instead. See gradle/joust-aiken.gradle.
 
+// The M2 contracts' mutants run on the toolchain's four-way tests (its test class path, below).
+evaluationDependsOn(':julc-state-toolchain')
+
 // The contracts of ADR-0026 M1, by their .jsc file in examples/dsl (StdMath is M1's too, but uses std/math expMod,
 // which the Aiken backend refuses until Aiken has the builtin: julc-state-aiken's README).
 def m1 = ['Counter2', 'Pledges', 'Vectors', 'Vault', 'Escrow', 'Oracle', 'Guards', 'Branches']
-ext.aikenContracts = m1
+// ADR-0026 M2: values, sends, mints, deposits, params and quorum, events, invariants, reads, inline maps, std/bits and
+// imported contracts. Shop moves to M4 (a .jsc library) and TwinReader to M3 (its import, Twin, has owned types);
+// Inbox and Treasury, listed under M3, use only M2 features.
+def m2 = ['Crowdfund', 'StdBytes', 'Coins', 'Wards', 'Dex', 'Pot', 'Council', 'Ratio', 'Stash', 'StashReader', 'Tips', 'Tipper',
+          'Stall', 'Kiosk', 'Inbox', 'Treasury']
+ext.aikenContracts = m1 + m2
 // Test-only contracts of this module (src/probe/jsc, #234 review D1, D2): calls that decide the checks no M1 example
 // decides alone. Built with the Aiken backend in main (with the M1 contracts) and with JuLC in the probe source set below.
 def probes = ['Probe']
+// TEST ONLY (ADR-0026 D10, #245): the M2 probes, whose scenarios are the toolchain's four-way tests (AikenProbeFourWayTest,
+// in aikenLegTest), never this module's: Settle (the value library and the effect checks, each the only refusal of some
+// call), Booth (Stall without its price floor: a fee that rounds to 0) and Addrs (address equality on stored addresses,
+// where a staking pointer reaches it), with the examples/dsl contracts they import.
+// Built like Probe (Aiken in main, JuLC in the probe source set); mutated as the M2 contracts are; never in the size table.
+def legProbes = ['Settle', 'Booth', 'Addrs']
+def legProbeImports = ['Pot']
 def probeJsc = file('src/probe/jsc')
 
 configurations {
@@ -55,18 +70,18 @@ def pkg = 'org/julclang/state/examples/dsl'
 // The M1 .jsc files and their ABI manifests, synced from examples/dsl (a change there re-runs this module).
 def jscSrc = layout.buildDirectory.dir('jsc/src')
 def syncJsc = tasks.register('syncJsc', Sync) {
-    description = 'Syncs the ADR-0026 M1 .jsc contracts (and their ABI manifests) from examples/dsl'
+    description = 'Syncs the ADR-0026 M1 and M2 .jsc contracts (and their ABI manifests) from examples/dsl'
     from(dslJsc) {
-        m1.each { c -> include "${pkg}/${c}.jsc", "${pkg}/${c}.abi.json" }
+        aikenContracts.each { c -> include "${pkg}/${c}.jsc", "${pkg}/${c}.abi.json" }
     }
     from(probeJsc) {
-        probes.each { c -> include "${pkg}/${c}.jsc", "${pkg}/${c}.abi.json" }
+        (probes + legProbes).each { c -> include "${pkg}/${c}.jsc", "${pkg}/${c}.abi.json" }
     }
     into jscSrc
     doLast {
-        m1.each { c ->
+        aikenContracts.each { c ->
             if (!new File(destinationDir, "${pkg}/${c}.jsc").isFile()) {
-                throw new GradleException("examples/dsl-aiken: examples/dsl has no ${pkg}/${c}.jsc (the M1 list in examples/dsl-aiken/build.gradle)")
+                throw new GradleException("examples/dsl-aiken: examples/dsl has no ${pkg}/${c}.jsc (the M1/M2 lists in examples/dsl-aiken/build.gradle)")
             }
         }
     }
@@ -84,16 +99,31 @@ def generateJsc = tasks.register('generateJsc', JavaExec) {
 }
 sourceSets.main.java.srcDir(files(jscOut).builtBy(generateJsc))
 
+// The probes and the examples/dsl contracts the M2 probes import (Booth's Pot), lowered together; the imports' Java is
+// left out of the probe build (examples/dsl is their JuLC build, on every class path the probes' classes join).
+def probeJscSrc = layout.buildDirectory.dir('jsc/probe')
+def syncProbeJsc = tasks.register('syncProbeJsc', Sync) {
+    description = 'Syncs the test-only probe contracts and the examples/dsl contracts they import'
+    from(probeJsc) {
+        (probes + legProbes).each { c -> include "${pkg}/${c}.jsc", "${pkg}/${c}.abi.json" }
+    }
+    from(dslJsc) {
+        legProbeImports.each { c -> include "${pkg}/${c}.jsc", "${pkg}/${c}.abi.json" }
+    }
+    into probeJscSrc
+}
 def probeJscOut = layout.buildDirectory.dir('generated/sources/jsc/java/probe')
 def generateProbeJsc = tasks.register('generateProbeJsc', JavaExec) {
     description = 'Lowers the test-only probe contracts to Java for their JuLC build (the default backend)'
     classpath = configurations.jsc
     mainClass = 'org.julclang.state.dsl.JscMain'
-    inputs.dir(probeJsc)
+    dependsOn syncProbeJsc
+    inputs.dir(probeJscSrc)
     outputs.dir(probeJscOut)
-    args probeJsc.path, probeJscOut.get().asFile.path
+    args probeJscSrc.get().asFile.path, probeJscOut.get().asFile.path
 }
 sourceSets.probe.java.srcDir(files(probeJscOut).builtBy(generateProbeJsc))
+sourceSets.probe.java.exclude(legProbeImports.collect { "${pkg}/${it}.java".toString() })
 // examples/dsl's processor options, so that the probes' JuLC scripts are built as the M1 contracts' are.
 tasks.named('compileProbeJava', JavaCompile) {
     options.compilerArgs += ['-Ajulc.blueprint=false']
@@ -206,6 +236,7 @@ tasks.named('test', Test) {
     systemProperty 'joust.julc.probe.generated', layout.buildDirectory.dir('generated/sources/annotationProcessor/java/probe').get().asFile.absolutePath
     systemProperty 'joust.julc.probe.jsc', probeJscOut.get().asFile.absolutePath
     systemProperty 'joust.aiken.probes', probes.join(',')
+    systemProperty 'joust.aiken.legProbes', legProbes.join(',')
     systemProperty 'joust.julc.classes', dslBuild.dir('classes/java/main').get().asFile.absolutePath
     systemProperty 'joust.julc.generated', dslBuild.dir('generated/sources/annotationProcessor/java/main').get().asFile.absolutePath
     systemProperty 'joust.julc.jsc', dslBuild.dir('generated/sources/jsc/java/main').get().asFile.absolutePath
@@ -214,7 +245,20 @@ tasks.named('test', Test) {
     systemProperty 'joust.aiken.jsc', jscOut.get().asFile.absolutePath
     systemProperty 'joust.aiken.emitted', layout.buildDirectory.dir('generated/aiken').get().asFile.absolutePath
     systemProperty 'joust.aiken.work', layout.buildDirectory.dir('aiken').get().asFile.absolutePath
-    systemProperty 'joust.aiken.contracts', m1.join(',')
+    systemProperty 'joust.aiken.contracts', aikenContracts.join(',')
+    // The contracts with scenarios here (verdict equality, the mutation run): M1 so far. The M2 contracts' scenarios are
+    // the toolchain's four-way tests, run on both scripts by :julc-state-toolchain:aikenLegTest.
+    systemProperty 'joust.aiken.scenarios', m1.join(',')
+    // ADR-0026 M2: the other contracts' mutants run on the toolchain's four-way tests (AikenLegMutants, on its test class
+    // path, in JVMs of their own): the class path and the directory the tests read their sources from.
+    def toolchainTest = project(':julc-state-toolchain').extensions.getByType(SourceSetContainer).named('test').get().runtimeClasspath
+    inputs.files(toolchainTest).withPropertyName('toolchainTestClasspath').withNormalizer(ClasspathNormalizer)
+    // The M2 probes' JuLC build joins it (their generated classes; the four-way tests load them by name).
+    def probeClassesDir = layout.buildDirectory.dir('classes/java/probe').get().asFile
+    jvmArgumentProviders.add({ ["-Djoust.aiken.leg.classpath=${toolchainTest.asPath}${File.pathSeparator}${probeClassesDir}".toString()] } as CommandLineArgumentProvider)
+    systemProperty 'joust.aiken.leg.dir', project(':julc-state-toolchain').projectDir.absolutePath
+    systemProperty 'joust.aiken.mutants.m2', project.hasProperty('joust.aiken.mutantsM2').toString()
+    dependsOn project(':julc-state-toolchain').tasks.named('test').get().dependsOn
     // I4: the recorded script hashes (rewritten with -Djoust.aiken.writeFixtures=true).
     systemProperty 'joust.aiken.fixture', rootProject.file('fixtures/aiken/m1.json').absolutePath
     inputs.files(rootProject.file('fixtures/aiken/m1.json')).withPropertyName('aikenFixture').withPathSensitivity(PathSensitivity.RELATIVE)
@@ -223,5 +267,9 @@ tasks.named('test', Test) {
     systemProperty 'joust.aiken.traces', joustAiken.traces.toString()
     // I7's mutants rebuild the generated project once per check (-PaikenMutants=false leaves them out of a quick run).
     systemProperty 'joust.aiken.mutants', (findProperty('aikenMutants') ?: 'true').toString()
+    // Debugging only: a regex over mutant ids; a filtered run always fails (it is never a mutation run's evidence).
+    if (findProperty('aikenMutantFilter')) systemProperty 'joust.aiken.mutantFilter', findProperty('aikenMutantFilter').toString()
+    // Debugging only (-PaikenInventory=<file>): writes the mutant inventory (kind, id, file, contracts) and runs none.
+    if (findProperty('aikenInventory')) systemProperty 'joust.aiken.inventory', findProperty('aikenInventory').toString()
     testLogging { showStandardStreams = true }
 }

@@ -111,7 +111,9 @@ jobs:
   aiken:
     if: ${{ !inputs.fuzz_minutes }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    # #245 r2: the traced M1+M2 mutation run (1,241 mutants, the M2 ones on the toolchain's four-way tests) takes about
+    # 13 minutes on 16 local cores and ran past 100 minutes on the 4-core runner at f92481ed; the job keeps headroom.
+    timeout-minutes: 330
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -167,9 +169,16 @@ jobs:
 
       # The processor suite with the compiler required runs in its own job, aiken-processor (#244 r9).
 
-      # ADR-0026 D10 (#234 review D3): the M1 contracts' parity evidence. Every transaction of their scenarios on both
-      # validators, I1 and I4-I8, with the compiler required, untraced (the deployed scripts' verdicts), then the check that
-      # it all ran (and how many evaluations the Aiken legs made). The mutants run traced, below (#226 F21).
+      # ADR-0026 D10 (#234 review D3): the parity evidence. Every transaction of the M1 contracts' scenarios on both
+      # validators, I1 and I4-I8, with the compiler required, untraced (the deployed scripts' verdicts); then traced, with
+      # the mutants of the M1 and M2 contracts and support modules (#226 F21: a mutant is killed by a verdict, or by the
+      # trace class of a refusal, I8; each group of checks that mask one another is also removed together and must be
+      # killed by a verdict), the M2 ones run on the toolchain's four-way tests in separate JVMs; then the checks that it all
+      # ran, every kind killed, every survivor explained by an exact entry, no stale entry and every M2 contract reached.
+      # D10 r6: each run also edits every list and map a helper reads in each arm's context (rule 8, the raw-context
+      # differential: Aiken accepts => JuLC accepts, verdicts equal outside D12's refuse-more classes; in the traced run
+      # the edits are vectors for the mutants), and scans the Aiken sources' transaction readers against the allow-list
+      # (rule 9); check-aiken-parity.py gates both, here and after aikenLegTest (--leg).
       - name: Test the M1 contracts on the Aiken and the JuLC validators (examples:dsl-aiken)
         run: ./gradlew --no-watch-fs :examples:dsl-aiken:test -PaikenMutants=false -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
 
@@ -180,20 +189,29 @@ jobs:
         if: always()
         run: mkdir -p "$RUNNER_TEMP/dsl-aiken" && cp -r examples/dsl-aiken/build/test-results/test "$RUNNER_TEMP/dsl-aiken/untraced" || true
 
-      # I8 (#234 review D7): both modules traced, so that every refusal is compared by its check or require key; with the
-      # mutants (#226 F21: a mutant is killed by a verdict, or by the trace class of a refusal, I8; a support-library mutant
-      # no scenario kills, by the library's unit tests; each group of checks that mask one another is also removed together
-      # and must be killed by a verdict); then the checks that it all ran, every kind killed or exempt, every survivor
-      # explained by an exact entry (D10), and no stale entry.
-      # D10 r6: each run also edits every list and map a helper reads in each arm's context (rule 8, the raw-context
-      # differential: Aiken accepts => JuLC accepts, verdicts equal outside D12's refuse-more classes; in the traced run
-      # the edits are vectors for the mutants), and scans the Aiken sources' transaction readers against the allow-list
-      # (rule 9); check-aiken-parity.py gates both, here and after aikenLegTest (--leg).
-      - name: Test the M1 contracts traced, with their mutants (refusals compared by trace class)
-        run: ./gradlew --no-watch-fs :examples:dsl-aiken:test -Pjoust.traces -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+      # #253 r5 V618: the M1 mutants alone, the configuration `./gradlew build` runs (no -Pjoust.aiken.mutantsM2): its
+      # unreached adapter functions must have their dispositions too (UNREACHED_WHY, UNREACHED_IN_M1). It went unchecked
+      # from #245 r2 (e4a7d803) until #253 r5.
+      - name: Check examples:dsl-aiken with the M1 mutants only (the plain build's configuration)
+        timeout-minutes: 120
+        run: ./gradlew --no-watch-fs :examples:dsl-aiken:check -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+
+      # #245 r7 C232: the M1 run's XML gate: the mutation test ran and passed in scope M1 (an assumption can skip it), and
+      # only the two M2-only checks skipped.
+      - name: Check that the M1 mutants ran alone
+        run: python3 .github/ci/check-aiken-parity.py --m1
+
+      - name: Keep the M1-mutants results
+        if: always()
+        run: mkdir -p "$RUNNER_TEMP/dsl-aiken" && cp -r examples/dsl-aiken/build/test-results/test "$RUNNER_TEMP/dsl-aiken/m1-mutants" || true
+
+      # I8 (#234 review D7): both modules traced, so that every refusal is compared by its check or require key.
+      - name: Test the M1 and M2 contracts traced, with their mutants (refusals compared by trace class)
+        timeout-minutes: 240
+        run: ./gradlew --no-watch-fs :examples:dsl-aiken:test -Pjoust.traces -Pjoust.aiken.mutantsM2 -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
 
       - name: Check that the traced parity tests ran, and D10
-        run: python3 .github/ci/check-aiken-parity.py --traced
+        run: python3 .github/ci/check-aiken-parity.py --traced --m2
 
       # The four- and five-way vectors of the M1 contracts with the Aiken validator as a further leg (#234 review C8),
       # and a consumer building a .jsc contract through the plugin under onchain = 'aiken' (#234 review C10, D4).
@@ -201,7 +219,45 @@ jobs:
         run: |
           ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegTest -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
           python3 .github/ci/check-aiken-parity.py --leg
+          # #253 r8: the same leg on the traced builds (-Pjoust.traces), its own check, as every other leg runs both.
+          ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegTest -Pjoust.traces -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 .github/ci/check-aiken-parity.py --leg --traced
           ./gradlew --no-watch-fs :julc-state-gradle-plugin:test --tests '*AikenConsumerTest*' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+
+      # ADR-0026 M2c (#242 review C2/C3/R2): the five-way target's Aiken leg on generated programs (its seeds replayed,
+      # each program's Aiken script from the toolchain's two phases), the toolchain's parity with the processor path for
+      # M1 and M2 at both trace levels, and its phase tests, with the compiler required; then the check that the leg ran
+      # (required=true reached the test JVM, programs and contexts on both validators, ill-typed vectors, no mismatch).
+      - name: Five-way Aiken leg on generated programs, and the toolchain's M2 parity
+        run: |
+          ./gradlew --no-watch-fs :julc-state-toolchain:test --tests '*FiveWayFuzzTest' --tests '*FiveWayRegressionTest' --tests '*AikenToolchainCorpusParityTest' --tests '*AikenToolchainPhasesTest' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 .github/ci/check-aiken-parity.py --five-way
+
+      # #253 C212's regression (reorderExplained): rule 8 on generated programs alone, and again after the classes that ran
+      # before it in a full module run, so a result that holds only in one order fails here.
+      - name: Rule 8 on generated programs, independent of the classes run before it
+        run: |
+          ./gradlew --no-watch-fs :julc-state-toolchain:test --tests '*AikenLegGeneratedRawTest' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          # #253 r7 C342: each invocation's own report: every declared test ran and passed (none skipped).
+          mkdir -p "$RUNNER_TEMP/generated-raw" && cp julc-state-toolchain/build/test-results/test/TEST-*AikenLegGeneratedRawTest.xml "$RUNNER_TEMP/generated-raw/"
+          python3 .github/ci/check-aiken-parity.py --junit "$RUNNER_TEMP/generated-raw" AikenLegGeneratedRawTest 4
+          ./gradlew --no-watch-fs :julc-state-toolchain:test --tests '*AikenLegGeneratedRawOrderTest' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          mkdir -p "$RUNNER_TEMP/generated-raw-order" && cp julc-state-toolchain/build/test-results/test/TEST-*AikenLegGeneratedRawOrderTest.xml "$RUNNER_TEMP/generated-raw-order/"
+          python3 .github/ci/check-aiken-parity.py --junit "$RUNNER_TEMP/generated-raw-order" AikenLegGeneratedRawOrderTest 1
+
+      # ADR-0026 M3c: the M3 contracts' four-way tests with the Aiken validator as a further leg (verdicts; refusals' keys,
+      # whole trace lists in the traced build; budgets), their size table on both backends, and the toolchain's two phases
+      # against examples:dsl-aiken-m3's Gradle build, untraced and traced, with the compiler required. #253 V601: then the
+      # native pass (the same classes on the Aiken builds' own transactions, each evaluation paired with the JuLC run's).
+      - name: M3 four-way vectors on the Aiken validators, the native pass, and the toolchain's M3 parity
+        run: |
+          ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM3Test :julc-state-toolchain:aikenLegM3NativeTest -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          mkdir -p "$RUNNER_TEMP/aiken-leg-m3" && cp -r julc-state-toolchain/build/test-results/aikenLegM3Test "$RUNNER_TEMP/aiken-leg-m3/untraced"
+          cp -r julc-state-toolchain/build/test-results/aikenLegM3NativeTest "$RUNNER_TEMP/aiken-leg-m3/untraced-native"
+          # #253 r7 (C218): the native pass ran, paired, and listed exactly the reviewed undescribed constructors.
+          python3 .github/ci/check-aiken-parity.py --m3-native "$RUNNER_TEMP/aiken-leg-m3/untraced-native"
+          ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM3Test :julc-state-toolchain:aikenLegM3NativeTest -Pjoust.traces -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 .github/ci/check-aiken-parity.py --m3-native julc-state-toolchain/build/test-results/aikenLegM3NativeTest
 
       - name: Upload the test results
         if: always()
@@ -211,8 +267,15 @@ jobs:
           path: |
             julc-state-aiken/build/test-results/test/*.xml
             ${{ runner.temp }}/dsl-aiken/untraced/*.xml
+            ${{ runner.temp }}/dsl-aiken/m1-mutants/*.xml
             examples/dsl-aiken/build/test-results/test/*.xml
             julc-state-toolchain/build/test-results/aikenLegTest/*.xml
+            ${{ runner.temp }}/aiken-leg-m3/untraced/*.xml
+            ${{ runner.temp }}/aiken-leg-m3/untraced-native/*.xml
+            julc-state-toolchain/build/test-results/aikenLegM3Test/*.xml
+            julc-state-toolchain/build/test-results/aikenLegM3NativeTest/*.xml
+            julc-state-toolchain/build/test-results/test/*.xml
+            julc-state-toolchain/build/fuzz/*.txt
           if-no-files-found: warn
 
   # #244 r9: the processor suite with the compiler required, in its own jobs. Its M3 mutation runs (every mutant of each
@@ -1338,10 +1401,10 @@ jobs:
           (cd examples/dapp/frontend && npm ci --ignore-scripts)
           npm install --no-save --no-package-lock --ignore-scripts --prefix js vite-plugin-node-polyfills@0.28.0 @rollup/plugin-inject@5.0.5
 
-      # examples:dsl-aiken deploys its Aiken validators (ADR-0026 D10): its shard installs the pinned compiler and
-      # requires it (#234 review D3).
+      # examples:dsl-aiken and examples:dsl-aiken-m3 (ADR-0026 M3c) deploy their Aiken validators (ADR-0026 D10): their
+      # shard installs the pinned compiler and requires it (#234 review D3).
       - name: Install Aiken v1.1.23
-        if: contains(matrix.shard.tasks, ':examples:dsl-aiken:test')
+        if: contains(matrix.shard.tasks, ':examples:dsl-aiken')
         run: |
           .github/ci/install-aiken.sh
           echo "AIKEN_ARGS=-Pjoust.aiken.required=true -Pjoust.aiken=$(grep '^AIKEN_BIN=' "$GITHUB_ENV" | tail -1 | cut -d= -f2-)" >> "$GITHUB_ENV"
@@ -1372,6 +1435,27 @@ jobs:
           extra=()
           if [ "$TASKS" = ":julc-state-host:test" ]; then extra+=(-PjoustHostE2e); fi
           ./gradlew $TASKS -PdevnetOnly ${AIKEN_ARGS:-} "${extra[@]}" --continue --stacktrace
+
+      # ADR-0026 M3c (#253 C127): examples:dsl-aiken-m3's DevKit runs on the Aiken scripts (test) and on the JuLC twin
+      # (julcTwinTest) both ran in full: the same tests in both, none failed or skipped.
+      - name: Check that both M3 DevKit suites ran
+        if: always() && contains(matrix.shard.tasks, ':examples:dsl-aiken-m3:test')
+        run: |
+          python3 - <<'EOF'
+          import glob, sys, xml.etree.ElementTree as ET
+          names, problems = {}, []
+          for suite in ('test', 'julcTwinTest'):
+              fs = glob.glob(f'examples/dsl-aiken-m3/build/test-results/{suite}/*.xml')
+              cases = [c for f in fs for c in ET.parse(f).getroot().iter('testcase')]
+              bad = [c.get('name') for c in cases if c.find('skipped') is not None or c.find('failure') is not None or c.find('error') is not None]
+              names[suite] = sorted(c.get('name') for c in cases)
+              print(f"examples:dsl-aiken-m3 {suite}: {len(cases)} tests, {len(bad)} failed or skipped")
+              if not cases: problems.append(f"{suite}: no test ran")
+              if bad: problems.append(f"{suite}: failed or skipped {bad}")
+          if names['test'] != names['julcTwinTest']: problems.append(f"the suites ran different tests: {names}")
+          for p in problems: print(f"::error::{p}")
+          sys.exit(1 if problems else 0)
+          EOF
 
       - name: Capture chain and indexer heights on failure
         if: failure()

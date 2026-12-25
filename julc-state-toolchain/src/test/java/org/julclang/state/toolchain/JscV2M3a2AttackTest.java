@@ -44,7 +44,7 @@ class JscV2M3a2AttackTest {
 
     // ------------------------------------------------------------------ A1, K12: two owned types of one shape
 
-    final StateHarness<Studio.State> st = StateHarness.of(StudioClient.SPEC);
+    final StateHarness<Studio.State> st = AikenLeg.of(StudioClient.SPEC);
     final Studio.State studio = new Studio.State(ADMIN, true, ADA);
 
     /**
@@ -81,7 +81,7 @@ class JscV2M3a2AttackTest {
 
     // ------------------------------------------------------------------ A15, K19: an object's BigMap claims
 
-    final StateHarness<Safes.State> sh = StateHarness.of(SafesClient.SPEC);
+    final StateHarness<Safes.State> sh = AikenLeg.of(SafesClient.SPEC);
     final InMemoryNodeStore store = new InMemoryNodeStore();
 
     Value gold(long n) {
