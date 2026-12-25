@@ -200,8 +200,8 @@ public final class LedgerShape {
     /**
      * #253 r6 (the coordinator's ruling, the processor gate's predicate): why {@code ctx} is no ledger-shaped base, or null:
      * its script info is not at the ledger's arity (a known constructor), or a spend's datum argument is not the spent
-     * input's (the last input under the out-ref): Some(its inline datum) for an inline datum, None for no datum (a datum
-     * hash: Some of any datum).
+     * input's (the last input under the out-ref): Some(its inline datum) for an inline datum, None for no datum, and for a
+     * datum hash (32 bytes) Some of the datum it hashes (#253 r9 C365).
      */
     public static String scriptInfo(PlutusData ctx) {
         if (!(ctx instanceof ConstrData sc) || sc.fields().size() != 3 || !(sc.fields().get(2) instanceof ConstrData si)) {
@@ -224,7 +224,13 @@ public final class LedgerShape {
         if (od.constructorTag().signum() < 0 || od.constructorTag().compareTo(BigInteger.TWO) > 0) return "the spent input's datum is not an output datum";
         boolean ok = switch (od.constructorTag().intValue()) {
             case 0 -> od.fields().isEmpty() && datumArg instanceof ConstrData a && a.constructorTag().equals(BigInteger.ONE) && a.fields().isEmpty();
-            case 1 -> od.fields().size() == 1 && datumArg instanceof ConstrData a && a.constructorTag().signum() == 0 && a.fields().size() == 1;
+            // #253 r9 C365 (ADR-0026 r37 (c): Some of the hashed datum): the hash field a real 32-byte datum hash, the argument
+            // Some of a datum whose hash it is (blake2b-256 of its CBOR, as PlutusDataCborEncoder writes it). A hash this
+            // encoding does not match is not proved to be the ledger's: off-ledger (fail closed, never a position).
+            case 1 -> od.fields().size() == 1 && od.fields().get(0) instanceof PlutusData.BytesData h && h.value().length == 32
+                    && datumArg instanceof ConstrData a && a.constructorTag().signum() == 0 && a.fields().size() == 1
+                    && java.util.Arrays.equals(h.value(), com.bloxbean.cardano.client.crypto.Blake2bUtil.blake2bHash256(
+                            org.julclang.core.cbor.PlutusDataCborEncoder.encode(a.fields().get(0))));
             case 2 -> od.fields().size() == 1 && datumArg instanceof ConstrData a && a.constructorTag().signum() == 0 && a.fields().size() == 1
                     && RawTranslation.same(a.fields().get(0), od.fields().get(0));
             default -> false;

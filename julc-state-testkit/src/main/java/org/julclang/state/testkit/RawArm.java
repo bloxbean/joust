@@ -568,9 +568,13 @@ public record RawArm(String word, List<PlutusData> reads, List<PlutusData> gover
         // #253 r8 (ADR-0026 r37 F66): the spent input (as both validators resolve it) whose payload a spend's datum argument
         // is: only with the argument edited alike (Some of the edited payload), as the ledger builds it. Its payload edited
         // alone leaves the argument unequal to its datum: off-ledger by rule 8's reason (c), never a position.
-        if (list == 0 && at == spentAt(base) && sc.fields().get(2) instanceof ConstrData p && p.constructorTag().equals(BigInteger.ONE)
-                && p.fields().size() == 2 && p.fields().get(1) instanceof ConstrData sd && sd.constructorTag().signum() == 0
-                && sd.fields().size() == 1 && same(sd.fields().get(0), payload)) {
+        // #253 r9 C363: the spent input's identity decides first, and its branch never falls through to the input-only
+        // comparison: the base's argument must be Some of the base's payload and the edited one Some of the edited payload
+        // (an argument that happens to equal the edited payload in the base is not "the same edit at both places").
+        if (list == 0 && at == spentAt(base)) {
+            if (!(sc.fields().get(2) instanceof ConstrData p) || !p.constructorTag().equals(BigInteger.ONE) || p.fields().size() != 2
+                    || !(p.fields().get(1) instanceof ConstrData sd) || sd.constructorTag().signum() != 0 || sd.fields().size() != 1
+                    || !same(sd.fields().get(0), payload)) return false;
             var purpose = new ConstrData(p.constructorTag(), List.of(p.fields().get(0), new ConstrData(sd.constructorTag(), List.of(edit))));
             return same(new ConstrData(sc.constructorTag(), List.of(rebuilt, sc.fields().get(1), purpose)), edited);
         }

@@ -950,6 +950,47 @@ class AikenMutationTest {
             assertFalse(onlyByActionFalse(renamedReaching, "is_staked_state_address", v, t), c + ": calls mint_matches, which calls check_dest");
         }
         assertEquals(LITERAL_FALSE_CONTRACTS.size(), reachedBy, "Coins and Dex call mint_matches");
+        // #253 r9 C362 (Codex's reproductions). (1) The aliased import with a comment inside its list; (2) the alias bound by a
+        // same-name local whose right-hand side is a multiline if/else calling the alias with True. Both reach mint_matches,
+        // so Coins and Dex are no literal-False callers.
+        String mintCall = "  let minted = instance.ledger_tokens_data(self.mint, policy)\n";
+        var commented = new LinkedHashMap<>(modules);
+        commented.put("effects", modules.get("effects").replace("use joust/instance\n", "use joust/instance.{\n  // destination check\n  is_state_address_of as check_dest,\n}\n")
+                .replace(mintCall, "  expect [i, ..] = self.inputs\n  expect check_dest(i.output.address, policy, True)\n" + mintCall));
+        var multiline = new LinkedHashMap<>(modules);
+        multiline.put("effects", modules.get("effects").replace("use joust/instance\n", "use joust/instance.{is_state_address_of as check_dest}\n")
+                .replace(mintCall, "  expect [i, ..] = self.inputs\n  let check_dest = if destroy { True }\n    else { check_dest(i.output.address, policy, True) }\n"
+                        + "  expect check_dest\n" + mintCall));
+        for (var probed : List.of(Map.entry("a comment inside the import list", commented), Map.entry("a multiline if/else binder", multiline))) {
+            var m = probed.getValue();
+            assertNotEquals(modules.get("effects"), m.get("effects"), probed.getKey() + ": the probe applied");
+            assertEquals("instance.is_state_address_of", imports(m.get("effects")).unqualified().get("check_dest"), probed.getKey());
+            String body = functionBodies(m.get("effects")).get("mint_matches");
+            assertEquals(List.of(true), references(body.substring(body.indexOf('(')), "is_state_address_of", "effects", "instance", imports(m.get("effects"))),
+                    probed.getKey() + ": the call with True is the function's");
+            var r = reachingAcross(m, "instance", "is_staked_state_address");
+            assertTrue(r.contains("effects.mint_matches"), probed.getKey() + ": " + r);
+            for (String c : LITERAL_FALSE_CONTRACTS) {
+                String v = read(PROJECT.resolve("validators/" + AikenParityTest.module(c) + ".ak")), t = read(PROJECT.resolve(transitionsFile(c)));
+                assertFalse(onlyByActionFalse(r, "is_staked_state_address", v, t), c + ": " + probed.getKey());
+            }
+        }
+        // Fail closed: an import entry of another form, a binder's right-hand side followed by a line opening a bracket, and
+        // an unterminated literal are not proved (the proof fails, nothing is guessed); a `//` inside a literal is no comment.
+        var odd = new LinkedHashMap<>(modules);
+        odd.put("effects", modules.get("effects").replace("use joust/instance\n", "use joust/instance.{is_state_address_of as}\n"));
+        assertThrows(Unprovable.class, () -> imports(odd.get("effects")));
+        assertFalse(libraryForwardsStaked(odd), "an import entry of another form");
+        assertThrows(Unprovable.class, () -> references("(x) -> Bool {\n  let f = g\n  (x)\n  f\n}", "f", "m", "m", imports("")));
+        assertThrows(Unprovable.class, () -> code("fn x() { trace @\"open\n }"));
+        assertEquals(List.of(true), references("(x) -> Bool {\n  let f = if a { True }\n    else { f(x) }\n  f\n}", "f", "m", "m", imports("")),
+                "the else line is the right-hand side's: the call is the function's, the last f the local");
+        assertEquals(List.of(), references("(x) -> Bool { trace @\"f(1)\" // f(2)\n True }", "f", "m", "m", imports("")), "in a literal or a comment: none");
+        for (String c : LITERAL_FALSE_CONTRACTS) {
+            String v = read(PROJECT.resolve("validators/" + AikenParityTest.module(c) + ".ak")), t = read(PROJECT.resolve(transitionsFile(c)));
+            assertFalse(onlyByActionFalse(reaching, "is_staked_state_address", v + "\nfn x(a, p) { trace @\"//\" instance.is_state_address_of(a, p, False) }", t),
+                    c + ": a call after a literal holding //");
+        }
         // (2) A same-name unqualified binding on its own right-hand side: the occurrence in the right-hand side is the function
         // (the binder's scope starts after it), the later one the local.
         var own = new LinkedHashMap<>(modules);
@@ -1444,12 +1485,20 @@ class AikenMutationTest {
                     // C135: through calls in any support module (effects.ak's is_state_address_of call, say), by every
                     // contract; and, after the build, whether the mutant changes an M1 contract's compiled script at all.
                     M3_ONLY_SEEN.add(sm.id());
-                    var reaching = reachingAcross(libModules, module, sm.fn());
-                    var reachedBy = contracts.stream().filter(c -> reaching.stream().anyMatch(q -> validators.get(c).contains(q + "(")
+                    // #253 r9 C362: a reach the scanner cannot prove counts as reached by every contract (no exemption, no relief).
+                    java.util.Set<String> proved;
+                    try {
+                        proved = reachingAcross(libModules, module, sm.fn());
+                    } catch (Unprovable e) {
+                        proved = null;
+                        System.out.println("[aiken mutants] C362: the reach of " + sm.id() + " is not proved (" + e.getMessage() + "): reached by every contract");
+                    }
+                    var reaching = proved;
+                    var reachedBy = reaching == null ? List.copyOf(contracts) : contracts.stream().filter(c -> reaching.stream().anyMatch(q -> validators.get(c).contains(q + "(")
                             || transitions.get(c).contains(q + "("))).toList();
                     if (!reachedBy.isEmpty()) M3_ONLY_REACHED.put(sm.id(), "called by " + reachedBy);
                     // #253 (r5): whether each contract reaching it does so only through effects.by_action's literal False.
-                    if (!reachedBy.isEmpty() && libraryForwardsStaked(libModules)
+                    if (reaching != null && !reachedBy.isEmpty() && libraryForwardsStaked(libModules)
                             && reachedBy.stream().allMatch(c -> onlyByActionFalse(reaching, sm.fn(), validators.get(c), transitions.get(c)))) {
                         LITERAL_FALSE_ONLY.put(sm.id(), List.copyOf(reachedBy));
                     }
@@ -1634,9 +1683,17 @@ class AikenMutationTest {
      * (the pinned text {@code if staked { is_staked_state_address(address, policy) } else {...}}), that arm never runs.
      */
     static boolean onlyByActionFalse(java.util.Set<String> reaching, String fn, String validator, String transitions) {
+        try {
+            return onlyByFalse(reaching, fn, validator, transitions);
+        } catch (Unprovable e) {
+            return false;   // #253 r9 C362: not proved, not claimed
+        }
+    }
+
+    private static boolean onlyByFalse(java.util.Set<String> reaching, String fn, String validator, String transitions) {
         if (!fn.equals("is_staked_state_address")) return false;
         // Comments left out (a comment naming a function is no reference).
-        String code = (validator + "\n" + transitions).replaceAll("(?m)//.*$", "");
+        String code = code(validator + "\n" + transitions);   // #253 r9 C362: lexically, a `//` inside a literal is none
         // #253 r5 V619 (C193's probes): no occurrence at all of a reaching name but by_action's, called or not (a function
         // passed as a value, or bound to a local, reaches it as surely as a call), qualified or imported unqualified.
         for (String q : reaching) {
@@ -1660,6 +1717,14 @@ class AikenMutationTest {
      * {@code staked} parameter there (so its literal argument decides the arm).
      */
     static boolean libraryForwardsStaked(Map<String, String> modules) {
+        try {
+            return forwardsStaked(modules);
+        } catch (Unprovable e) {
+            return false;   // #253 r9 C362: not proved, not claimed
+        }
+    }
+
+    private static boolean forwardsStaked(Map<String, String> modules) {
         // #253 r6 C210: the two forwarding bodies pinned whole (normalized: whitespace and comment lines left out), so the
         // flag's binding is established through both (a `let staked = True` before the call, or any other change, voids it).
         String of = functionBodies(modules.getOrDefault("instance", "")).getOrDefault("is_state_address_of", "").replaceAll("\\s+", "");
@@ -1723,19 +1788,70 @@ class AikenMutationTest {
     static Imports imports(String text) {
         var aliases = new java.util.HashMap<String, String>();
         var unqualified = new java.util.HashMap<String, String>();
-        Matcher u = Pattern.compile("(?m)^use\\s+joust/(\\w+)(?:\\.\\{([^}]*)\\})?(?:\\s+as\\s+(\\w+))?").matcher(text);
+        // #253 r9 C362: on the code alone (comments and literal contents blanked lexically, offsets kept), so a comment inside
+        // an import list hides no entry; an entry of any other form than `name` or `name as alias` fails the proof closed.
+        String code = code(text);
+        Matcher u = Pattern.compile("(?m)^use\\s+joust/(\\w+)(?:\\.\\{([^}]*)\\})?(?:\\s+as\\s+(\\w+))?").matcher(code);
         while (u.find()) {
             aliases.put(u.group(3) != null ? u.group(3) : u.group(1), u.group(1));
             if (u.group(2) != null) {
                 for (String n : u.group(2).split(",")) {
-                    String[] w = n.strip().split("\\s+as\\s+");
-                    if (!w[0].isEmpty() && Character.isLowerCase(w[0].charAt(0))) {
-                        unqualified.put(w.length > 1 ? w[1].strip() : w[0].strip(), u.group(1) + "." + w[0].strip());
+                    String entry = n.strip();
+                    if (entry.isEmpty()) continue;   // a trailing comma
+                    Matcher e = Pattern.compile("([A-Za-z_]\\w*)(?:\\s+as\\s+([A-Za-z_]\\w*))?").matcher(entry);
+                    if (!e.matches()) throw new Unprovable("an import entry of another form: " + entry);
+                    if (Character.isLowerCase(e.group(1).charAt(0)) || e.group(1).charAt(0) == '_') {
+                        unqualified.put(e.group(2) != null ? e.group(2) : e.group(1), u.group(1) + "." + e.group(1));
                     }
                 }
             }
         }
+        // Any other mention of the support library in a use statement (another form): not proved.
+        long uses = Pattern.compile("(?m)^\\s*use\\s+joust/").matcher(code).results().count();
+        if (uses != Pattern.compile("(?m)^use\\s+joust/(\\w+)(?:\\.\\{([^}]*)\\})?(?:\\s+as\\s+(\\w+))?").matcher(code).results().count()) {
+            throw new Unprovable("a use of the support library of another form");
+        }
         return new Imports(aliases, unqualified);
+    }
+
+    /**
+     * #253 r9 C362 (the coordinator's ruling: fail closed): the scanner met a construct where it cannot establish a name's
+     * resolution or a binder's scope; the literal-False proof fails and its equivalents are not claimed.
+     */
+    static final class Unprovable extends RuntimeException {
+        Unprovable(String why) {
+            super(why);
+        }
+    }
+
+    /**
+     * #253 r9 C362: {@code text} with its Aiken comments ({@code //} to the line end) and the contents of its string and byte
+     * array literals ({@code @"…"}, {@code "…"}, {@code #"…"}, escapes kept inside) blanked to spaces, lexically (a
+     * {@code //} inside a literal is no comment; quotes inside a comment open nothing); offsets and line ends kept. An
+     * unterminated literal is not proved.
+     */
+    static String code(String text) {
+        var out = new StringBuilder(text);
+        int i = 0, n = text.length();
+        while (i < n) {
+            char c = text.charAt(i);
+            if (c == '/' && i + 1 < n && text.charAt(i + 1) == '/') {
+                while (i < n && text.charAt(i) != '\n') out.setCharAt(i++, ' ');
+            } else if (c == '"') {
+                int j = i + 1;
+                while (j < n && text.charAt(j) != '"') {
+                    if (text.charAt(j) == '\n') throw new Unprovable("an unterminated literal");
+                    if (text.charAt(j) == '\\') j++;
+                    j++;
+                }
+                if (j >= n) throw new Unprovable("an unterminated literal");
+                for (int k = i + 1; k < j; k++) out.setCharAt(k, ' ');
+                i = j + 1;
+            } else {
+                i++;
+            }
+        }
+        return out.toString();
     }
 
     /**
@@ -1754,7 +1870,8 @@ class AikenMutationTest {
      *   parameters are in scope in its body, the definition's in the whole body.</li>
      * </ul>
      */
-    static List<Boolean> references(String body, String name, String own, String target, Imports im) {
+    static List<Boolean> references(String text, String name, String own, String target, Imports im) {
+        String body = code(text);   // #253 r9 C362: names in comments or literals are none
         String canonical = target + "." + name;
         // The unqualified spellings of the target in this module.
         var spellings = new java.util.TreeSet<String>();
@@ -1786,13 +1903,19 @@ class AikenMutationTest {
         for (String local : spellings) {
             String q = Pattern.quote(local);
             var binders = new java.util.ArrayList<int[]>();   // {the binder's position, its scope's start, its scope's end}
-            Matcher let = Pattern.compile("(?<![\\w.])(?:let|expect)\\s+(" + q + ")\\s*[:=]").matcher(body);
+            // #253 r9 C362: `expect f == x` binds nothing (an `=` of `==`).
+            Matcher let = Pattern.compile("(?<![\\w.])(?:let|expect)\\s+(" + q + ")\\s*(?::|=(?!=))").matcher(body);
             while (let.find()) binders.add(new int[]{let.start(1), rhsEnd(body, let.end()), blockEnd(body, let.start(1))});
             Matcher header = Pattern.compile("(?:\\A\\s*|(?<![\\w.])fn\\s*\\w*\\s*)\\(([^)]*)\\)").matcher(body);
             while (header.find()) {
                 // The definition's own parameters: the whole body; a nested fn's: its body's block.
                 int open = body.indexOf('{', header.end());
                 int end = header.start() == 0 ? body.length() : open < 0 ? header.end() : blockEnd(body, open + 1);
+                // #253 r9 C362: a parameter list cut at a nested parenthesis cannot be read: not proved where it names the spelling.
+                if (header.group(1).contains("(") && Pattern.compile("(?<![\\w])" + q + "(?![\\w])")
+                        .matcher(body.substring(header.start(), open < 0 ? body.length() : open)).find()) {
+                    throw new Unprovable("a parameter list the scanner cannot read names " + local);
+                }
                 Matcher p = Pattern.compile("(?:^|,)\\s*(?:[a-z_]\\w*\\s+)?(" + q + ")\\s*(?=:|,|$)").matcher(header.group(1));
                 while (p.find()) binders.add(new int[]{header.start(1) + p.start(1), header.start(), end});
             }
@@ -1838,6 +1961,13 @@ class AikenMutationTest {
                 while (j < body.length() && Character.isWhitespace(body.charAt(j))) j++;
                 boolean open = before.isEmpty() || "=&|+-*/<>,.?!(".indexOf(before.charAt(before.length() - 1)) >= 0;
                 boolean continues = j < body.length() && "=&|+-*/<>.?".indexOf(body.charAt(j)) >= 0;
+                // #253 r9 C362: an if's `else` (and a when's `is`) on the next line continues the expression; a next line
+                // opening a bracket may continue it or start the next one: not proved.
+                Matcher word = Pattern.compile("(else|is)(?![\\w])").matcher(body).region(j, body.length());
+                if (j < body.length() && word.lookingAt()) continues = true;
+                if (!open && !continues && j < body.length() && "([{".indexOf(body.charAt(j)) >= 0) {
+                    throw new Unprovable("a binder's right-hand side followed by a line opening a bracket");
+                }
                 if (!open && !continues) return i;
             } else if (depth == 0 && (c == 'l' || c == 'e') && kw.find(i) && kw.start() == i) return i;
         }

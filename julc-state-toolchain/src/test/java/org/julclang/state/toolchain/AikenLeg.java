@@ -104,6 +104,21 @@ final class AikenLeg {
     static final class PlanRaw {
         final List<String> problems = java.util.Collections.synchronizedList(new ArrayList<>());
         final java.util.concurrent.atomic.AtomicInteger edits = new java.util.concurrent.atomic.AtomicInteger();
+        /** #253 r9 C364: the plan's (or replay's) rule-8 bases taken: program identity and arm, and the exact context. */
+        final Set<List<Object>> taken = ConcurrentHashMap.newKeySet();
+    }
+
+    /** #253 r9 C364: a generated program's bases taken outside any plan (by program identity and arm, and exact context). */
+    static final Set<List<Object>> GENERATED_TAKEN = ConcurrentHashMap.newKeySet();
+
+    /**
+     * #253 r9 C364 (ADR-0026 r37: every distinct jointly accepted context, exact duplicates folded): whether this generated
+     * program's {@code arm} (its identity included) takes {@code context} as a rule-8 base: once per exact context, scoped to
+     * the active plan or replay ({@link #PLAN_RAW}), never capped at an arm's first context.
+     */
+    static boolean generatedTake(String arm, PlutusData context) {
+        PlanRaw plan = PLAN_RAW.get();
+        return (plan != null ? plan.taken : GENERATED_TAKEN).add(List.of(arm, org.julclang.state.testkit.DataKey.of(context)));
     }
 
     static final ThreadLocal<PlanRaw> PLAN_RAW = new ThreadLocal<>();
@@ -3405,7 +3420,7 @@ final class AikenLeg {
                     // baselines (RawKey, by arm) never mix.
                     String arm = arm(rawIdentity(contract, program), key, julcContext);
                     // F56 (the coordinator's ruling): every distinct jointly accepted context of an arm is a base (RawBases), in the
-                    // M1/M2 leg; the five-way target's generated programs keep their first (each plan's own record, its own gate).
+                    // M1/M2 leg; the five-way target's generated programs too, per plan (#253 r9 C364; each plan's own record, its own gate).
                     // #245 r7: a context the ledger could not hold (an own-policy token the policy cannot mint) is no base: each
                     // distinct one is an off-ledger base of the arm, compared on verdicts only.
                     boolean generated = GENERATED.equals(contract);
@@ -3421,7 +3436,7 @@ final class AikenLeg {
                         // #245 r8 C234: every name an off-ledger context excludes is collected, taken or not.
                         var names = org.julclang.state.testkit.LedgerShape.unmintableNames(description(f, contract), julcContext);
                         OFF_LEDGER.exclude(identity, names);
-                        if (generated ? OFF_LEDGER_DONE.add(arm) && OFF_LEDGER.take(identity, arm, julcContext, off, names)
+                        if (generated ? generatedTake(arm + " (off-ledger)", julcContext) && OFF_LEDGER.take(identity, arm, julcContext, off, names)
                                 : OFF_LEDGER.take(identity, arm, julcContext, off, names)) {
                             OFF_LEDGER_DONE.add(arm);
                             raw(contract, arm, aiken, built, f.harness.program(), julcContext, julcPolicy, null, f.spec, params, refs,
@@ -3430,7 +3445,9 @@ final class AikenLeg {
                         }
                     } else {
                         if (!generated) baseCandidate(arm, julcContext);
-                        if (generated ? RAW_DONE.add(arm) : RAW_BASES.take(arm, julcContext)) {
+                        // #253 r9 C364: a generated program's every distinct context (by program, arm and exact data, in its
+                        // plan), not its arm's first; a non-injective one fails the plan's gate (its edits untranslated: C126).
+                        if (generated ? generatedTake(arm, julcContext) : RAW_BASES.take(arm, julcContext)) {
                             RAW_DONE.add(arm);
                             long t0 = System.nanoTime();
                             raw(contract, arm, aiken, built, f.harness.program(), julcContext, julcPolicy, null, f.spec, params, refs,

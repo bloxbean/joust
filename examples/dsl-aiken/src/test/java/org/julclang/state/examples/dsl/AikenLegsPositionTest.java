@@ -224,4 +224,35 @@ class AikenLegsPositionTest {
         }, org.julclang.state.testkit.RawKindCases.FIELD);
         org.junit.jupiter.api.Assertions.assertTrue(bad.isEmpty(), String.join("\n", bad));
     }
+
+    /** {@code ctx} with the script info's Spending datum argument {@code Some(d)}. */
+    static PlutusData withArgument(PlutusData ctx, PlutusData d) {
+        var sc = (PlutusData.ConstrData) ctx;
+        var p = (PlutusData.ConstrData) sc.fields().get(2);
+        return new PlutusData.ConstrData(0, List.of(sc.fields().get(0), sc.fields().get(1),
+                new PlutusData.ConstrData(1, List.of(p.fields().get(0), PlutusData.constr(0, d)))));
+    }
+
+    /**
+     * #253 r9 C363 (Codex's Vectors Pick([1,2,3], 0) SPEND #1 reproduction, at the observer's decision): a base whose datum
+     * argument is the spent datum's fields under constructor 1 (off-ledger by (c)); the ordinary payload edit "its fields
+     * under constructor 1" makes the input's datum equal the argument, so the edited context is a ledger one, but the edit
+     * changed only one of the two places. It is no D12 position (the observer records an Aiken-only refusal there as a
+     * problem), never class 2. The control: the same edit on the ledger base (argument Some of the payload) is class 2.
+     */
+    @Test
+    void c363_anArgumentThatHappensToEqualTheEditedPayload_isNoPosition() {
+        var ledger = context(token(OWN, ID), token(READ, READ_ID));
+        PlutusData retagged = PlutusData.constr(1, PlutusData.integer(7));
+        var off = withArgument(ledger, retagged);
+        assertNotNull(org.julclang.state.testkit.LedgerShape.offLedger(null, off), "the base: off-ledger by (c)");
+        var v = variant(off, "inputs", PAYLOAD);
+        PlutusData edited = v.edit().apply(off, k -> k);
+        assertNull(org.julclang.state.testkit.LedgerShape.offLedger(null, edited), "the edit removes (c): a ledger context");
+        assertEquals(((PlutusData.ConstrData) off).fields().get(2), ((PlutusData.ConstrData) edited).fields().get(2), "the argument was not edited");
+        assertFalse(RawArm.onlyInlinePayload(off, edited, 0, 0));
+        assertNull(AikenLegs.refuseMoreClass(v, off, READER), "never class 2");
+        assertNull(org.julclang.state.testkit.RawI8.refuseMore(AikenLegs.refuseMoreClass(v, off, READER), List.of()));
+        assertEquals("2", AikenLegs.refuseMoreClass(variant(ledger, "inputs", PAYLOAD), ledger, READER).klass(), "the control");
+    }
 }
