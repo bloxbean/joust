@@ -163,4 +163,54 @@ class RawInnerTest {
             assertFalse(RawArm.onlyInlinePayload(ctx, v.edit().apply(ctx, k -> k), 0, 0), v.name() + ": not inside the payload");
         }
     }
+
+    /** {@code ctx} with the script info's Spending datum argument {@code Some(d)}. */
+    static PlutusData withArgument(PlutusData ctx, PlutusData d) {
+        var sc = (PlutusData.ConstrData) ctx;
+        var p = (PlutusData.ConstrData) sc.fields().get(2);
+        return new PlutusData.ConstrData(0, List.of(sc.fields().get(0), sc.fields().get(1),
+                new PlutusData.ConstrData(1, List.of(p.fields().get(0), PlutusData.constr(0, d)))));
+    }
+
+    @Test
+    void f66_theSpentInputsPayloadEdit_isAPositionOnlyWithTheDatumArgumentAlike() {
+        // #253 r8 (ADR-0026 r37 F66): the spent input's payload edited with the argument set alike is one edit; the
+        // payload edited alone (the argument left at the old datum) is not: off-ledger by (c), never a position.
+        PlutusData ctx = spend(lovelace().merge(token(ID, 1)), STATE);
+        PlutusData retagged = PlutusData.constr(1, PlutusData.bytes(ID), PlutusData.integer(7));
+        PlutusData inputOnly = withItem(ctx, 0, 0, in -> {
+            var c = (PlutusData.ConstrData) in;
+            return new PlutusData.ConstrData(0, List.of(c.fields().get(0), withField(c.fields().get(1), 2, PlutusData.constr(2, retagged))));
+        });
+        PlutusData alike = RawContexts.argumentAlike(ctx, inputOnly, 0);
+        assertNotSame(inputOnly, alike);
+        assertTrue(RawTranslation.same(withArgument(inputOnly, retagged), alike), "the argument becomes Some of the edited payload");
+        assertTrue(RawArm.onlyInlinePayload(ctx, alike, 0, 0));
+        assertFalse(RawArm.onlyInlinePayload(ctx, inputOnly, 0, 0), "the payload alone: (c), no position");
+        // A base whose argument is not the spent datum: argumentAlike leaves the edit as it is.
+        PlutusData other = withArgument(ctx, PlutusData.integer(5));
+        PlutusData otherEdit = withArgument(inputOnly, PlutusData.integer(5));
+        assertSame(otherEdit, RawContexts.argumentAlike(other, otherEdit, 0));
+    }
+
+    @Test
+    void f70_theTwinsLabel_saysWhatItsEditDoes_onEachContext() {
+        // #253 r8 F70: where the argument is Some of the spent datum the twin sets it and says so; where it is not (an
+        // off-ledger base by (c)) the twin cannot, and says "(the spent input only)". labelProblem checks each against its edit.
+        PlutusData ctx = spend(lovelace().merge(token(ID, 1)), STATE);
+        var both = inner(ctx, ONLY);
+        PlutusData e = both.edit().apply(ctx, k -> k);
+        assertNotEquals(((PlutusData.ConstrData) ctx).fields().get(2), ((PlutusData.ConstrData) e).fields().get(2));
+        assertNull(RawInner.labelProblem(both.name(), ctx, e));
+        PlutusData other = withArgument(ctx, PlutusData.integer(5));
+        String only = "inputs 0: resolved datum inner constructor 1 (the spent input only)";
+        var twin = inner(other, only);
+        assertTrue(RawContextsExtra.variants(other).stream().noneMatch(v -> v.name().equals(ONLY)));
+        PlutusData oe = twin.edit().apply(other, k -> k);
+        assertNull(RawInner.labelProblem(twin.name(), other, oe));
+        // A wrong label either way is a problem; the carried family's name (no parenthesis) is not checked.
+        assertNotNull(RawInner.labelProblem(only, ctx, e));
+        assertNotNull(RawInner.labelProblem(ONLY, other, oe));
+        assertNull(RawInner.labelProblem(CARRIED, ctx, e));
+    }
 }
