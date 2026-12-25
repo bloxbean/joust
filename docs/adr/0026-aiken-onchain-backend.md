@@ -1,6 +1,6 @@
 # ADR-0026: An optional Aiken on-chain backend for `.jsc` contracts
 
-**Status:** Proposed (r6: responds to review round 5, F38–F40; revised through r34, see the revision history).
+**Status:** Proposed (r6: responds to review round 5, F38–F40; revised through r35, see the revision history).
 **Date:** 2026-12-20
 **Requested by:** the maintainer (2026-12-20): "an adapter for Aiken, so instead of the JuLC validator, the Aiken
 validator will be generated", as an **optional** adapter, for `.jsc` contracts (option (b) of the discussion: `.jsc`
@@ -426,23 +426,80 @@ Diagnostic codes JSC1400–1419 are reserved for the backend (§7).
      The gate: Aiken accepts ⇒ JuLC accepts; equal verdicts outside D12's refuse-more classes; a non-zero count per
      list and arm kind, reported per milestone. The mutation run (rules 1–4) includes rule 8's contexts among its
      vectors (r6).
-     *(r34, #253 r5: three harness faults showed that an edit made separately in each build need not be the same
-     edit.)* **Pairing.** The base pair is each arm's first context both validators accept, per script evaluation. It
-     must be a structural translation of the JuLC context under a renaming learned from the base pair alone: the
-     renaming reproduces the base exactly, maps each value one way only, and never reads map keys. Each edit is
-     applied to each build's own base and reads its values from the context it edits. The two edited contexts must be
-     byte-identical under the renaming, where a map keyed by a renamed hash keeps its order, or is re-sorted, or has
-     the renamed key's entries moved to the new key's order point, in the same orientation. A pair that is not a
-     translation is never evaluated, and the gate fails. **The unpaired set:** an edit whose only difference is the
-     order of the same entries in a map where the renamed hash sorts on the other side of another key cannot be
-     translated (V602). Each build evaluates its own edit. JuLC refusing and Aiken accepting stops the milestone; any
-     other verdict difference fails the gate until it is ruled on; equal verdicts are counted. These are never
-     rule-8 pairs, and their counts are pinned per leg, contract and family. **Verdicts on pairs:** both accept ⇒
-     equal complete trace lists; both refuse ⇒ the same check, or an I8 exception D12 lists; JuLC accepts and Aiken
-     refuses ⇒ only at an exact D12 position. **Coverage:** every redeemer constructor of every description is an
-     arm, purpose handlers included. A Unit-redeemer purpose arm is matched by purpose only when the description has
-     exactly one handler for that purpose. Each arm is edited or pinned as excluded with a reason, and an excluded
-     arm that is edited fails as stale. Every required list is edited under every arm kind.
+     *(r34, #253 r5; rewritten in r35 for F54–F58, F60: three harness faults showed that an edit made separately in
+     each build need not be the same edit.)*
+     - **Bases** *(r35, F56)*. Every distinct context of an arm that both validators accept (exact duplicates folded,
+       no cap) is a base, in every leg and build. An arm is a redeemer constructor of a description, purpose
+       handlers included; its contexts are those of its script's evaluations, whichever transaction they belong to.
+       An arm with no jointly accepted context has no base and is uncovered. *(r35, #253 r7)* A context on which the renaming
+       is not one-to-one over the pair's byte strings is not a base. Such a context's own data holds a value the
+       renaming targets, for example the other build's hash as an argument (#234 C5). It is found by that predicate,
+       never by a list. It gives no edits and is no coverage. The set is pinned per leg and build by base digest, so
+       a new one fails until reviewed, and the arm still needs a base. The mutation runs (rules 1–4) take one
+       base per arm for their rule-8 vectors: a mutant left alive for want of a vector is an unexplained survivor,
+       which fails the gate already.
+     - **Off-ledger bases** *(r35; #245 r7–r8, #253)*. A base the ledger cannot build is off-ledger. The reason is a
+       ledger fact, decided in one place in the testkit: it holds an own-policy token name the policy cannot mint
+       (decided from the description), its script info has another arity, or its spend datum argument is not the
+       spent input's datum. On an off-ledger base the verdicts are compared and nothing else. An Aiken-only acceptance
+       is still an I2 failure. Each Aiken-only refusal is counted and pinned per leg, build, arm and base, and is
+       never classified or admitted. Off-ledger edits are not coverage. Inside a five-way plan, an off-ledger base
+       fails the plan. For every excluded name and mint arm, a gate evaluates a control that both builds accept and a
+       probe minting one of the name that both must refuse. Its count is pinned. The processor's raw-context gate
+       follows the same rule, with the same predicate. Positions in D12 classes 1 and 2 exist only for edits inside
+       the inline datum payload, on an input at the script. A read state's input holds exactly the singleton
+       instance token. A spent input holds exactly the token its arm's own kind check requires, the arm being
+       resolved from the description by its redeemer's purpose and constructor index. An action, a destroy and the
+       batch arm require the instance. An owned call and a move require the arm's Holding (its `Holding_<Type>` tag
+       where the contract has several owned types). Any other arm, or one whose constructor resolves to no single kind,
+       gets no own-state position. The spent
+       datum's edit may also be set alike in the script info's datum argument, and, where the arm's continuing
+       output carried that same datum, in that output's payload. The tag under the datum wrapper has no position,
+       and nor does any other place.
+     - **The processor's gate** *(r35, #253)*. The processor's tests run rule 8 too. Each JuLC evaluation is paired
+       with the Aiken evaluation of the same build, identified by the trace option recorded when the test compiled
+       it, never inferred from a program's contents. An evaluation of an unknown build fails the gate. Traces are
+       compared as complete strings. A crossed case is admitted only from the inventory of the generated program and
+       description. The gate takes positions from the same testkit decisions as the legs. A fault in one base is
+       recorded, and the remaining bases still run.
+     - **The renaming** *(r35, F57)*. Its domain is byte strings at value positions of the base pair: the scripts'
+       hashes and policies, and values computed from them (on M3, the governor's approval target, which hashes the
+       purpose). The renaming each arm learns is pinned, so a new learned value fails until reviewed. It is learned from the base pair alone, never from map keys, and must be one-to-one: a value
+       seen renamed two ways, or two values renamed to one, is not learned. It must reproduce the base exactly;
+       otherwise every edit of that arm is untranslated.
+     - **Pairing** *(r35, F54)*. Each edit family edits each build's own base and reads its values from the context
+       it edits. Each build's edit is compared with its own base as a set of changed places (constructor field, list
+       item, map entry named by its renamed key and occurrence, a node's kind, tag or size, an entry added or
+       removed, the order of shared entries). Both sets empty: **vacuous**. It is no edit, is never evaluated and
+       never counts as coverage. One empty, or the two sets not the same places: **untranslated**. Otherwise the two
+       edited contexts must be byte-identical under the renaming. A map keyed by a renamed hash keeps its order
+       where the renaming keeps every pair of keys in order. A map whose base keys are strictly ascending is
+       re-sorted, unless the edit reordered it. Otherwise the renamed key's adjacent entries move to the one place
+       where the new key has the same orientation: ascending, every key before it below and every key after above
+       (unsigned, lexicographic), or the mirror. If there is no such place, or more than one, the edit is
+       untranslated. An untranslated pair is never evaluated, and the gate fails.
+     - **The unpaired set** *(r35, F55, F58)*. A pair that is untranslated only because both edits hold the same
+       entries in another order, in a map where the renamed hash and another key sort on opposite sides, cannot be
+       translated (V602). Membership is computed by that predicate, never listed. Each build evaluates its own edit:
+       JuLC refusing and Aiken accepting stops the milestone. Any other difference, of verdict or of trace, fails
+       the gate. It ends only as a harness fault that is fixed, or as an exact D12 position added by an ADR revision
+       with a direction test, recorded in the exit PR and confirmed by a reviewer independent under rule 7. There is
+       no standing exception outside D12. Equal verdicts are counted, never as rule-8 pairs or as coverage. The set
+       is pinned per leg and build by edit identity (contract, arm, family and changed places), with a count per
+       identity and a digest over every edit by base. One edit leaving while another enters, or moving between
+       bases, fails the pin. Each milestone report prints the set on its own line.
+     - **Verdicts on pairs.** Both accept: equal complete trace lists. Both refuse: the same checks, or an I8
+       crossed case D12 lists. JuLC accepts and Aiken refuses: only at an exact D12 position.
+     - **Coverage** *(r35, F60)*. Every arm must be edited by at least one pair, and every required list under every
+       arm kind. A Unit-redeemer purpose arm is matched by purpose alone only when the description has exactly one
+       handler for that purpose; two such handlers fail the gate. An arm may be excluded only when no context of its
+       script can be accepted by both validators. The reason is a test over the description, so a change voids it,
+       and it needs the review rule 7 gives an equivalent. An excluded arm that is edited fails as stale. The VOTE and
+       PROPOSE arms are never excluded, since §8 relies on this differential for them.
+     - *(r35)* Measured with every base at #253 c30ec0b7: dsl-aiken 122,788 edits, M1/M2 725,459 (4,822 unpaired)
+       and M3 938,945 (464 unpaired untraced, 619 traced), with 18,487 native M3 evaluations. In every build: 0
+       accepted by Aiken alone, 0 untranslated, 0 unpaired differences, and every Aiken-only refusal on a ledger base
+       at an exact D12 position.
   9. **Static allow-list** (r5 as a deny-list; r6 inverted; F34). A test over every function of the support library's ledger-facing modules
      (`instance`, `payout`, `value`, `ledger`, `auth`, `address`, and *r27* `bigmap`) and of the generated modules allows a stdlib call
      only through an **allow-list** (r6: inverted from a deny-list), each entry
@@ -542,12 +599,16 @@ asserts the direction (Aiken refuses, JuLC accepts):
    state and the redeemer (D10's typed decode: an unused field of the wrong type, a trailing field); a Holding, shared
    or arriving object state, a move's destination, a migrate's prior state **(M3, provisional)**. *Reason:* as class 1 for states; for the redeemer, only a
    non-canonical builder reaches it and the canonical form is always available.
-   *(r34, #253 r5)* The own state and a Holding are matched exactly: the spent input at the script info's out-ref, at
-   the own script, holding exactly one own instance (32 bytes) or object (`0x4F`) token of quantity 1. On a contract
-   whose actions mint, its own fungible tokens may sit beside the instance; no other reserved kind may. Any edit
-   inside that datum counts, together with the same edit, at the same path, in the datum of the arm's resolved
-   continuing output, where that datum equals the spent one (an unused field carried through by the method). Nothing
-   else in the context may differ.
+   *(r34, #253 r5; r35, F59)* The own state and a Holding are matched exactly: the spent input at the script info's
+   out-ref, at the own script, holding exactly one own instance (32 bytes) or object (`0x4F`) token of quantity 1. On a
+   contract whose actions mint, its own fungible tokens may sit beside the instance (ADR-0007 D2b), never beside an
+   object token; no other reserved kind may. The datum edits that count include, but are not limited to, an unused
+   field of the wrong type, a trailing field and a field under another constructor: any edit inside that datum
+   counts. It also counts with the same edit, at the same path, in the datum of the arm's resolved continuing output,
+   where the value at that path equals the spent one (an unused field carried through by the method). Nothing else in
+   the context may differ. Each such two-position row has a spent-only twin, which Aiken refuses at the same point
+   (the same failure and trace), so the refusal is the input's typed decode. The output edit only decides whether
+   JuLC refuses at `continues`.
    *(r30, from rule 8 over M3 on #253)* Two more positions, each matched exactly and tested in both directions
    (AikenLegRawI8Test):
    - **a creation's instance state:** on an `ownedInit`/`keyedInit` mint arm whose method reads the instance
@@ -602,7 +663,11 @@ redeemer (reachable, F23; fixed).
   well-typed control that traces the same key on both. *(r32, #262 V1005)* This includes the spent own state under a
   constructor its type does not have, on a transaction that JuLC refuses at the arm's continuing-output check (Armory
   `SetOpen`, Shop `SetTier`: `…: continues`), while Aiken's typed decode refuses untraced. The M4 leg asserts the
-  exact set (10 edits in the traced build, 0 in the default build), each with a well-typed control;
+  exact set, each with a well-typed control. *(r35, #262 V1005, V1012; at b33566de)* None in the default build. In the traced build, the carried
+  family (the spent state's inner constructor 1–5, retagged alike in the continuing output) on seven arms, each at the
+  arm's `continues` check, gives 35 edits. r32 counted 10, on two arms. The spent-only family stays refuse-more in both builds. The crossed case is
+  also evaluated on every M4 arm (the spent state under constructor 1, with the arm's wrong continuing state):
+  58 evaluations over 29 arms per build, pinned in `aiken-m4-crossed.tsv`;
 - *(r13)* **spread lists, against the JVM only** (#231): for a list literal with a spread whose items can fail,
   the JVM's run of the generated Java (receiver-first `prepend`) may report another `require` key than the two
   validators, which agree with each other (JuLC and Aiken both run the items in source order). This is I8's JVM leg
@@ -616,7 +681,13 @@ redeemer (reachable, F23; fixed).
   Pinned by both crossed rows of #238 with well-typed controls (restoring `by` restores equal traces), in both builds;
 - *(r12, M3, provisional)* crossed cases of class 4: a malformed ledger-built purpose value on a transaction JuLC
   refuses later with a key (e.g. `certify: allowed`); Aiken's typed decode refuses first, untraced. Pinned by the five
-  certificate shapes in #244's `certify_certificatesOfEveryShape`, each with a well-typed control;
+  certificate shapes in #244's `certify_certificatesOfEveryShape`, each with a well-typed control *(r35)* Rule 8 applies it only when
+  Aiken refuses untraced and every one of JuLC's traces, compared as a complete string, is one of the arm's own
+  checks, taken from the generated program. For a Unit-redeemer purpose arm, those are its purpose's checks. *(r35,
+  #253 r7, provisional)* The handler's own `require` keys, from the generated program, count as its checks too, as
+  class 3's later keys do (r19): the decode refuses before the handler body runs, so JuLC's later key is not reached
+  (AikenGovernanceDecodeTest, a voter's action id with a field more, JuLC `no abstention`). Another handler's key is not
+  admitted, and each occurrence is pinned with a well-typed control;
 - *(r7)* on a spend whose datum argument and redeemer are both malformed, both refuse untraced but in another order:
   Aiken's validator lowering casts the typed redeemer before the body, so the datum-option check cannot run first
   without making the redeemer's blueprint schema opaque (which I1 refuses);
@@ -710,7 +781,7 @@ the interpreter and both validators refuse).
 | I5 | **One script per contract.** Under `aiken`, the runtime class path and the toolchain output hold exactly one script per `.jsc` contract, the Aiken one, in JuLC's hand-off schema; JuLC's validator for it is neither compiled nor shipped | D3, D6 | `checkPlutusResources`; a test that loads the script through `ValidatorScripts` and compares with `plutus.json`, for a contract with and without `@Params` (loaded with and without params) |
 | I6 | **Off-chain unchanged.** For the same `.jsc`, the clients, the description (except `x-joust.onchain`), the ABI and the transition programs are identical under both backends; description consumers ignore the build record | D2, D6 | a build comparison test over the examples; a consumer test |
 | I7 | **Fail closed.** A missing or wrong compiler, a stdlib hash mismatch, a compiler warning, an unported feature, a `java:` import, a missing or stale binding file, or a compile error stops the build; nothing falls back to JuLC | D1, D3a, D5, D8, D9 | negative build tests per case |
-| I8 | **Same refusal keys and check names.** On well-typed data, in **both** builds (r7), an Aiken refusal's message is the same `require` key the JVM reports (mapping to the same `.jsc` site) *(r22)* whenever JuLC's validator refuses at a `require`; a refusal before any `require` (a validator check, or a library failure such as `MerkleMaps.missing`, which is untraced by design) has no JVM key to match, and there Aiken's trace list equals JuLC's; with traces on, a failing validator check also traces the same name as JuLC's. On ill-typed data where both refuse, only the differences D12 lists are allowed (r4) | D4, D5, D12 | a test per milestone over the examples' refusals |
+| I8 | **Same refusal keys and check names.** On well-typed data, in **both** builds (r7), an Aiken refusal's message is the same `require` key the JVM reports (mapping to the same `.jsc` site) *(r22)* whenever JuLC's validator refuses at a `require`; a refusal before any `require` (a validator check, or a library failure such as `MerkleMaps.missing`, which is untraced by design) has no JVM key to match, and there Aiken's trace list equals JuLC's; with traces on, a failing validator check also traces the same name as JuLC's. On ill-typed data where both refuse, only the differences D12 lists are allowed (r4); *(r35)* where both accept, the complete trace lists are equal | D4, D5, D12 | a test per milestone over the examples' refusals; rule 8's verdicts on pairs and on the unpaired set (D10) |
 | I9 | **Size checked on the deployed script.** The size limits apply to the Aiken script under `aiken` | D7 | the toolchain's over-limit test under `aiken` |
 
 ## 5. Alternatives considered
@@ -996,3 +1067,13 @@ original, check by check, in the PR that ports it.
   translations, sets aside the hash-order-dependent edits as a pinned, one-way unpaired set, compares traces on
   accepted pairs, and gates coverage per arm. D12 class 2 states how the own state and a Holding are matched, with
   the edit carried into the continuing output.
+- **r35** (2026-12-25; Fable's review of r33–r34, F54–F60; #245 r7–r8; #253 r5–r7; #262): rule 8 defines its bases (every
+  jointly accepted context; one per arm in mutation runs), the renaming (domain, one-to-one), non-vacuity and the
+  changed-place comparison, the map forms, orientation, and how an unpaired difference may end (only by a harness fix
+  or an ADR revision). The unpaired pin is by identity and digest, its traces are compared, and excluding an arm needs
+  a review. D12 class 2's matching is worded to F59, and class 4's crossed case covers Unit purpose arms. I8 compares
+  traces on accepted ill-typed pairs. The M4 crossed counts are restated: 35 traced edits on seven arms, and 58 evaluations over 29 arms per build. Class 4's crossed case admits the handler's own `require` keys (provisional). A move's spent Holding
+  is class 2's Holding state. Off-ledger bases are defined: compared on verdicts only, refusals pinned and never
+  admitted, mint proofs gated, and the same rule in the processor gate. Class 1/2 positions are payload-only: on the exact
+  singleton instance token for reads, and on the arm's own token kind for the spent input. A context on which the
+  renaming is not one-to-one is no base (pinned). The processor's gate pairs evaluations by recorded build identity.
