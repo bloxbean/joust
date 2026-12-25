@@ -1015,6 +1015,41 @@ class MilestoneLegTest(unittest.TestCase):
                         self.assertTrue(any('a problem line' in q and 'FAILED UNTRANSLATED' in q for q in p), (m, traced, c, repr(sep), p))
                 self.assertEqual([], self.run_m(m, traced), (m, traced, 'the control'))
 
+    def test_c359_aSplitContractRow_failsAsAMalformedCandidate(self):
+        # #262 r8 C359 (Codex's probe and more): a failing row (mismatches 1) split by U+2028, U+2029, U+0085, &#13; or LF,
+        # after "92 refused;" (the probe) and at other places: after the tag, inside the name, before and inside
+        # "contexts on both validators", inside the count, before "mismatches". The fragments must not drop out of the
+        # rows while the other row stays valid: each candidate fragment fails, and a non-LF boundary fails anyway.
+        for m in ('m3', 'm4'):
+            for traced in (False, True):
+                leg = self.leg_out(m, traced)
+                t = f'[aiken leg {m}]'
+                row = next(x for x in leg.splitlines() if 'Ledger: ' in x)
+                bad = row.replace('mismatches 0', 'mismatches 1')
+                self.assertTrue(any('mismatches on the Aiken leg' in q for q in self.run_m(m, traced, leg=leg.replace(row, bad))))
+                cuts = [bad.index('refused;') + len('refused;'), len(t), bad.index('Ledger') + 3, bad.index(' contexts'),
+                        bad.index('on both'), bad.index('both validators') + 4, bad.index('251') + 1, bad.index(', mismatches')]
+                for sep in ('\u2028', '\u2029', '\u0085', 'CR', '\n'):
+                    for i in cuts:
+                        b = bad[:i] + ('@CR@' if sep == 'CR' else sep) + (bad[i + 1:] if bad[i] == ' ' else bad[i:])
+                        post = (lambda x: x.replace('@CR@', '&#13;')) if sep == 'CR' else None
+                        p = self.run_m(m, traced, leg=leg.replace(row, b), post=post)
+                        self.assertTrue(any('malformed contract row' in q for q in p), (m, traced, repr(sep), i, p))
+                        if sep != '\n':
+                            self.assertTrue(any('a line boundary other than LF' in q for q in p), (m, traced, repr(sep), i, p))
+                # A non-LF boundary fails in a passing line too, in every suite.
+                for c in check.MILESTONE_LEGS[m]['leg'][1] + check.MILESTONE_LEGS[m]['native'][1]:
+                    line = f'{t} something\u2028else\n'
+                    args = ({'leg': leg + line} if c == check.MILESTONE_LEGS[m]['leg'][1][0] else
+                            {'native': self.native_out(m, traced) + line} if c == check.MILESTONE_LEGS[m]['native'][1][0] else {'others': {c: line}})
+                    self.assertTrue(any('a line boundary other than LF' in q and c in q for q in self.run_m(m, traced, **args)), (m, traced, c))
+                # An unknown "<name>:" line under the tag fails; the known kinds pass.
+                self.assertTrue(any('malformed contract row' in q for q in self.run_m(m, traced, leg=leg + f'{t}   Armory: 12 contexts somewhere\n')))
+                known = (f'{t}   JscV2M3MatrixTest: 12 passed, 0 failed, 0 aborted, 0 skipped\n'
+                         f'{t} observations: Observations[started=1441, completed=1441, failed=0]\n'
+                         f'{t}   Steward: 2 contexts the leg cannot translate (compared by the native pass only):\n')
+                self.assertEqual([], self.run_m(m, traced, leg=leg + known), (m, traced, 'the known kinds'))
+
     def test_c355_rawUntranslated_failsInEverySuite_andNoPayloadHidesALine(self):
         # #262 r6 C355 (Codex's probes): a plain UNTRANSLATED line whose payload names RAW UNTRANSLATED is inventoried (and
         # fails); a problem line in the toolchain parity suite fails like one in the four-way or the native suite.

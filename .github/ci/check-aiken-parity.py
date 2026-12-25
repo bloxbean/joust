@@ -642,6 +642,11 @@ EXPECTED_MILESTONE_UNTRANSLATED = {
 }
 
 
+# #262 r8 C359: the line boundaries str.splitlines() knows besides LF (CR, VT, FF, U+001C-U+001E, U+0085, U+2028, U+2029).
+OTHER_LINE_BOUNDARIES = frozenset('\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029')
+assert all(len(('a' + x + 'b').splitlines()) == 2 for x in OTHER_LINE_BOUNDARIES)
+
+
 def milestone_line(out, prefix, pattern, what, problems):
     """#262 C331: the one line of `out` a summary printed once: every line starting with its identifying `prefix` counts
     (another build label, a truncated or a malformed copy too), and that one line must match `pattern` whole; else a
@@ -675,6 +680,11 @@ def check_milestone(root, m, traced):
                 problems.append(f"{task}: {c}: {tests} tests, {failed} failed, {len(skipped)} skipped {skipped}")
             # #262 r7 C356: one set of line boundaries for every scan below (re.M's "\n" and splitlines() differ: U+2028,
             # U+0085, a CR from "&#13;" ...): each suite's output is split once and rejoined with "\n".
+            # r8 C359: a JUnit report's output has no line boundary but LF; any other fails (a fragment of a split problem
+            # line, say "[aiken leg m4]   RAW PRO" + "BLEM: ...", matches nothing below).
+            other = sorted({f'U+{ord(x):04X}' for x in out if x in OTHER_LINE_BOUNDARIES})
+            if other:
+                problems.append(f"{task}: {c}: a line boundary other than LF in its output ({', '.join(other)})")
             outs[c] = '\n'.join(out.splitlines())
     leg_out = outs.get(spec['leg'][1][0], '')
     native_out = outs.get(spec['native'][1][0], '')
@@ -686,7 +696,23 @@ def check_milestone(root, m, traced):
         passed, f, aborted, sk = (int(ran.group(i)) for i in range(1, 5))
         if passed == 0 or f or aborted or sk:
             problems.append(f"{m} four-way tests: {passed} passed, {f} failed, {aborted} aborted, {sk} skipped")
-    rows = re.findall(rf'^\s*{tag}\s+(\w+): (\d+) contexts on both validators \((\d+) accepted, (\d+) refused;.*, mismatches (\d+)\s*$', leg_out, re.M)
+    # #262 r8 C359: the contract rows, and every other "<tag> <name>: ..." line of the four-way suite, by candidate: each
+    # line naming "contexts on both validators", and each line of this tag starting "<name>:", must be a whole line of a
+    # known kind. A row split by a separator (its fragments) so fails instead of dropping out of the rows.
+    row_kinds = (rf'\s*{tag}\s+(\w+): (\d+) contexts on both validators \((\d+) accepted, (\d+) refused;.*, mismatches (\d+)\s*',
+                 rf'\s*{tag}\s+\w+: \d+ passed, \d+ failed, \d+ aborted, \d+ skipped\s*',
+                 rf'\s*{tag}\s+\w+: \d+ contexts the leg cannot translate \(compared by the native pass only\):\s*',
+                 rf'\s*{tag}\s+observations: Observations\[started=\d+, completed=\d+, failed=\d+\]\s*')
+    rows = []
+    for line in leg_out.splitlines():
+        named = re.match(rf'\s*{tag}\s+(\w+):', line)
+        if not ('contexts on both validators' in line or (named and named.group(1) != 'build')):
+            continue   # build: the four-way summary above
+        kind = next(((i, x) for i, x in enumerate(re.fullmatch(k, line) for k in row_kinds) if x), None)
+        if kind is None:
+            problems.append(f"{m}: a malformed contract row or {m} four-way line: {line.strip()[:300]}")
+        elif kind[0] == 0:
+            rows.append(kind[1].groups())
     contexts = sum(int(r[1]) for r in rows)
     if not rows or contexts == 0:
         problems.append(f"no context reached the {m} Aiken leg (no contract row)")
