@@ -692,7 +692,7 @@ class MilestoneLegTest(unittest.TestCase):
                 f'{t} total: 5023 evaluations paired (838 accepted, 4185 refused; 3594 malformed values); refusals with equal whole trace lists'
                 f' 4185 of 4185 (D12 refuse-more 0, I8 exceptions 0); mismatches 0\n')
 
-    def run_m(self, m, traced=False, leg=None, native=None, drop=(), others=None, **kw):
+    def run_m(self, m, traced=False, leg=None, native=None, drop=(), others=None, post=None, **kw):
         spec = check.MILESTONE_LEGS[m]
         with tempfile.TemporaryDirectory() as root:
             for part in ('leg', 'native'):
@@ -710,6 +710,9 @@ class MilestoneLegTest(unittest.TestCase):
                     elif others and c in others:
                         out = others[c]
                     suite(d, 'state.toolchain.' + c, out=out, **({'tests': 3} | (kw.get(c) or {})))
+                    if post:   # #262 r7 C356: the XML text itself altered (a character reference, say)
+                        f = d / f'TEST-org.julclang.state.toolchain.{c}.xml'
+                        f.write_text(post(f.read_text(encoding='utf-8')), encoding='utf-8')
             return check.check_milestone(root, m, traced)[0]
 
     def test_aRun_passes_inEitherBuild(self):
@@ -987,6 +990,30 @@ class MilestoneLegTest(unittest.TestCase):
                 self.assertEqual([], self.run_m(m, traced, leg=leg), (m, traced, 'the control'))
         self.assertEqual([4, 1], check.rule8_classes('D12 class 2: a, b=4, D12 class 1/2: c=1'))
         self.assertIsNone(check.rule8_classes('D12 class 2: a creation, D12 class 2: b=4'))
+
+    def test_c356_everyScan_seesTheSameLines_whateverTheSeparator(self):
+        # #262 r7 C356 (Codex's probe): "progress<sep>[aiken native mN]   FAILED UNTRANSLATED" appended to a suite's output,
+        # the separator U+2028, U+0085, a CR (as the XML reference &#13;, which the parser keeps) or LF. The problem scan
+        # and the UNTRANSLATED inventory must split it alike, so the FAILED line is reported, in every suite.
+        for m in ('m3', 'm4'):
+            for traced in (False, True):
+                n = f'[aiken native {m}]'
+                spec = check.MILESTONE_LEGS[m]
+                for c in spec['leg'][1] + spec['native'][1]:
+                    base = {'leg': self.leg_out(m, traced), 'native': self.native_out(m, traced)}
+                    for sep in ('\n', '\u2028', '\u0085', 'CR'):
+                        line = f'progress{"@CR@" if sep == "CR" else sep}{n}   FAILED UNTRANSLATED\n'
+                        args = dict(base)
+                        if c == spec['leg'][1][0]:
+                            args['leg'] = base['leg'] + line
+                        elif c == spec['native'][1][0]:
+                            args['native'] = base['native'] + line
+                        else:
+                            args['others'] = {c: line}
+                        post = (lambda x: x.replace('@CR@', '&#13;')) if sep == 'CR' else None
+                        p = self.run_m(m, traced, post=post, **args)
+                        self.assertTrue(any('a problem line' in q and 'FAILED UNTRANSLATED' in q for q in p), (m, traced, c, repr(sep), p))
+                self.assertEqual([], self.run_m(m, traced), (m, traced, 'the control'))
 
     def test_c355_rawUntranslated_failsInEverySuite_andNoPayloadHidesALine(self):
         # #262 r6 C355 (Codex's probes): a plain UNTRANSLATED line whose payload names RAW UNTRANSLATED is inventoried (and

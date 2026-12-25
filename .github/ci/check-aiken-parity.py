@@ -673,7 +673,9 @@ def check_milestone(root, m, traced):
             tests, failed, skipped, out = t
             if tests == 0 or failed or skipped:
                 problems.append(f"{task}: {c}: {tests} tests, {failed} failed, {len(skipped)} skipped {skipped}")
-            outs[c] = out
+            # #262 r7 C356: one set of line boundaries for every scan below (re.M's "\n" and splitlines() differ: U+2028,
+            # U+0085, a CR from "&#13;" ...): each suite's output is split once and rejoined with "\n".
+            outs[c] = '\n'.join(out.splitlines())
     leg_out = outs.get(spec['leg'][1][0], '')
     native_out = outs.get(spec['native'][1][0], '')
     build = r'traced \(-Pjoust\.traces\)' if traced else r'default'
