@@ -23,9 +23,10 @@ class LiteralFalseProofTest {
         }
         java.nio.file.Files.createSymbolicLink(root.resolve("lib/l.ak"), root.resolve("lib/a.ak"));
         java.nio.file.Files.createSymbolicLink(root.resolve("linked"), root.resolve("notes"));
-        assertEquals(List.of("<symlink> lib/l.ak", "<symlink> linked", "aiken.toml", "env/default.ak", "lib/a.ak", "notes/deep/n.ak", "validators/v.ak"),
+        assertEquals(List.of("<build/packages>", "<symlink> lib/l.ak", "<symlink> linked", "aiken.toml", "env/default.ak", "lib/a.ak", "notes/deep/n.ak", "validators/v.ak"),
                 List.copyOf(LiteralFalseProof.files(root).keySet()));
         assertThrows(AikenMutationTest.Unprovable.class, () -> LiteralFalseProof.provedReach(LiteralFalseProof.files(root), "f"), "not the pinned project");
+        assertTrue(LiteralFalseProof.files(root).get(LiteralFalseProof.PACKAGES).startsWith("build/packages"), "no stdlib: not the pinned packages");
     }
 
     @Test

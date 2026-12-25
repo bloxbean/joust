@@ -26,7 +26,9 @@ import java.util.stream.Stream;
  *   {@code build/} (Aiken also compiles {@code env/}, #253 r11 C380), must be a pinned one ({@link #SUPPORT_FILES}, and
  *   each built contract's validator, {@code types.ak} and {@code transitions.ak}, {@link #CONTRACT_MODULES}); any other
  *   file, a missing one or a symbolic link anywhere fails the proof. {@code aiken.toml} must be the pinned one
- *   ({@link #PINNED_TOML}), so no field of it can add a source or change what is compiled.</li>
+ *   ({@link #PINNED_TOML}), so no field of it can add a source or change what is compiled; so must {@code aiken.lock}
+ *   ({@link #PINNED_LOCK}). {@code build/packages} holds exactly the pinned {@code packages.toml} and the vendored
+ *   stdlib, by its tree hash (#253 r12 C381: a stdlib module may import a project module; {@link #packagesProblem}).</li>
  *   <li><b>Regions.</b> Each file's code (comments and literal contents blanked, {@link AikenMutationTest#code}) is cut
  *   into its top-level regions at every line that starts with a top-level keyword ({@code use}, {@code fn},
  *   {@code const}, {@code type}, {@code test}, {@code bench}, {@code validator}, after {@code pub}/{@code opaque}):
@@ -123,12 +125,61 @@ final class LiteralFalseProof {
             for (Path f : s.filter(p -> !p.equals(project) && !p.startsWith(build)).toList()) {
                 String rel = project.relativize(f).toString().replace('\\', '/');
                 if (Files.isSymbolicLink(f)) out.put(SYMLINK + rel, "");
-                else if (Files.isRegularFile(f) && (rel.endsWith(".ak") || rel.equals(TOML))) out.put(rel, Files.readString(f, StandardCharsets.UTF_8));
+                else if (Files.isRegularFile(f) && (rel.endsWith(".ak") || rel.equals(TOML) || rel.equals(LOCK))) out.put(rel, Files.readString(f, StandardCharsets.UTF_8));
             }
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+        // #253 r12 C381: build/packages is compiled too (a stdlib module may import a project module): its state is an entry.
+        String packages = packagesProblem(project);
+        out.put(PACKAGES, packages == null ? "ok" : packages);
         return out;
+    }
+
+    /** The entry of {@link #files} for the build's packages: {@code ok}, or why they are not the pinned ones. */
+    static final String PACKAGES = "<build/packages>";
+    static final String LOCK = "aiken.lock";
+
+    /** The generated build/packages/packages.toml, its whole-line comments and blank lines left out ({@link #toml}). */
+    static final String PINNED_PACKAGES_TOML = String.join("\n", "[[packages]]", "name = \"aiken-lang/stdlib\"", "version = \"v3.0.0\"",
+            "source = \"github\"");
+
+    /** The generated aiken.lock, its whole-line comments and blank lines left out ({@link #toml}). */
+    static final String PINNED_LOCK = String.join("\n", "[[requirements]]", "name = \"aiken-lang/stdlib\"", "version = \"v3.0.0\"",
+            "source = \"github\"", "[[packages]]", "name = \"aiken-lang/stdlib\"", "version = \"v3.0.0\"", "requirements = []",
+            "source = \"github\"", "[etags]");
+
+    /**
+     * #253 r12 C381: why {@code project}'s {@code build/packages} is not the pinned one, or null. It holds exactly
+     * {@code packages.toml} (the pinned text) and the stdlib directory, no link, and the stdlib is the vendored one
+     * ({@link org.julclang.state.aiken.AikenProject#checkStdlib}: the tree hash of every file in it, so no module more,
+     * less or changed). Also run before each mutant's build (AikenMutationTest), whose project is a copy of this one.
+     */
+    static String packagesProblem(Path project) {
+        Path dir = project.resolve("build/packages");
+        try {
+            if (Files.isSymbolicLink(project.resolve("build")) || Files.isSymbolicLink(dir) || !Files.isDirectory(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                return "build/packages is not a directory of its own";
+            }
+            var names = new TreeSet<String>();
+            try (Stream<Path> s = Files.list(dir)) {
+                for (Path p : s.toList()) {
+                    if (Files.isSymbolicLink(p)) return "build/packages holds a symbolic link: " + p.getFileName();
+                    names.add(p.getFileName().toString());
+                }
+            }
+            if (!names.equals(new TreeSet<>(List.of("packages.toml", "aiken-lang-stdlib")))) return "build/packages holds " + names + ", not [aiken-lang-stdlib, packages.toml]";
+            if (!Files.isRegularFile(dir.resolve("packages.toml"), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    || !toml(Files.readString(dir.resolve("packages.toml"), StandardCharsets.UTF_8)).equals(PINNED_PACKAGES_TOML)) {
+                return "build/packages/packages.toml is not the pinned one";
+            }
+            org.julclang.state.aiken.AikenProject.checkStdlib(project);
+            return null;
+        } catch (IOException e) {
+            return "build/packages cannot be read: " + e.getMessage();
+        } catch (RuntimeException e) {
+            return "build/packages: " + e.getMessage();
+        }
     }
 
     /** The marker of a symbolic link among {@link #files} (no pinned file starts with it). */
@@ -165,6 +216,8 @@ final class LiteralFalseProof {
             return "the files are not the pinned ones (more " + more + ", missing " + less + ")";
         }
         if (!toml(files.get(TOML)).equals(PINNED_TOML)) return "aiken.toml is not the pinned one: " + toml(files.get(TOML)).replace("\n", " | ");
+        if (!toml(files.get(LOCK)).equals(PINNED_LOCK)) return "aiken.lock is not the pinned one: " + toml(files.get(LOCK)).replace("\n", " | ");
+        if (!"ok".equals(files.get(PACKAGES))) return files.get(PACKAGES);
         return null;
     }
 
@@ -186,6 +239,8 @@ final class LiteralFalseProof {
         for (String f : SUPPORT_FILES) out.add("lib/joust/" + f + ".ak");
         for (String m : CONTRACT_MODULES) out.addAll(contractFiles(m));
         out.add(TOML);
+        out.add(LOCK);
+        out.add(PACKAGES);
         return out;
     }
 

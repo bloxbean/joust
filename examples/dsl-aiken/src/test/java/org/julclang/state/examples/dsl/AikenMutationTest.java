@@ -946,11 +946,49 @@ class AikenMutationTest {
         before.put(effects, "x\n" + files.get(effects));
         probes.put("code before a file's first item", before);
         probes.put("a tracked name between two items (inside a use region)", edit(files, effects, use, use + "is_state_address_of\n"));
+        var lock = new TreeMap<>(files);
+        lock.put(LiteralFalseProof.LOCK, files.get(LiteralFalseProof.LOCK).replace("v3.0.0", "main"));
+        probes.put("r12 a changed aiken.lock", lock);
+        // #253 r12 C381 (Fable's probe): a module in the stdlib's package imports a project module; Coins calls it.
+        String zz = "use cardano/address.{Address}\nuse cardano/assets.{PolicyId}\nuse joust/instance\n\n"
+                + "pub fn dest_true(address: Address, policy: PolicyId) -> Bool {\n  instance.is_state_address_of(address, policy, True)\n}\n";
+        probes.put("r12 a stdlib module importing a project module", packagesProbe(f -> {
+            Files.writeString(f.resolve("build/packages/aiken-lang-stdlib/lib/zz.ak"), zz);
+            Path v = f.resolve(coins);
+            Files.writeString(v, "use zz\n" + Files.readString(v) + "\nfn x(i, policy) {\n  zz.dest_true(i.output.address, policy)\n}\n");
+        }));
+        probes.put("r12 another package beside the stdlib", packagesProbe(f -> {
+            Files.createDirectories(f.resolve("build/packages/other/lib"));
+            Files.writeString(f.resolve("build/packages/other/lib/x.ak"), "pub fn nothing() {\n  True\n}\n");
+        }));
+        probes.put("r12 a changed packages.toml", packagesProbe(f -> Files.writeString(f.resolve("build/packages/packages.toml"),
+                Files.readString(f.resolve("build/packages/packages.toml")) + "\n[[packages]]\nname = \"x/y\"\nversion = \"main\"\nsource = \"github\"\n")));
         for (var p : probes.entrySet()) {
             String why = LiteralFalseProof.reliefProblem(p.getValue());
             System.out.println("[aiken mutants] C367 probe " + p.getKey() + ": " + why);
             assertNotNull(why, p.getKey() + ": no relief");
         }
+    }
+
+    /** The kept project, copied (its build/packages too) and changed by {@code change}, read by {@link LiteralFalseProof#files}. */
+    static Map<String, String> packagesProbe(ProbeChange change) {
+        try {
+            Path dir = Files.createTempDirectory("joust-c381-").resolve("project");
+            try {
+                AikenParityTest.copyProject(PROJECT, dir);
+                assertNull(LiteralFalseProof.packagesProblem(dir), "the copy's packages are the pinned ones");
+                change.apply(dir);
+                return LiteralFalseProof.files(dir);
+            } finally {
+                deleteTree(dir.getParent());
+            }
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    interface ProbeChange {
+        void apply(Path project) throws java.io.IOException;
     }
 
     /** {@code files} with {@code from} replaced by {@code to} in {@code file} (once; it must occur). */
@@ -2841,6 +2879,9 @@ class AikenMutationTest {
             }
         }
         for (var f : m.sources().entrySet()) Files.writeString(dir.resolve(f.getKey()), f.getValue());
+        // #253 r12 C381: the mutant builds on the pinned packages only (the vendored stdlib, by its tree hash).
+        String packages = LiteralFalseProof.packagesProblem(dir);
+        if (packages != null) throw new IllegalStateException("the mutant's project " + dir + ": " + packages);
         // Without -D: a mutant may leave an argument unused (a warning), which is not what is being tested. At the builds'
         // trace level, compact (#230 review round 4, D7): a mutant traces as the validator it replaces (#234 review C3);
         // the traced project's validators name their checks, the default one's do not.
