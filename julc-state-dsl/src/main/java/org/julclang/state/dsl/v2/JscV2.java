@@ -100,6 +100,15 @@ public final class JscV2 {
     }
 
     /**
+     * #253 r7 C-params: the Aiken backend's params entry keys by arm, from a lowering's exported IR ({@code irJson}): each
+     * redeemer word ({@code mint0}, {@code spend1}) whose method reads at least one params field, with the key its entry
+     * decode fails with ({@code #params:<word>.0}). For the differential's D12 class 1 position (the four-way leg).
+     */
+    public static java.util.Map<String, Set<String>> aikenParamsEntryKeys(String irJson) {
+        return AikenEmitter.paramsEntryKeys(IrJson.read(irJson));
+    }
+
+    /**
      * The message a trace raised, of {@code messages}: the longest that the trace is, or ends with after {@code ": "};
      * null when none. D12's matching rule, shared with the JS runtime.
      */

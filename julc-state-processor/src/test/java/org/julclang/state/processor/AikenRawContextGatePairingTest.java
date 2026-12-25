@@ -44,11 +44,72 @@ class AikenRawContextGatePairingTest {
     }
 
     static PlutusData context() {
+        return context(7, 7);
+    }
+
+    /**
+     * A spend of an input holding {@code held}, with the script info's datum argument {@code argument}: ledger-shaped when
+     * they are equal, else off-ledger (a datum argument other than the spent input's datum).
+     */
+    static PlutusData context(int argument, int held) {
         var ref = new TxOutRef(new TxId(new byte[32]), BigInteger.ZERO);
-        PlutusData datum = PlutusData.constr(0, PlutusData.integer(7));
+        PlutusData datum = PlutusData.constr(0, PlutusData.integer(held));
         var own = new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(new byte[28])), Optional.empty()),
                 Value.lovelace(BigInteger.valueOf(2_000_000)), new OutputDatum.OutputDatumInline(datum), Optional.empty());
-        return ScriptContextTestBuilder.spending(ref, datum).redeemer(PlutusData.constr(0)).input(new TxInInfo(ref, own)).output(own).buildPlutusData();
+        return ScriptContextTestBuilder.spending(ref, PlutusData.constr(0, PlutusData.integer(argument))).redeemer(PlutusData.constr(0))
+                .input(new TxInInfo(ref, own)).output(own).buildPlutusData();
+    }
+
+    /** A JuLC and an Aiken program of one quiet build, registered under {@code name}. */
+    static Program[] pair(String name, String julcTrace, String aikenTrace) throws Exception {
+        Program j = accepting(julcTrace), a = accepting(aikenTrace);
+        Path jo = out(false), ao = out(true);
+        AikenRawContextGate.compiled(jo, List.of());
+        AikenRawContextGate.compiled(ao, List.of("-Ajoust.onchain=aiken"));
+        AikenRawContextGate.loaded(j, jo, "t." + name + "Validator");
+        AikenRawContextGate.loaded(a, ao, "t." + name + "Validator");
+        return new Program[]{j, a};
+    }
+
+    static void spend(Program[] p, PlutusData ctx) {
+        AikenRawContextGate.evaluate(p[0], ctx);
+        AikenRawContextGate.evaluate(p[1], ctx);
+    }
+
+    static int[] traceTally() {
+        int[] t = AikenRawContextGate.TRACE_TALLY.getOrDefault(AikenRawContextGatePairingTest.class.getName(), new int[3]);
+        synchronized (t) {
+            return t.clone();
+        }
+    }
+
+    @Test
+    void anOffLedgerBase_neverStandsInForALedgerShapedOne_ofTheSameShape() throws Exception {
+        // #253 r7 C332 (Codex's reproduction): two accepting validators whose traces differ, a dishonest spend (the datum
+        // argument 8, the input holding 7: off-ledger, verdicts only) and then an honest one (7, 7). The honest base has
+        // the same purpose skeleton: it must still be trace-compared, and so fail.
+        Program[] p = pair("Dedup", "check: ok", "check: other");
+        assertDoesNotThrow(() -> spend(p, context(8, 7)), "off-ledger: verdicts only");
+        var e = assertThrows(AssertionError.class, () -> spend(p, context(7, 7)));
+        assertTrue(e.getMessage().contains("[base]: both accept with different complete trace lists"), e.getMessage());
+    }
+
+    @Test
+    void bothOrders_checkEachExactBaseOnce() throws Exception {
+        // #253 r7 C332: either order, each exact base counted once in its kind (ledger-shaped, off-ledger), and the same
+        // base again not at all.
+        for (boolean dishonestFirst : new boolean[]{true, false}) {
+            Program[] p = pair("Order" + dishonestFirst, "check: ok", "check: ok");
+            int[] before = traceTally();
+            PlutusData off = context(8, 7), on = context(7, 7);
+            spend(p, dishonestFirst ? off : on);
+            spend(p, dishonestFirst ? on : off);
+            spend(p, on);
+            spend(p, off);
+            int[] after = traceTally();
+            assertEquals(1, after[0] - before[0], "ledger-shaped bases, dishonest first: " + dishonestFirst);
+            assertEquals(1, after[1] - before[1], "off-ledger bases, dishonest first: " + dishonestFirst);
+        }
     }
 
     @Test

@@ -99,6 +99,16 @@ public final class RawKindCases {
         add(out, "P4 a Hero arm on a Hero's Holding", "Guild", spend(3, held, holding(0)), true);
         add(out, "P4' an Item arm on an Item's Holding", "Guild", spend(5, held, holding(1)), true);
         add(out, "N4'' an instance-kind arm on a Hero's Holding", "Guild", spend(0, held, holding(0)), false);
+        // #253 r7 C339 (the coordinator's reversal): Guild's moves (ownedAction with policies.into): 4 transfer (Hero), 6
+        // carry (Item) spend the moved object's Holding (D12 class 2: both arms check it, JuLC's isObjectToken(id) with the
+        // Holding_<Type> tag and cast, Aiken's `expect held: Holding`), under the moved type's tag; never an instance's token
+        // or another type's Holding. The destination is resolved apart (C340, P9/N9).
+        add(out, "P8a a Hero's Holding on the Hero move (transfer)", "Guild", spend(4, held, holding(0)), true);
+        add(out, "P8b an Item's Holding on the Item move (carry)", "Guild", spend(6, held, holding(1)), true);
+        add(out, "N8a an Item's Holding on the Hero move (transfer)", "Guild", spend(4, held, holding(1)), false);
+        add(out, "N8b a Hero's Holding on the Item move (carry)", "Guild", spend(6, held, holding(0)), false);
+        add(out, "N8c an instance token on the Hero move's spent input", "Guild", spend(4, instance, STATE), false);
+        add(out, "N8d an instance token on the Item move's spent input", "Guild", spend(6, instance, STATE), false);
         // Keys (keyed types): 2 use (keyedAction), 5 leave (keyedRetire), 4 free (keyedRemove): no own-state position.
         add(out, "N5 an instance-only input on a keyedAction arm", "Keys", spend(2, instance, STATE), false);
         add(out, "N5' an instance-only input on a keyedRetire arm", "Keys", spend(5, instance, STATE), false);
@@ -113,7 +123,60 @@ public final class RawKindCases {
         add(out, "N7d the instance on the CancelIntent arm", "Pool", spend(5, instance, STATE), false);
         // A redeemer constructor no call resolves to: no kind.
         add(out, "N6 an instance-only input under an unresolved redeemer", "Bank", spend(9, instance, STATE), false);
+        // #253 r7 C340: Guild's Hero move (transfer, 4) to instance INTO: the destination is the input both validators select
+        // (exactly one INTO token at the state address, spent with Admit (1, the Hero's @Admits) naming the moved object).
+        Value dest = lovelace().merge(token(INTO, 1));
+        PlutusData admit = PlutusData.constr(1, PlutusData.bytes(OBJECT)), setOpen = PlutusData.constr(0),
+                admitItem = PlutusData.constr(2, PlutusData.bytes(OBJECT)), otherObject = PlutusData.constr(1, PlutusData.bytes(other()));
+        addAt(out, "P9a the move's destination", "Guild", move(new Dest(dest, admit, true)), 1, true);
+        addAt(out, "N9a a decoy before it (the INTO token, no admit)", "Guild", move(new Dest(dest, setOpen, true), new Dest(dest, admit, true)), 1, false);
+        addAt(out, "P9b the destination after the decoy", "Guild", move(new Dest(dest, setOpen, true), new Dest(dest, admit, true)), 2, true);
+        addAt(out, "N9b the INTO token at quantity 2", "Guild", move(new Dest(lovelace().merge(token(INTO, 2)), admit, true)), 1, false);
+        addAt(out, "N9c an admit for the other type (AdmitItem)", "Guild", move(new Dest(dest, admitItem, true)), 1, false);
+        addAt(out, "N9d an admit naming another object", "Guild", move(new Dest(dest, otherObject, true)), 1, false);
+        addAt(out, "N9e the INTO token at another address", "Guild", move(new Dest(dest, admit, false)), 1, false);
+        addAt(out, "P9c the first of two qualifying inputs", "Guild", move(new Dest(dest, admit, true), new Dest(dest, admit, true)), 1, true);
+        addAt(out, "N9f the second of two qualifying inputs", "Guild", move(new Dest(dest, admit, true), new Dest(dest, admit, true)), 2, false);
         return out;
+    }
+
+    /** #253 r7 C340: the instance a move's redeemer names (field 0). */
+    public static final byte[] INTO = StateHarness.fill(32, 0x12);
+
+    private static byte[] other() {
+        byte[] b = StateHarness.fill(29, 0x23);
+        b[0] = 0x4F;
+        return b;
+    }
+
+    /** An input after the spent one: its value, its spend redeemer, and whether it sits at the state address (else a key's). */
+    record Dest(Value value, PlutusData redeemer, boolean stateAddress) { }
+
+    /**
+     * #253 r7 C340: Guild's transfer (spend 4, a Hero move): input 0 the moved object (one OBJECT token, Holding_Hero), the
+     * redeemer naming {@link #INTO}, then {@code dests} in order, each with its redeemer in the redeemer map.
+     */
+    public static PlutusData move(Dest... dests) {
+        var at = new Address(new Credential.ScriptCredential(new ScriptHash(OWN)), Optional.empty());
+        var key = new Address(new Credential.PubKeyCredential(new org.julclang.ledger.PubKeyHash(StateHarness.fill(28, 0x0A))), Optional.empty());
+        var ref = new TxOutRef(new TxId(StateHarness.fill(32, 0x05)), BigInteger.ZERO);
+        PlutusData held = holding(0);
+        var b = ScriptContextTestBuilder.spending(ref, held).redeemer(PlutusData.constr(4, PlutusData.bytes(INTO)))
+                .input(new TxInInfo(ref, new TxOut(at, lovelace().merge(token(OBJECT, 1)), new OutputDatum.OutputDatumInline(held), Optional.empty())));
+        for (int i = 0; i < dests.length; i++) {
+            var r = new TxOutRef(new TxId(StateHarness.fill(32, 0x06 + i)), BigInteger.ZERO);
+            b = b.input(new TxInInfo(r, new TxOut(dests[i].stateAddress() ? at : key, dests[i].value(), new OutputDatum.OutputDatumInline(STATE), Optional.empty())))
+                    .redeemerEntry(new org.julclang.ledger.ScriptPurpose.Spending(r), dests[i].redeemer());
+        }
+        return b.output(new TxOut(at, lovelace().merge(token(OBJECT, 1)), new OutputDatum.OutputDatumInline(held), Optional.empty())).buildPlutusData();
+    }
+
+    /** A case of the payload-field family at input {@code at} only (the inner family edits the spent input alone). */
+    private static void addAt(List<Case> out, String name, String contract, PlutusData ctx, int at, boolean position) {
+        RawContexts.Variant field = RawContexts.variants(ctx).stream()
+                .filter(v -> v.name().startsWith("inputs " + at + ": resolved datum field replaced by")).findFirst()
+                .orElseThrow(() -> new AssertionError(name + ": no field variant at input " + at));
+        out.add(new Case(name, contract, ctx, field, position));
     }
 
     private static void add(List<Case> out, String name, String contract, PlutusData ctx, boolean position) {
@@ -134,6 +197,12 @@ public final class RawKindCases {
     public static List<String> mismatches(Function<String, JsonNode> descriptions, Judge judge) {
         return mismatches(descriptions, judge, c -> true);
     }
+
+    /**
+     * #253 r7 C340: the cases whose edit is at the spent input (input 0): every case but the move-destination ones (P9, N9),
+     * for an entry point that judges the spent datum alone (the ill-typed vectors' typed decode).
+     */
+    public static final java.util.function.Predicate<Case> SPENT_INPUT = c -> !c.variant().name().matches("^inputs [1-9]\\d*:.*");
 
     /** The same over the cases {@code which} keeps (an entry point judging one family only: {@link #FIELD}). */
     public static List<String> mismatches(Function<String, JsonNode> descriptions, Judge judge, java.util.function.Predicate<Case> which) {

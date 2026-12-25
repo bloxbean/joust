@@ -41,6 +41,14 @@ final class AikenRawContextGate {
     private static final Set<Program> AIKEN = Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
     private static final Set<Program> JULC = Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
     private static final Set<String> DONE = ConcurrentHashMap.newKeySet();
+    /** #253 r7 C332: a program's identity for {@link #DONE}: a number per program object, never reused. */
+    private static final Map<Program, Integer> IDS = Collections.synchronizedMap(new IdentityHashMap<>());
+
+    private static int id(Program p) {
+        synchronized (IDS) {
+            return IDS.computeIfAbsent(p, k -> IDS.size());
+        }
+    }
     /** Per test class: arms edited, edits, equal verdicts, refused by Aiken alone in a refuse-more class. */
     static final Map<String, int[]> TALLY = new ConcurrentHashMap<>();
 
@@ -56,6 +64,9 @@ final class AikenRawContextGate {
     /** #253 r6: each class output's trace setting, recorded when the test compiled it ({@link #compiled}). */
     private static final Map<Path, Boolean> TRACED = new ConcurrentHashMap<>();
 
+    /** #253 r7 (2a): each build's Aiken emitted directory ({@code -Ajoust.aiken.emitted}: the generated {@code lib/**.ak}). */
+    private static final Map<Path, Path> EMITTED = new ConcurrentHashMap<>();
+
     /** #253 r6: the pairs formed (JuLC, Aiken), for the gate's own regression. */
     static final List<Program[]> PAIRS = Collections.synchronizedList(new ArrayList<>());
 
@@ -67,6 +78,9 @@ final class AikenRawContextGate {
         boolean traced = false;
         for (String o : options) if (o.startsWith("-Ajoust.traces=")) traced = Boolean.parseBoolean(o.substring("-Ajoust.traces=".length()));
         TRACED.put(out.toAbsolutePath().normalize(), traced);
+        for (String o : options) {
+            if (o.startsWith("-Ajoust.aiken.emitted=")) EMITTED.put(out.toAbsolutePath().normalize(), Path.of(o.substring("-Ajoust.aiken.emitted=".length())));
+        }
     }
 
     /** A registered program's trace mode, or null when its build identity is unknown. */
@@ -135,8 +149,70 @@ final class AikenRawContextGate {
      * {@code RawI8.exception} with the arm's inventory and the complete trace lists.
      */
     static String crossed(RawContexts.Variant v, PlutusData ctx, Program julc, PlutusData params, String klass, List<String> aikenTraces, List<String> julcTraces) {
-        var p = crossedPosition(v, ctx, description(julc), params, klass);
-        return p == null ? null : org.julclang.state.testkit.RawI8.exception(p, inventory(julc, ctx), aikenTraces, julcTraces);
+        return crossed(v, ctx, julc, null, params, klass, aikenTraces, julcTraces);
+    }
+
+    /**
+     * The same, with the Aiken program of the pair ({@code aiken}, null: none): #253 r7 (2a, pending ADR r35 review) its
+     * generated purpose handler's own require keys ({@link #handlerKeys}) join the inventory for class 4's crossed case.
+     */
+    static String crossed(RawContexts.Variant v, PlutusData ctx, Program julc, Program aiken, PlutusData params, String klass,
+                          List<String> aikenTraces, List<String> julcTraces) {
+        var d = description(julc);
+        var p = crossedPosition(v, ctx, d, params, klass);
+        if (p == null) return null;
+        var inv = inventory(julc, ctx);
+        if ("4".equals(p.klass()) && aiken != null) inv = inv.withHandlerKeys(handlerKeys(aiken, d, p.word()), org.julclang.state.testkit.RawI8.strings(julc));
+        return org.julclang.state.testkit.RawI8.exception(p, inv, aikenTraces, julcTraces);
+    }
+
+    /**
+     * #253 r7 (2a, pending ADR r35 review): the require keys of the purpose handler the arm {@code word} runs ({@code vote0}:
+     * the description's handler for the purpose and index, {@code x-joust.purposes}), from the generated program: the
+     * {@code fail @"..."} messages inside its function ({@code pub fn <name>(}, the method's name or its snake case) in the
+     * Aiken build's emitted sources ({@code -Ajoust.aiken.emitted}, {@code lib/**.ak}). The function found more than once, or
+     * not at all, or no emitted directory: none (fail closed).
+     */
+    static Set<String> handlerKeys(Program aiken, com.fasterxml.jackson.databind.JsonNode d, String word) {
+        Origin o = ORIGIN.get(aiken);
+        Path emitted = o == null ? null : EMITTED.get(o.out().toAbsolutePath().normalize());
+        if (emitted == null || d == null || word == null || !Files.isDirectory(emitted)) return Set.of();
+        String pw = word.replaceAll("\\d+$", ""), index = word.substring(pw.length());
+        String dp = pw.equals("certify") ? "publish" : pw;
+        String name = null;
+        int handlers = 0;
+        for (var h : d.path("x-joust").path("purposes")) {
+            var rd = h.path("redeemer");
+            if (!rd.path("purpose").asText().equals(dp)) continue;
+            handlers++;
+            if (rd.path("index").asText().equals(index)) name = h.path("name").asText(null);
+        }
+        if (name == null || handlers == 0) return Set.of();
+        String snake = name.replaceAll("([a-z0-9])([A-Z])", "$1_$2").toLowerCase(java.util.Locale.ROOT);
+        var fn = java.util.regex.Pattern.compile("(?m)^pub fn (" + java.util.regex.Pattern.quote(name) + "|" + java.util.regex.Pattern.quote(snake) + ")\\(");
+        var end = java.util.regex.Pattern.compile("(?m)^(?:pub |///|fn |type |const |validator |test |use )");
+        var fail = java.util.regex.Pattern.compile("fail @\"((?:[^\"\\\\]|\\\\.)*)\"");
+        String body = null;
+        int found = 0;
+        try (var files = Files.walk(emitted)) {
+            for (Path f : files.filter(x -> x.toString().endsWith(".ak")).sorted().toList()) {
+                String text = Files.readString(f);
+                var m = fn.matcher(text);
+                while (m.find()) {
+                    found++;
+                    var e = end.matcher(text);
+                    int stop = e.find(m.end()) ? e.start() : text.length();
+                    body = text.substring(m.start(), stop);
+                }
+            }
+        } catch (java.io.IOException e) {
+            return Set.of();
+        }
+        if (found != 1) return Set.of();
+        var keys = new java.util.LinkedHashSet<String>();
+        var m = fail.matcher(body);
+        while (m.find()) keys.add(m.group(1).replace("\\\"", "\"").replace("\\\\", "\\"));
+        return keys;
     }
 
     /** The position {@link #crossed} admits a both-refuse difference at, on the arm {@code d} names (null: none). */
@@ -219,23 +295,6 @@ final class AikenRawContextGate {
         return c != null ? c : "?";
     }
 
-    /** The shape of {@code d}: constructor tags, lists and maps empty or not (their first element's shape), leaves kinds. */
-    static String skeleton(PlutusData d) {
-        return switch (d) {
-            case PlutusData.ConstrData c -> {
-                var sb = new StringBuilder("C").append(c.tag()).append('(');
-                for (PlutusData f : c.fields()) sb.append(skeleton(f)).append(',');
-                yield sb.append(')').toString();
-            }
-            case PlutusData.ListData l -> l.items().isEmpty() ? "L0" : "L[" + skeleton(l.items().get(0)) + "]";
-            case PlutusData.MapData m -> m.entries().isEmpty() ? "M0"
-                    : "M[" + skeleton(m.entries().get(0).key()) + ":" + skeleton(m.entries().get(0).value()) + "]";
-            case PlutusData.IntData x -> "i";
-            case PlutusData.BytesData x -> "b";
-            default -> "?";
-        };
-    }
-
     static String arm(PlutusData ctx) {
         var sc = (PlutusData.ConstrData) ctx;
         PlutusData r = sc.fields().get(1);
@@ -248,13 +307,11 @@ final class AikenRawContextGate {
     private static void gate(Program julc, Program aiken, PlutusData params, PlutusData ctx) {
         String test = testClass();
         String arm = arm(ctx);
-        // Once per pair, params and arm: params decide which checks run (a governor's script credential hashes the script
-        // info, a key's signature does not; review r3 C15 went unreached when only the first params of an arm were edited).
-        // And per shape of the purpose's argument (#244 Fable r5 V112: Staked's propose was edited only on its first
-        // accepted proposal, an InfoAction, so a treasury withdrawal's map was never edited): constructors by tag, lists
-        // and maps empty or not.
-        String shape = skeleton(((PlutusData.ConstrData) ctx).fields().get(2));
-        if (!DONE.add(System.identityHashCode(julc) + "/" + System.identityHashCode(aiken) + " " + Objects.hashCode(params) + " " + arm + " " + shape)) return;
+        // #253 r7 C332 (the coordinator's ruling): once per exact base and params (their full digests), scoped to the
+        // reporting class and the program pair (by identity, never a hash code). A coarser key (the purpose's skeleton) let
+        // an off-ledger base stand in for a ledger-shaped one of the same shape, which then escaped trace comparison.
+        String paramsKey = params == null ? "-" : org.julclang.state.testkit.DataKey.digest(params);
+        if (!DONE.add(test + " " + id(julc) + "/" + id(aiken) + " " + paramsKey + " " + org.julclang.state.testkit.DataKey.digest(ctx))) return;
         int[] t = TALLY.computeIfAbsent(test, k -> new int[7]);
         var problems = new ArrayList<String>();
         int edits = 0, equal = 0, refuseMore = 0, aikenAccepts = 0, unclassified = 0;   // #265 C191: both directions counted
@@ -296,7 +353,11 @@ final class AikenRawContextGate {
                 equal++;
                 // #253 r6 (#262 C324): equal verdicts need equal complete ordered trace lists, accepted or refused.
                 String d = traces ? traceDifference(jr, ar) : null;
-                String x = d == null || j ? null : crossed(v, ctx, julc, params, refuseMoreClass(v, ctx, julc, params), ar.traces(), jr.traces());
+                String x = d == null || j ? null : crossed(v, ctx, julc, aiken, params, refuseMoreClass(v, ctx, julc, params), ar.traces(), jr.traces());
+                if (x != null && x.endsWith(org.julclang.state.testkit.RawI8.HANDLER_REQUIRE)) {
+                    // #253 r7 (2a, pending ADR r35 review): a crossed case through the handler's own require: pinned per occurrence.
+                    CROSSED_REQUIRE.add(String.join("\t", test.replaceAll(".*\\.", ""), build, arm, base, v.list() + ": " + v.name(), String.valueOf(jr.traces())));
+                }
                 if (x != null) {
                     crossedCases++;
                     synchronized (tt) {
@@ -494,6 +555,28 @@ final class AikenRawContextGate {
         return shape != null ? shape : org.julclang.state.testkit.LedgerShape.offLedger(description(julc), ctx);
     }
 
+    /**
+     * #253 r7 (2a, pending ADR r35 review): every crossed case admitted through a purpose handler's own require key, one row
+     * per occurrence: test, build, arm, the base's digest, the edit, JuLC's traces. Pinned exactly (a multiset) in
+     * {@code aiken-gate-crossed-require.tsv}.
+     */
+    static final List<String> CROSSED_REQUIRE = Collections.synchronizedList(new ArrayList<>());
+
+    /** The pinned rows of {@code test} (simple name) in the pin file {@code resource}. */
+    static List<String> pins(String resource, String test) {
+        try (var in = AikenRawContextGate.class.getResourceAsStream(resource)) {
+            if (in == null) throw new AssertionError("no " + resource + " on the test class path");
+            var out = new ArrayList<String>();
+            for (String line : new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+                if (line.isBlank() || line.startsWith("#")) continue;
+                if (line.startsWith(test + "\t")) out.add(line);
+            }
+            return out;
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
     /** #253 r6: the crossed cases admitted (RawI8.exception), for the report. */
     static final List<String> CROSSED = Collections.synchronizedList(new ArrayList<>());
 
@@ -591,6 +674,15 @@ final class AikenRawContextGate {
             }
             rows.forEach(x -> System.out.println("[aiken raw]   OFF-LEDGER REFUSAL PIN\t" + x));
             failures.addAll(offLedgerRefusalProblems(simple, rows, offLedgerRefusalPins(simple)));
+            // #253 r7 (2a, pending ADR r35 review): class 4's crossed cases through a handler's require, every occurrence pinned.
+            List<String> required;
+            synchronized (CROSSED_REQUIRE) {
+                required = CROSSED_REQUIRE.stream().filter(x -> x.startsWith(simple + "\t")).sorted().toList();
+            }
+            required.forEach(x -> System.out.println("[aiken raw]   CROSSED REQUIRE PIN\t" + x));
+            for (String p0 : offLedgerRefusalProblems(simple, required, pins("/aiken-gate-crossed-require.tsv", simple))) {
+                failures.add(p0.replace(": off-ledger refusal ", ": crossed case through a handler's require "));
+            }
             if (!failures.isEmpty()) {
                 throw new AssertionError("ADR-0026 D10 rule 8 (raw contexts): " + failures.size() + " problems\n  " + String.join("\n  ", failures));
             }

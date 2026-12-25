@@ -23,23 +23,48 @@ class AikenLegGeneratedRawOrderTest {
 
     @Test
     void theGeneratedProgramsClassification_holdsBeforeAndAfterTheOtherRule8Classes() {
+        // #253 r7 C342: each invocation must discover and run every test its class declares (the intervening classes'
+        // included), each succeeding; a skip or an abort fails where the Aiken compiler is required. Without it (not
+        // required), the generated class aborting is the one reason to skip, and only when nothing else failed.
         var failures = new ArrayList<String>();
-        long ran = run(List.of(AikenLegGeneratedRawTest.class), failures, "first");
-        for (Class<?> c : OTHERS) run(List.of(c), failures, "between");
-        ran += run(List.of(AikenLegGeneratedRawTest.class), failures, "after the others");
+        var aborted = new ArrayList<String>();
+        run(AikenLegGeneratedRawTest.class, failures, aborted, "first");
+        for (Class<?> c : OTHERS) run(c, failures, aborted, "between");
+        run(AikenLegGeneratedRawTest.class, failures, aborted, "after the others");
         assertEquals(List.of(), failures, "AikenLegGeneratedRawTest before and after the other rule-8 classes, in one JVM");
-        org.junit.jupiter.api.Assumptions.assumeTrue(ran > 0, "the generated programs did not build here (no Aiken compiler)");
+        if (AikenTestCompiler.REQUIRED) {
+            assertEquals(List.of(), aborted, "-Pjoust.aiken.required: no invocation may skip or abort");
+        } else {
+            org.junit.jupiter.api.Assumptions.assumeTrue(aborted.isEmpty(), "the generated programs did not build here (no Aiken compiler): " + aborted);
+        }
     }
 
-    /** Runs {@code classes} in this JVM; their failures into {@code failures}; the tests that succeeded. */
-    static long run(List<Class<?>> classes, List<String> failures, String when) {
-        var request = LauncherDiscoveryRequestBuilder.request();
-        for (Class<?> c : classes) request.selectors(selectClass(c));
+    /** The {@code @Test} methods {@code c} declares: what one invocation of it must discover and run. */
+    static long declared(Class<?> c) {
+        return java.util.Arrays.stream(c.getDeclaredMethods()).filter(m -> m.isAnnotationPresent(Test.class)).count();
+    }
+
+    /**
+     * Runs {@code c} alone in this JVM: its failures into {@code failures} (a test failed, a container failed, fewer or more
+     * tests discovered than it declares, or fewer succeeding); its skips and aborts (tests and containers) into
+     * {@code aborted}.
+     */
+    static void run(Class<?> c, List<String> failures, List<String> aborted, String when) {
+        var request = LauncherDiscoveryRequestBuilder.request().selectors(selectClass(c));
         var summary = new SummaryGeneratingListener();
         LauncherFactory.create().execute(request.build(), summary);
         var s = summary.getSummary();
-        s.getFailures().forEach(f -> failures.add(when + ": " + f.getTestIdentifier().getDisplayName() + ": " + f.getException()));
-        if (s.getContainersFailedCount() > 0 && s.getFailures().isEmpty()) failures.add(when + ": a container failed in " + classes);
-        return s.getTestsSucceededCount();
+        String who = when + " " + c.getSimpleName();
+        s.getFailures().forEach(f -> failures.add(who + ": " + f.getTestIdentifier().getDisplayName() + ": " + f.getException()));
+        if (s.getContainersFailedCount() > 0 && s.getFailures().isEmpty()) failures.add(who + ": a container failed");
+        long skippedOrAborted = s.getTestsSkippedCount() + s.getTestsAbortedCount() + s.getContainersSkippedCount() + s.getContainersAbortedCount();
+        if (skippedOrAborted > 0) {
+            aborted.add(who + ": " + s.getTestsSkippedCount() + " tests skipped, " + s.getTestsAbortedCount() + " aborted, "
+                    + s.getContainersSkippedCount() + " containers skipped, " + s.getContainersAbortedCount() + " aborted");
+            return;
+        }
+        long expected = declared(c);
+        if (expected == 0 || s.getTestsFoundCount() != expected) failures.add(who + ": " + s.getTestsFoundCount() + " tests discovered, " + expected + " declared");
+        if (s.getTestsSucceededCount() != expected) failures.add(who + ": " + s.getTestsSucceededCount() + " of " + expected + " tests succeeded");
     }
 }

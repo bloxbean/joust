@@ -222,6 +222,27 @@ class M1VectorsAikenTest {
         assertEquals(2, counts.c()[0], counts.toString());
     }
 
+    /**
+     * #253 r7 (the coordinator's ruling (c) on C338): the same calls with a 28-byte argument equal to no script hash. The
+     * own-policy argument's contexts are no rule-8 base (the renaming is not one to one on them: C338, b'); these are
+     * translatable bases of the same arm, whose edits keep the arm's kill evidence (the byte guards of bytes.byte_at, the
+     * payout requires). The own-policy test stays, as #234 C5's.
+     */
+    @Test
+    void vectors_pickAtTheSameIndices_anArgumentEqualToNoScriptHash() {
+        var counts = new Counts();
+        var live = vectors.live(vs(), BigInteger.ZERO);
+        byte[] arg = new byte[28];
+        for (int i = 0; i < arg.length; i++) arg[i] = (byte) (0x3C + 7 * i);
+        assertFalse(java.util.Arrays.equals(arg, vectors.policy()), "the argument is not the Aiken policy");
+        assertFalse(java.util.Arrays.equals(arg, AikenLegs.julcPolicy(VectorsClient.SPEC)), "the argument is not the JuLC policy");
+        for (BigInteger i : List.of(n(0), n(27))) {
+            action(vectors, live, new VectorsValidator.Pick(arg, i), () -> new Step<>(Vectors.pick(vs(), arg, i), JulcList.empty()),
+                    M1VectorsAikenTest::off, null, null, counts);
+        }
+        assertEquals(2, counts.c()[0], counts.toString());
+    }
+
     @Test
     void vectors_integerSigns() {
         var counts = new Counts();

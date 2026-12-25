@@ -24,6 +24,34 @@ class RawKindTest {
         assertTrue(bad.isEmpty(), String.join("\n", bad));
     }
 
+    /**
+     * #253 r7 C341 (#272): the exact-context reconstruction keeps every untouched constructor of the base. Codex's case: a
+     * Guild SPEND #3 base (levelUp, a Hero's Holding) under outer constructor 5; an edit that retags the Holding and the
+     * datum argument and also sets the outer constructor to 0 is no position. The retag alone, the outer tag kept (wide
+     * tags too), still is.
+     */
+    @Test
+    void anUnrelatedOuterTagChange_isNoPosition_theReconstructionKeepsTheBasesConstructors() {
+        var d = RawKindCases.descriptions(DIR).apply("Guild");
+        var held = org.julclang.ledger.Value.lovelace(java.math.BigInteger.valueOf(2_000_000))
+                .merge(org.julclang.ledger.Value.singleton(new org.julclang.ledger.PolicyId(RawKindCases.OWN),
+                        new org.julclang.ledger.TokenName(RawKindCases.OBJECT), java.math.BigInteger.ONE));
+        var plain = (org.julclang.core.PlutusData.ConstrData) RawKindCases.spend(3, held, RawKindCases.holding(0));
+        for (java.math.BigInteger outer : java.util.List.of(java.math.BigInteger.valueOf(5), java.math.BigInteger.TWO.pow(40))) {
+            var base = new org.julclang.core.PlutusData.ConstrData(outer, plain.fields());
+            var arm = RawArm.of(d, null, base, null);
+            RawContexts.Variant inner = RawContextsExtra.variants(base).stream()
+                    .filter(v -> v.name().equals("inputs 0: resolved datum inner constructor 2 (the spent input only)")).findFirst().orElseThrow();
+            assertNotNull(RawPositions.datum(inner, base, arm, LedgerShape.Mintable.of(d)), "the retag alone, outer constructor " + outer);
+            RawContexts.Variant outerToo = new RawContexts.Variant(inner.list(), inner.name(), (c, k) -> {
+                var e = (org.julclang.core.PlutusData.ConstrData) inner.edit().apply(c, k);
+                return new org.julclang.core.PlutusData.ConstrData(java.math.BigInteger.ZERO, e.fields());
+            });
+            assertNull(RawPositions.datum(outerToo, base, arm, LedgerShape.Mintable.of(d)), "the outer constructor changed too: " + outer);
+            assertNotNull(RawInner.whyNot(outerToo, base, arm, 0, LedgerShape.Mintable.of(d)));
+        }
+    }
+
     /** The arm's spent kind, from the description's call under the redeemer's purpose and constructor index. */
     @Test
     void theSpentKind_byTheRedeemersCall_neverWiderThanItsKind() throws Exception {
@@ -39,6 +67,14 @@ class RawKindTest {
         assertEquals(0, arm.apply("Guild", 3).holdingTag(), "levelUp: Holding_Hero");
         assertEquals(1, arm.apply("Guild", 5).holdingTag(), "enchant: Holding_Item");
         assertEquals(1, arm.apply("Guild", 8).holdingTag(), "scrap: Holding_Item");
+        // #253 r7 C339 (reversed): the real moves (ownedAction with policies.into, as DescriptionWriter emits them) spend the
+        // moved type's Holding; the destination stays the arm's own resolution (into, intoAt).
+        assertEquals("Holding", arm.apply("Guild", 4).spentKind(), "transfer: a move spends a Hero's Holding");
+        assertEquals(0, arm.apply("Guild", 4).holdingTag(), "transfer: Holding_Hero");
+        assertEquals("Holding", arm.apply("Guild", 6).spentKind(), "carry: a move spends an Item's Holding");
+        assertEquals(1, arm.apply("Guild", 6).holdingTag(), "carry: Holding_Item");
+        assertTrue(arm.apply("Guild", 4).into(), "transfer: the destination resolved apart");
+        assertTrue(arm.apply("Guild", 6).into(), "carry: the destination resolved apart");
         for (int keyed : new int[] {1, 2, 4, 5, 6}) assertNull(arm.apply("Keys", keyed).spentKind(), "Keys " + keyed + ": a keyed call");
         assertNull(arm.apply("Bank", 9).spentKind(), "no call under the constructor");
         assertEquals("own state", arm.apply("Pool", 3).spentKind(), "the batch arm (x-joust.intents.batch, Batch)");

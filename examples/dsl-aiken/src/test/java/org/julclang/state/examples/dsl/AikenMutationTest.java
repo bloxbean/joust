@@ -574,6 +574,8 @@ class AikenMutationTest {
             });
             stillborn.forEach(s -> System.out.println("[aiken mutants]   did not compile: " + s));
             System.out.println("[aiken mutants] untranslated: " + MUTANT_UNTRANSLATED.size() + " contexts skipped in the baseline and mutant runs (retarget refuses them)");
+            System.out.println("[aiken mutants] non-injective bases: " + MUTANT_NON_INJECTIVE.get()
+                    + " contexts skipped in the mutant runs (C338: no rule-8 base; never a broken run)");
             MUTANT_UNTRANSLATED.forEach(s -> System.out.println("[aiken mutants]   untranslated " + s));
             broken.forEach(s -> System.out.println("[aiken mutants]   BROKEN RUN: " + s));
             assertEquals(List.of(), stillborn, "every mutant compiles");
@@ -908,6 +910,39 @@ class AikenMutationTest {
                 "\npub fn z(xs, p) { list.any(xs, fn(a) { let g = instance.is_state_address_of\n g(a, p, True) }) }\n\n// ---- tests"));
         assertNotEquals(modules.get("objects"), valued.get("objects"));
         assertFalse(libraryForwardsStaked(valued), "is_state_address_of bound to a local by another library function");
+        // #253 r7 C336 (Codex's probe): in effects.mint_matches (whose by_action parameter is a local of that name), a local
+        // named is_state_address_of bound to the qualified function and called with True. The forwarding proof fails (a
+        // qualified value reference), and the caller analysis reaches mint_matches (so a contract naming it is no
+        // literal-False caller).
+        var probe = new LinkedHashMap<>(modules);
+        probe.put("effects", modules.get("effects").replace("  let minted = instance.ledger_tokens_data(self.mint, policy)\n",
+                "  let is_state_address_of = instance.is_state_address_of\n  expect [i, ..] = self.inputs\n"
+                        + "  expect is_state_address_of(i.output.address, policy, True)\n  let minted = instance.ledger_tokens_data(self.mint, policy)\n"));
+        assertNotEquals(modules.get("effects"), probe.get("effects"));
+        assertFalse(libraryForwardsStaked(probe), "Codex's probe: is_state_address_of bound to a same-name local and called with True");
+        var probeReaching = reachingAcross(probe, "instance", "is_staked_state_address");
+        assertTrue(probeReaching.contains("effects.mint_matches"), "the caller analysis follows the qualified value: " + probeReaching);
+        assertFalse(reaching.contains("effects.mint_matches"), "the kept library's mint_matches does not reach the target: " + reaching);
+        for (String c : LITERAL_FALSE_CONTRACTS) {
+            String v = read(PROJECT.resolve("validators/" + AikenParityTest.module(c) + ".ak")), t = read(PROJECT.resolve(transitionsFile(c)));
+            if ((v + t).contains("effects.mint_matches(")) {
+                assertFalse(onlyByActionFalse(probeReaching, "is_staked_state_address", v, t), c + ": calls the probed mint_matches");
+            }
+        }
+        // The same-name local stays a local: mint_matches' by_action parameter (an Int) is no reference to effects.by_action,
+        // and the probe's local after its binding is none either; the qualified value is.
+        String mm = functionBodies(probe.get("effects")).get("mint_matches");
+        assertEquals(List.of(false), references(mm.substring(mm.indexOf('(')), "is_state_address_of", "effects", "instance", imports(probe.get("effects"))));
+        // A local's scope is its block: a nested fn's parameter, or a let in an inner block, shadows only there.
+        var none = imports("");
+        assertEquals(List.of(true), references("(x) -> Bool { list.any(x, fn(f) { f(1) }) && f(2) }", "f", "m", "m", none));
+        assertEquals(List.of(false), references("(x) -> Bool { let y = { let f = 1\n f } && g(f) }", "f", "m", "m", none));
+        assertEquals(List.of(), references("(f: Int) -> Bool { f == 1 }", "f", "m", "m", none), "the definition's own parameter");
+        assertEquals(List.of(true, false), references("(x) -> Bool { i.f(1) && list.any(x, i.f) && j.f }", "f", "m", "n",
+                imports("use joust/n as i\nuse joust/k as j")), "through the alias only, called and as a value");
+        assertEquals(List.of(true), references("(x) -> Bool { f(1) }", "f", "m", "n", imports("use joust/n.{f}")), "imported unqualified");
+        String km = functionBodies(modules.get("effects")).get("mint_matches");
+        assertEquals(List.of(), references(km.substring(km.indexOf('(')), "by_action", "effects", "effects", imports(modules.get("effects"))));
         for (String c : LITERAL_FALSE_CONTRACTS) {
             String v = read(PROJECT.resolve("validators/" + AikenParityTest.module(c) + ".ak")), t = read(PROJECT.resolve(transitionsFile(c)));
             assertFalse(onlyByActionFalse(reaching, "is_staked_state_address", v + "\nfn x(a, p) { let f = instance.is_state_address_of\n f(a, p, True) }", t),
@@ -1060,6 +1095,8 @@ class AikenMutationTest {
                 broken.add(m.id() + " on " + c + ": a context the retargeting refuses: " + skip);
             }
             sink.translationErrors().forEach(x -> broken.add(m.id() + " on " + c + ": a translation failed: " + x));
+            // #253 r7 C338 (b'): the contexts no rule-8 base the run skipped (no edit, no slot taken): counted, never broken.
+            MUTANT_NON_INJECTIVE.addAndGet(sink.nonInjective().get());
             // #234 r13 C194: the observer's own failures too, whatever the verdicts (never explained by a difference).
             sink.observerErrors().forEach(x -> broken.add(m.id() + " on " + c + ": the observer failed: " + x));
             // r15: an observation that did not complete, whether or not its failure could be recorded.
@@ -1108,6 +1145,9 @@ class AikenMutationTest {
 
     /** The contexts the retargeting refused in mutant runs (#234 r11 C185): each a broken run, reported at the run's end. */
     static final List<String> MUTANT_UNTRANSLATED = java.util.Collections.synchronizedList(new ArrayList<>());
+
+    /** #253 r7 C338 (b'): the jointly accepted contexts no rule-8 base the mutant runs skipped (no edit, no slot; never a broken run). */
+    static final java.util.concurrent.atomic.AtomicLong MUTANT_NON_INJECTIVE = new java.util.concurrent.atomic.AtomicLong();
 
     /** The suffix of a trace kill's contract ({@link #kill}). */
     static final String TRACE = " (trace)";
@@ -1598,19 +1638,99 @@ class AikenMutationTest {
         }
         if (target != 2) return false;
         // The forwarding functions are only defined and called, never referenced as values (a function binding one of them
-        // to a local, or passing it, could reach the target with any flag), wherever the name is not a local of the body.
-        for (String name : List.of("is_state_address_of", "by_action")) {
-            for (String text : modules.values()) {
-                for (var e : functionBodies(text).entrySet()) {
-                    String body = e.getValue();
-                    if (!e.getKey().equals(name) && AikenReach.bindsLocal(body.substring(body.indexOf('(')), name)) continue;
-                    long all = Pattern.compile("(?<![\\w])" + name + "(?![\\w])").matcher(body).results().count();
-                    long calls = Pattern.compile("(?<![\\w])" + name + "\\s*\\(").matcher(body).results().count();
-                    if (all != calls) return false;
+        // to a local, or passing it, could reach the target with any flag). #253 r7 C336: resolved per occurrence
+        // ({@link #references}): a qualified reference through the module's alias is the function whatever the body binds; an
+        // unqualified one is a local where a binder of the name is in scope before it, else the function. Every reference to
+        // the function must be a call.
+        for (var f : Map.of("is_state_address_of", "instance", "by_action", "effects").entrySet()) {
+            for (var m : modules.entrySet()) {
+                Imports im = imports(m.getValue());
+                for (String body : functionBodies(m.getValue()).values()) {
+                    if (references(body.substring(body.indexOf('(')), f.getKey(), m.getKey(), f.getValue(), im).contains(false)) return false;
                 }
             }
         }
         return true;
+    }
+
+    /** #253 r7 C336: the end of the block {@code from} is in: its closing brace's index (the text's length if none). */
+    static int blockEnd(String body, int from) {
+        int depth = 0;
+        for (int i = from; i < body.length(); i++) {
+            char c = body.charAt(i);
+            if (c == '{') depth++;
+            else if (c == '}' && depth-- == 0) return i;
+        }
+        return body.length();
+    }
+
+    /** #253 r7 C336: a module's imports of the support library: alias to module, and a name imported unqualified to its module. */
+    record Imports(Map<String, String> aliases, Map<String, String> unqualified) { }
+
+    static Imports imports(String text) {
+        var aliases = new java.util.HashMap<String, String>();
+        var unqualified = new java.util.HashMap<String, String>();
+        Matcher u = Pattern.compile("(?m)^use\\s+joust/(\\w+)(?:\\.\\{([^}]*)\\})?(?:\\s+as\\s+(\\w+))?").matcher(text);
+        while (u.find()) {
+            aliases.put(u.group(3) != null ? u.group(3) : u.group(1), u.group(1));
+            if (u.group(2) != null) {
+                for (String n : u.group(2).split(",")) {
+                    String[] w = n.strip().split("\\s+as\\s+");
+                    if (!w[0].isEmpty() && Character.isLowerCase(w[0].charAt(0))) unqualified.put(w.length > 1 ? w[1].strip() : w[0].strip(), u.group(1));
+                }
+            }
+        }
+        return new Imports(aliases, unqualified);
+    }
+
+    /**
+     * #253 r7 C336: the occurrences of {@code name} in {@code body} (a definition's text from its parameter list, in module
+     * {@code own} with imports {@code im}) that refer to the function {@code target.name}, each as whether it is a call.
+     * Per occurrence: through an alias of {@code target} ({@code instance.f}; its own name unless an import rebinds it), the function, called or a value, whatever the
+     * body binds; after another qualifier, a field (none); unqualified, a binder ({@code let f =}, {@code expect f =}, a
+     * parameter of the definition or of a nested {@code fn}) is none, and so is any occurrence after a binder of the name
+     * (a local: its value, if a function's, was named where it was bound); else the function, where {@code own} is
+     * {@code target} or imports it unqualified.
+     */
+    static List<Boolean> references(String body, String name, String own, String target, Imports im) {
+        String q = Pattern.quote(name);
+        var binders = new java.util.ArrayList<int[]>();   // {the binder's position, its scope's start, its scope's end}
+        Matcher let = Pattern.compile("(?<![\\w.])(?:let|expect)\\s+(" + q + ")\\s*[:=]").matcher(body);
+        // A let's scope: to the end of the block it is in.
+        while (let.find()) binders.add(new int[]{let.start(1), let.start(1), blockEnd(body, let.start(1))});
+        Matcher header = Pattern.compile("(?:\\A\\s*|(?<![\\w.])fn\\s*\\w*\\s*)\\(([^)]*)\\)").matcher(body);
+        while (header.find()) {
+            // The definition's own parameters: the whole body; a nested fn's: its body's block.
+            int open = body.indexOf('{', header.end());
+            int end = header.start() == 0 ? body.length() : open < 0 ? header.end() : blockEnd(body, open + 1);
+            Matcher p = Pattern.compile("(?:^|,)\\s*(?:[a-z_]\\w*\\s+)?(" + q + ")\\s*(?=:|,|$)").matcher(header.group(1));
+            while (p.find()) binders.add(new int[]{header.start(1) + p.start(1), header.start(), end});
+        }
+        var out = new java.util.ArrayList<Boolean>();
+        Matcher o = Pattern.compile("(?<![\\w])" + q + "(?![\\w])").matcher(body);
+        while (o.find()) {
+            int at = o.start();
+            if (binders.stream().anyMatch(b -> b[0] == at)) continue;
+            int i = at - 1;
+            while (i >= 0 && Character.isWhitespace(body.charAt(i))) i--;
+            boolean ref;
+            if (i >= 0 && body.charAt(i) == '.' && !(i > 0 && body.charAt(i - 1) == '.')) {
+                int e = i - 1;
+                while (e >= 0 && Character.isWhitespace(body.charAt(e))) e--;
+                int b = e;
+                while (b >= 0 && (Character.isLetterOrDigit(body.charAt(b)) || body.charAt(b) == '_')) b--;
+                // An alias of the target, or the target's own name where no import rebinds it (over-approximating: safe).
+                String qualifier = body.substring(b + 1, e + 1);
+                ref = target.equals(im.aliases().get(qualifier)) || qualifier.equals(target) && !im.aliases().containsKey(qualifier);
+            } else {
+                ref = binders.stream().noneMatch(b -> b[1] <= at && at < b[2]) && (own.equals(target) || target.equals(im.unqualified().get(name)));
+            }
+            if (!ref) continue;
+            int j = o.end();
+            while (j < body.length() && Character.isWhitespace(body.charAt(j))) j++;
+            out.add(j < body.length() && body.charAt(j) == '(');
+        }
+        return out;
     }
 
     /** #253 r6 C210: {@code instance.is_state_address_of}, normalized: the staked arm is the target's one call. */
@@ -1658,6 +1778,8 @@ class AikenMutationTest {
     static java.util.Set<String> reachingAcross(Map<String, String> modules, String module, String fn) {
         var bodies = new LinkedHashMap<String, Map<String, String>>();
         modules.forEach((m, text) -> bodies.put(m, functionBodies(text)));
+        var imports = new LinkedHashMap<String, Imports>();
+        modules.forEach((m, text) -> imports.put(m, imports(text)));
         var out = new java.util.LinkedHashSet<String>(List.of(module + "." + fn));
         boolean grew = true;
         while (grew) {
@@ -1666,11 +1788,12 @@ class AikenMutationTest {
                 for (var e : mod.getValue().entrySet()) {
                     String q = mod.getKey() + "." + e.getKey();
                     if (out.contains(q)) continue;
-                    String body = e.getValue().substring(e.getValue().indexOf('(') + 1);
+                    // #253 r7 C336: per occurrence ({@link #references}), called or a value, through an alias, an unqualified
+                    // import or the own module, a same-name local excepted where it is in scope.
+                    String body = e.getValue().substring(e.getValue().indexOf('('));
                     boolean calls = out.stream().anyMatch(f -> {
                         String m = f.substring(0, f.indexOf('.')), name = f.substring(f.indexOf('.') + 1);
-                        return Pattern.compile("(?<![\\w.])" + Pattern.quote(f) + "\\(").matcher(body).find()
-                                || m.equals(mod.getKey()) && Pattern.compile("(?<![\\w.])" + Pattern.quote(name) + "\\(").matcher(body).find();
+                        return !references(body, name, mod.getKey(), m, imports.get(mod.getKey())).isEmpty();
                     });
                     if (calls) {
                         out.add(q);

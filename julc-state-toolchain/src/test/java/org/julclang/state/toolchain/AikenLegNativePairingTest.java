@@ -55,6 +55,31 @@ class AikenLegNativePairingTest {
     }
 
     @Test
+    void anExplicitlyScopedRefusal_pairsOnlyAtItsEntry_aDownstreamTraceIsAMismatch() {
+        // #253 r7 C333 (Codex's substitution): TallyV2's class-2 adoption cases. The JuLC run accepts inside the scope, the
+        // native build refuses: untraced, the scope's refuse-more; with a downstream trace ("adopt: datumOk"), a mismatch.
+        String scope = "D12 class 2: a migrate's prior state of the wrong shape (TallyV1, mode an enum of tag 2)";
+        var j = honest();
+        var a = honest();
+        j.get(1).put("accepted", true);
+        j.get(1).put("refuseMore", scope);
+        a.get(1).put("refuseMore", scope);
+        var tally = new TreeMap<String, int[]>();
+        assertEquals(List.of(), AikenLegM3NativeTest.pair(Map.of(TEST, j), Map.of(TEST, a), tally));
+        assertEquals(1, tally.get("StakedVault")[4], "the untraced refusal is the scope's refuse-more");
+        a.get(1).put("traces", List.of("adopt: datumOk"));
+        var problems = pair(j, a);
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("refuses what the JuLC build accepts"), problems.toString());
+        // The four-way leg's decision is the same predicate: untraced only, and only under a D12 class.
+        assertTrue(AikenLeg.scopedRefusal(scope, List.of()));
+        assertFalse(AikenLeg.scopedRefusal(scope, List.of("adopt: datumOk")));
+        assertFalse(AikenLeg.scopedRefusal("D12 class 1/2: a read state", List.of("#read:spend0.1")), "an explicit scope names no read");
+        assertFalse(AikenLeg.scopedRefusal("a stated refusal", List.of()), "not a D12 class");
+        assertFalse(AikenLeg.scopedRefusal(null, List.of()));
+    }
+
+    @Test
     void acceptedPairs_compareTheirTraceLists() {
         // #253 V612: two accepting evaluations pair only with the same trace list (I8); the same list pairs.
         var j = honest();

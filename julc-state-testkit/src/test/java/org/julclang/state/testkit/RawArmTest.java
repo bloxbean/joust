@@ -112,6 +112,41 @@ class RawArmTest {
                 "two tokens of the previous policy");
         assertNull(RawArm.of(j, PlutusData.constr(0, PlutusData.constr(0, PlutusData.bytes(ORACLE), PlutusData.bytes(ORACLE_ID))),
                 ctx.apply(prior, honest), null).migrated(), "a params field that is not a policy's bytes");
+        // #253 r7 (2b): the prior's payment credential as both validators read it (AikenMigrationEvaluationTest's
+        // credentialsOfEveryShape: "priorOk script, extra field" is accepted by both): a ScriptCredential with an extra field
+        // is the prior; a key credential (with or without one), another tag, or a hash that is not bytes is not.
+        PlutusData base = ctx.apply(prior, honest);
+        java.util.function.Function<PlutusData, PlutusData> cred = c -> withInputCredential(base, 0, c);
+        assertEquals(prior.toPlutusData(), RawArm.of(j, params, cred.apply(PlutusData.constr(1, PlutusData.bytes(ORACLE), PlutusData.integer(0))), null).migrated(),
+                "a script credential with an extra field");
+        assertEquals(0, RawArm.of(j, params, cred.apply(PlutusData.constr(1, PlutusData.bytes(ORACLE), PlutusData.integer(0))), null).migratedAt());
+        assertNull(RawArm.of(j, params, cred.apply(PlutusData.constr(0, PlutusData.bytes(ORACLE))), null).migrated(), "a key credential");
+        assertNull(RawArm.of(j, params, cred.apply(PlutusData.constr(0, PlutusData.bytes(ORACLE), PlutusData.integer(0))), null).migrated(),
+                "a key credential with an extra field");
+        assertNull(RawArm.of(j, params, cred.apply(PlutusData.constr(2, PlutusData.bytes(ORACLE))), null).migrated(), "another tag");
+        assertNull(RawArm.of(j, params, cred.apply(PlutusData.constr(1, PlutusData.integer(7))), null).migrated(), "a hash that is not bytes");
+        assertNull(RawArm.of(j, params, cred.apply(PlutusData.constr(1, PlutusData.bytes(GOV), PlutusData.integer(0))), null).migrated(),
+                "another script, with an extra field");
+    }
+
+    /** {@code ctx} with input {@code at}'s resolved address's payment credential replaced by {@code credential}. */
+    static PlutusData withInputCredential(PlutusData ctx, int at, PlutusData credential) {
+        var sc = (PlutusData.ConstrData) ctx;
+        var info = (PlutusData.ConstrData) sc.fields().get(0);
+        var ins = new java.util.ArrayList<>(((PlutusData.ListData) info.fields().get(0)).items());
+        var in = (PlutusData.ConstrData) ins.get(at);
+        var out = (PlutusData.ConstrData) in.fields().get(1);
+        var addr = (PlutusData.ConstrData) out.fields().get(0);
+        var af = new java.util.ArrayList<>(addr.fields());
+        af.set(0, credential);
+        var of = new java.util.ArrayList<>(out.fields());
+        of.set(0, new PlutusData.ConstrData(addr.constructorTag(), af));
+        ins.set(at, new PlutusData.ConstrData(in.constructorTag(), List.of(in.fields().get(0), new PlutusData.ConstrData(out.constructorTag(), of))));
+        var fs = new java.util.ArrayList<>(info.fields());
+        fs.set(0, new PlutusData.ListData(ins));
+        var scf = new java.util.ArrayList<>(sc.fields());
+        scf.set(0, new PlutusData.ConstrData(info.constructorTag(), fs));
+        return new PlutusData.ConstrData(sc.constructorTag(), scf);
     }
 
     @Test

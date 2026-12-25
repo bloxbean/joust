@@ -60,6 +60,13 @@ MUTATION_START = re.compile(r'\[aiken mutants\] \d+ mutants\b(?!:)')
 # pinned list, the one file both runs read.
 DEFERRED_SURVIVOR = re.compile(r'^\s*\[aiken mutants\]   SURVIVED: (.*) \(deferred: pinned M3-only, (.*)\)\s*$', re.M)
 PINNED_M3 = 'examples/dsl-aiken/src/test/resources/pinned-m3-only-mutants.tsv'
+# #253 r7 C338 (b', the coordinator's ruling): the jointly accepted contexts that are no rule-8 base (the renaming not one
+# to one over the base pair's byte strings), on their own line with one pin row each, exactly the pinned set of the build;
+# a mutation run counts the ones it skipped on its own line (never a broken run).
+NON_INJECTIVE = re.compile(r'^\s*\[aiken parity\] non-injective bases: (\d+) jointly accepted contexts no rule-8 base', re.M)
+NON_INJECTIVE_PIN = re.compile(r'^\s*\[aiken parity\]   NON-INJECTIVE PIN\t(.*?)\s*$', re.M)
+MUTANT_NON_INJECTIVE = re.compile(r'^\s*\[aiken mutants\] non-injective bases: (\d+) contexts skipped in the mutant runs', re.M)
+PINNED_NON_INJECTIVE = 'examples/dsl-aiken/src/test/resources/aiken-raw-non-injective.tsv'
 
 
 def pinned_m3(root):
@@ -245,6 +252,30 @@ def check_untranslated(out, who):
     return problems
 
 
+def check_non_injective(root, out, traced):
+    """#253 r7 C338 (b'): the line of the contexts no rule-8 base is there once, its count is its rows', and the rows are
+    exactly the pinned set of this build (a new one fails until reviewed; a pinned one not seen fails)."""
+    found = NON_INJECTIVE.findall(out)
+    if len(found) != 1:
+        return [f"rule 8: {len(found)} non-injective lines ([aiken parity] non-injective bases:), not one"], "non-injective bases: no line"
+    rows = NON_INJECTIVE_PIN.findall(out)
+    problems = []
+    if int(found[0]) != len(rows):
+        problems.append(f"rule 8: {found[0]} non-injective bases counted, {len(rows)} pin rows listed")
+    if len(set(rows)) != len(rows):
+        problems.append("rule 8: a non-injective pin row listed twice")
+    build = 'traced' if traced else 'default'
+    try:
+        with open(os.path.join(root, PINNED_NON_INJECTIVE)) as f:
+            text = f.read()
+    except OSError:
+        return problems + [f"rule 8: no {PINNED_NON_INJECTIVE}"], "non-injective bases: no pins"
+    pinned = {l for l in text.splitlines() if l.strip() and not l.startswith('#') and l.startswith(f'dsl-aiken\t{build}\t')}
+    problems += [f"rule 8: a non-injective base not pinned: {r}" for r in sorted(set(rows) - pinned)]
+    problems += [f"rule 8: a pinned non-injective base not seen: {r}" for r in sorted(pinned - set(rows))]
+    return problems, f"{len(rows)} non-injective contexts no base ({len(set(rows) & pinned)} pinned)"
+
+
 def check_parity(root, traced=False, mutants=True, m2=False, m1=False):
     """The problems of examples:dsl-aiken's run, and a one-line summary. With m1 (#245 r7 C232), the M1 mutants alone: the
     mutation test ran and passed in scope M1, and only the M2-only checks (M1_MAY_SKIP) skipped."""
@@ -291,6 +322,9 @@ def check_parity(root, traced=False, mutants=True, m2=False, m1=False):
     problems += raw_problems
     summary += "; " + raw_summary
     problems += check_untranslated(out, 'parity')
+    ni_problems, ni_summary = check_non_injective(root, out, traced)
+    problems += ni_problems
+    summary += "; " + ni_summary
     r9 = RULE9.search(out)
     if not r9:
         problems.append("rule 9: the reader allow-list's line is missing")
@@ -325,6 +359,12 @@ def check_parity(root, traced=False, mutants=True, m2=False, m1=False):
             if broken:
                 problems.append(f"mutants: {broken} broken runs")
             problems += check_untranslated(out, 'mutants')
+            # #253 r7 C338 (b'): the mutant runs' skipped contexts no rule-8 base, on their own line, exactly once.
+            skipped_ni = MUTANT_NON_INJECTIVE.findall(out)
+            if len(skipped_ni) != 1:
+                problems.append(f"mutants: {len(skipped_ni)} non-injective lines ([aiken mutants] non-injective bases:), not one")
+            else:
+                summary += f"; mutants: {skipped_ni[0]} non-injective contexts skipped"
             # #234 r12 C191: the mutation baseline's own skips, gated before any mutant ran, are in the report too.
             # #234 r13 C195: exactly one baseline summary (a second could hide the first's skips, or carry its own).
             bases = BASELINE_UNTRANSLATED.findall(out)
@@ -545,11 +585,56 @@ def check_leg(root):
 EXPECTED_UNDESCRIBED_M3 = ['StakedVault WITHDRAW #1']
 UNDESCRIBED = re.compile(r'^\s*\[aiken native m3\] C218 UNDESCRIBED CONSTRUCTOR\t(.+?)\s*$', re.M)
 UNDESCRIBED_COUNT = re.compile(r'^\s*\[aiken native m3\] C218: rule-8 vectors on (\d+) stakeSelf arms .*, (\d+) undescribed constructors\s*$', re.M)
+ARM_LINE = re.compile(r'^\s*\[aiken native m3\] C218 ARM\t(.+?)\t(-?\d+)\s*$', re.M)
+M3_DESCRIPTIONS = 'examples/dsl-aiken-m3/build/classes/java/main/META-INF/joust'
+
+
+def described_arms(description):
+    """#253 r7 C335: every arm a description names (RawCoverage.allArms, independently): each creation's, action's and
+    purpose handler's redeemer (publish as CERTIFY), and every Lifecycle (MINT) and Calls (SPEND) constructor."""
+    x = description['x-joust']
+
+    def arm(r):
+        p = r['purpose']
+        return ('CERTIFY' if p == 'publish' else p.upper()) + ' #' + str(r['index'])
+
+    out = set()
+    for k in ('creations', 'actions', 'purposes'):
+        for c in x.get(k, []):
+            out.add(arm(c['redeemer']))
+    validator = x['validator']
+    if x.get('package') and '.' not in validator:
+        validator = x['package'] + '.' + validator
+    life = description['definitions'].get(validator + '.Lifecycle')
+    if life is None:
+        raise ValueError(f"no Lifecycle definition for {validator}")
+    for k in life['anyOf']:
+        out.add('MINT #' + str(k['index']))
+    calls = description['definitions'].get(validator + '.Calls')
+    for k in (calls or {}).get('anyOf', []):
+        out.add('SPEND #' + str(k['index']))
+    return out
+
+
+def stake_self_arms(directory):
+    """#253 r7 C335: the arms of every description in directory whose x-joust.stakeSelf is true, as '<contract> <arm>'."""
+    import json
+    out = set()
+    for f in sorted(glob.glob(os.path.join(directory, '*.json'))):
+        with open(f, encoding='utf-8') as fh:
+            d = json.load(fh)
+        if d.get('x-joust', {}).get('stakeSelf') is True:
+            contract = os.path.basename(f)[:-len('.json')].rsplit('.', 1)[-1]
+            out.update(contract + ' ' + a for a in described_arms(d))
+    return out
+
+
 NATIVE_TOTAL = re.compile(r'^\s*\[aiken native m3\] total: (\d+) evaluations paired .*; mismatches (\d+)\s*$', re.M)
 
 
-def check_m3_native(directory):
-    """The problems of one aikenLegM3NativeTest run (its result directory), and a one-line summary."""
+def check_m3_native(directory, descriptions=None):
+    """The problems of one aikenLegM3NativeTest run (its result directory), and a one-line summary. #253 r7 C335: the
+    replay's arms are exactly the stakeSelf descriptions' (descriptions: their directory), each with a positive count."""
     try:
         s = suites(directory)
     except ValueError as e:
@@ -574,9 +659,47 @@ def check_m3_native(directory):
         problems.append(f"C218: {counts[0][0]} stakeSelf arms, {counts[0][1]} undescribed constructors counted, {len(listed)} listed")
     if sorted(listed) != sorted(EXPECTED_UNDESCRIBED_M3):
         problems.append(f"C218: the undescribed constructors {sorted(listed)} are not exactly the reviewed {sorted(EXPECTED_UNDESCRIBED_M3)}")
+    arms = ARM_LINE.findall(out)
+    names = [a for a, _ in arms]
+    if len(names) != len(set(names)):
+        problems.append(f"C335: an arm listed twice: {sorted(a for a in set(names) if names.count(a) > 1)}")
+    for a, n in arms:
+        if int(n) <= 0:
+            problems.append(f"C335: {a} has {n} eligible rule-8 vectors (a positive count is required)")
+    if len(counts) == 1 and int(counts[0][0]) != len(names):
+        problems.append(f"C335: the summary counts {counts[0][0]} stakeSelf arms, {len(names)} are listed")
+    try:
+        expected = stake_self_arms(descriptions) if descriptions and os.path.isdir(descriptions) else None
+    except (ValueError, KeyError, OSError) as e:
+        expected, problems = None, problems + [f"C335: the stakeSelf descriptions in {descriptions} cannot be read: {e}"]
+    if expected is None:
+        if not any(p.startswith('C335: the stakeSelf descriptions') for p in problems):
+            problems.append(f"C335: no stakeSelf descriptions at {descriptions} (the expected arms are read from them)")
+    elif not expected:
+        problems.append(f"C335: no stakeSelf description arm in {descriptions}")
+    elif set(names) != expected:
+        problems.append(f"C335: the replay's arms are not exactly the stakeSelf descriptions': missing {sorted(expected - set(names))},"
+                        f" not described {sorted(set(names) - expected)}")
     return problems, (f"aikenLegM3NativeTest: {tests} tests, {failed} failed, {len(skipped)} skipped; "
                       + (f"{totals[0][0]} evaluations paired, {totals[0][1]} mismatches; " if len(totals) == 1 else "")
-                      + f"undescribed constructors {sorted(listed)}")
+                      + f"{len(names)} stakeSelf arms; undescribed constructors {sorted(listed)}")
+
+
+def check_junit(directory, cls, expected):
+    """#253 r7 C342: one Gradle invocation's report of class cls (simple or qualified name): present once, exactly
+    `expected` tests, none failed or skipped."""
+    try:
+        s = suites(directory)
+    except ValueError as e:
+        return [str(e)], f"{cls}: ambiguous reports"
+    hits = [k for k in s if k == cls or simple(k) == cls]
+    if len(hits) != 1:
+        return [f"{cls}: {len(hits)} reports in {directory}, not one"], f"{cls}: no report"
+    tests, failed, skipped, _ = s[hits[0]]
+    problems = []
+    if tests != expected or failed or skipped:
+        problems.append(f"{cls}: {tests} tests ({expected} expected), {failed} failed, {len(skipped)} skipped")
+    return problems, f"{cls}: {tests} tests, {failed} failed, {len(skipped)} skipped"
 
 
 def check_milestone_exit(root):
@@ -601,11 +724,15 @@ def main(argv):
         problems, summary = check_leg(root)
     elif '--five-way' in argv:
         problems, summary = check_five_way(root)
+    elif '--junit' in argv:
+        i = argv.index('--junit')
+        problems, summary = check_junit(argv[i + 1], argv[i + 2], int(argv[i + 3]))
     elif '--m3-native' in argv:
         i = argv.index('--m3-native')
         d = argv[i + 1] if i + 1 < len(argv) and not argv[i + 1].startswith('--') else os.path.join(
             root, 'julc-state-toolchain/build/test-results/aikenLegM3NativeTest')
-        problems, summary = check_m3_native(d)
+        descriptions = argv[argv.index('--descriptions') + 1] if '--descriptions' in argv else os.path.join(root, M3_DESCRIPTIONS)
+        problems, summary = check_m3_native(d, descriptions)
     else:
         if '--m1' in argv and ('--m2' in argv or '--no-mutants' in argv):
             print("::error::--m1 is the M1 mutants alone: not with --m2 or --no-mutants")

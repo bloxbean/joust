@@ -70,6 +70,15 @@ public final class RawCoverage {
     }
 
     /**
+     * #253 r7 C335: the arm ({@code "<PURPOSE> #i"}) an observed arm of {@code purpose} whose redeemer is no constructor
+     * stands for: the description's one handler of that purpose, its redeemer Unit; else null (as {@link #problems} reads it).
+     */
+    public static String unitHandler(String descriptionJson, String purpose) {
+        List<String> hs = purposeHandlers(descriptionJson).getOrDefault(purpose, List.of());
+        return hs.size() == 1 && hs.get(0).endsWith(" unit") ? hs.get(0).substring(0, hs.get(0).length() - " unit".length()) : null;
+    }
+
+    /**
      * #253 r5 (the coordinator's ruling): the edited arms, an arm whose redeemer is no constructor ({@code "<contract>
      * <PURPOSE> ?"}) counted as the purpose's handler when the description has exactly one handler for that purpose, its
      * redeemer Unit (never decoded); else it stays as observed, and {@code problems} names it.

@@ -1400,6 +1400,26 @@ final class AikenLeg {
         var carried = new java.util.LinkedHashMap<String, EvalResult>();   // F59: the ruling-B rows' Aiken results
         var carriedWhat = new java.util.HashMap<String, String>();
         var paired = new java.util.HashSet<String>();   // #253 r6 C214: the families paired on this base (the vote coverage gate)
+        // #253 r7 C334: on a ledger-shaped M3 base of the unmutated JuLC run, its eligible rule-8 vectors, carried on the base's
+        // JuLC record ("raw") to the native pass's mutation replay: the edits paired (never order-dependent, untranslated or
+        // vacuous) with equal verdicts (never refuse-more), each with its Aiken edit's vector id and outcome.
+        RawExport export = mutant == null && extra && offLedger == null ? RAW_EXPORT.get() : null;
+        List<Map<String, Object>> eligible = null;
+        Map<String, Integer> left = null;
+        List<String> unpairedNames = null;
+        if (export != null) {
+            eligible = new ArrayList<>();
+            export.record().put("raw", eligible);
+            // #253 r7 C334: the edits left out, by kind (never kill evidence), and the order-dependent ones by name.
+            left = new TreeMap<>(Map.of("unpaired", 0, "untranslated", 0, "vacuous", 0, "refuse-more", 0));
+            unpairedNames = new ArrayList<>();
+            export.record().put("rawLeft", left);
+            export.record().put("rawUnpaired", unpairedNames);
+            // #253 r7 C334 (r7m2): the JuLC base (DataKey's stack-safe encoding: a base may be 100,000 levels deep) and its policy, so the native pass makes each eligible edit as this leg made
+            // its Aiken edit: the JuLC base's variant applied to the native base under the hash's renaming.
+            export.record().put("rawBase", HexFormat.of().formatHex(org.julclang.state.testkit.DataKey.bytes(julcContext)));   // any depth
+            export.record().put("rawPolicy", HexFormat.of().formatHex(julcPolicy));
+        }
         for (int i = 0; i < variants.size(); i++) {
             RawContexts.Variant v = variants.get(i);
             PlutusData jc, ac;
@@ -1452,6 +1472,7 @@ final class AikenLeg {
                     if (capture != null) capture.add(skip);
                     else RAW_UNTRANSLATED.add(skip);
                 }
+                if (left != null) left.merge("untranslated", 1, Integer::sum);
                 continue;
             }
             if (mutant == null && v.name().contains("value: polic")) {
@@ -1472,10 +1493,15 @@ final class AikenLeg {
                     if (!vacuousAllowed(v, julcContext)) rawProblem(contract + " " + arm + " / " + v.name() + ": vacuous in both builds (V643: only"
                             + " \"an empty outputs list\" and \"no outputs\" on a base without outputs may be)");
                 }
+                if (left != null) left.merge("vacuous", 1, Integer::sum);
                 continue;
             }
             if (verdict.kind() == org.julclang.state.testkit.RawTranslation.Kind.ORDER_DEPENDENT) {
                 if (mutant == null) unpaired(contract, arm, v, julc, julcContext, jc, aiken.program(), ac, renaming);
+                if (left != null) {
+                    left.merge("unpaired", 1, Integer::sum);
+                    unpairedNames.add(v.list() + ": " + v.name());
+                }
                 continue;   // never a rule-8 pair, never a mutant's vector (nor coverage: RAW_COVERAGE counts pairs only)
             }
             paired.add(v.list() + ": " + v.name());
@@ -1518,6 +1544,16 @@ final class AikenLeg {
             PlutusData jcf = jc, acf = ac;
             EvalResult j = ValidatorTest.evaluate(julc, jcf), a = ValidatorTest.evaluate(aiken.program(), acf);
             rawBase(bk, () -> j, () -> a, false);   // the same operation as the mutation runs' (one complete entry)
+            if (eligible != null && j.isSuccess() == a.isSuccess()) {
+                var x = new java.util.LinkedHashMap<String, Object>();
+                x.put("edit", v.list() + ": " + v.name());
+                x.put("id", vectorId(acf, aiken.policy(), export.params(), String.valueOf(export.record().get("scenario"))));
+                x.put("accepted", a.isSuccess());
+                x.put("traces", traces(a));
+                eligible.add(x);
+            } else if (eligible != null) {
+                left.merge("refuse-more", 1, Integer::sum);   // the verdicts differ: never a mutant's vector
+            }
             if (offLedger != null) {
                 // #245 r7 (the coordinator's ruling on Settle SPEND #4): a base the ledger could not hold (LedgerShape.unmintable)
                 // keeps the verdict comparison: an Aiken-only acceptance is an I2 problem; an Aiken-only refusal is counted
@@ -2340,6 +2376,20 @@ final class AikenLeg {
         }
     }
 
+    /**
+     * #253 r7 C333: whether an Aiken refusal inside an explicit D12 scope ({@link #refuseMore}) is the refuse-more one, by the
+     * legs' shared entry condition ({@link org.julclang.state.testkit.RawI8#refuseMore}): the scope's class (its {@code D12
+     * class} prefix) and the Aiken refusal at that class's entry. An explicit scope names no read, so a class-1/2 scope
+     * has no entry key: untraced only, as every other class. A traced Aiken refusal names a later check: never refuse-more.
+     */
+    static boolean scopedRefusal(String scope, List<String> aikenTraces) {
+        if (scope == null) return false;
+        String k = scope.startsWith("D12 class 1/2") ? "1/2" : scope.startsWith("D12 class 4") ? "4" : scope.startsWith("D12 class 3") ? "3"
+                : scope.startsWith("D12 class 2") ? "2" : null;
+        if (k == null) return false;   // not a D12 class: never refuse-more
+        return org.julclang.state.testkit.RawI8.refuseMore(new org.julclang.state.testkit.RawI8.Position(k, scope, "scope", null, 0), aikenTraces) != null;
+    }
+
     /** The evaluations inside {@link #untracedRefusal}: both refused, Aiken untraced where JuLC traced, in the named class. */
     static final List<String> UNTRACED = java.util.Collections.synchronizedList(new ArrayList<>());
     private static final ThreadLocal<String> UNTRACED_SCOPE = new ThreadLocal<>();
@@ -2424,8 +2474,9 @@ final class AikenLeg {
             }
             String problem = null;
             // #253 V614: j is the evaluated result itself (the observer no longer reorders), so no ordering branch here.
-            if (!a.isSuccess() && j.isSuccess() && REFUSE_MORE_SCOPE.get() != null) {
-                // An explicit D12 refuse-more class around the evaluation (refuseMore): Aiken refuses, JuLC accepts.
+            if (!a.isSuccess() && j.isSuccess() && scopedRefusal(REFUSE_MORE_SCOPE.get(), a.traces())) {
+                // An explicit D12 refuse-more class around the evaluation (refuseMore): Aiken refuses, JuLC accepts. #253 r7
+                // C333: at the class's entry only (the shared entry condition); a traced Aiken refusal falls through.
                 REFUSE_MORE.add(contract + " " + key + ": " + REFUSE_MORE_SCOPE.get() + " (Aiken traces " + a.traces() + ")");
             } else if (a.isSuccess() != j.isSuccess()) {
                 problem = contract + " " + key + ": the Aiken validator " + (a.isSuccess() ? "ACCEPTS" : "refuses")
@@ -2481,10 +2532,16 @@ final class AikenLeg {
                     (off == null ? RAW_DONE : OFF_LEDGER_DONE).add(arm);
                     Authorizations auth = authorizations(contract);
                     long t0 = System.nanoTime();
-                    raw(contract, arm, aiken, aiken, harness.program(), julcContext, julcPolicy, null, spec, javaParams,
-                            p -> forOther(julcContext, julcPolicy, p, paramsData, auth),
-                            rawArm(contract, paramsData, julcContext, harness.outputVerifierHash()),
-                            rawInventory(contract, harness.program(), julcContext), true, kinds(contract), off);
+                    // #253 r7 C334: a stakeSelf contract's base carries its eligible vectors to the native replay.
+                    if (spec.stakeSelf()) RAW_EXPORT.set(new RawExport(julcRecord, paramsData));
+                    try {
+                        raw(contract, arm, aiken, aiken, harness.program(), julcContext, julcPolicy, null, spec, javaParams,
+                                p -> forOther(julcContext, julcPolicy, p, paramsData, auth),
+                                rawArm(contract, paramsData, julcContext, harness.outputVerifierHash()),
+                                rawInventory(contract, harness.program(), julcContext), true, kinds(contract), off);
+                    } finally {
+                        RAW_EXPORT.remove();
+                    }
                     if (off == null) RAW_NANOS.merge(arm, new long[]{System.nanoTime() - t0}, (x, y) -> new long[]{x[0] + y[0]});
                     M3_RAW_CONTRACTS.add(contract);
                 }
@@ -2495,6 +2552,11 @@ final class AikenLeg {
             return problem;
         }));
     }
+
+    /** #253 r7 C334: the JuLC record of the base rule 8 is editing (M3, unmutated), and its params. */
+    record RawExport(Map<String, Object> record, PlutusData params) { }
+
+    private static final ThreadLocal<RawExport> RAW_EXPORT = new ThreadLocal<>();
 
     /** #253: the M3 contracts rule 8 edited (every jointly accepted base of each arm). */
     static final Set<String> M3_RAW_CONTRACTS = ConcurrentHashMap.newKeySet();
@@ -3337,7 +3399,8 @@ final class AikenLeg {
                 if (illTyped && as == null && j.isSuccess()) {
                     // #245 r7 C230: the vectors' D12 positions and crossed cases are decided on this arm (built once, on demand).
                     var armFacts = rawArm(f, contract, params, julcContext);
-                    var arm = new IllTypedArm(armFacts, () -> rawInventory(f, contract, julcContext), kinds(description(f, contract)));
+                    var arm = new IllTypedArm(armFacts, () -> rawInventory(f, contract, julcContext), kinds(description(f, contract)),
+                            armFacts.word() == null ? java.util.Set.of() : f.paramsEntryKeys().getOrDefault(armFacts.word(), java.util.Set.of()));
                     illTyped(f, contract + " " + key, julcContext, f.harness.program(), aiken, julcPolicy, cborHex, arm);
                 }
               }
@@ -3413,7 +3476,33 @@ final class AikenLeg {
      * its check inventory (built only for a crossed case) and what the contract's policy mints (its kinds, #245 r8 C237).
      */
     record IllTypedArm(org.julclang.state.testkit.RawArm arm, java.util.function.Supplier<org.julclang.state.testkit.RawI8.Inventory> inventory,
-                       org.julclang.state.testkit.LedgerShape.Mintable kinds) {}
+                       org.julclang.state.testkit.LedgerShape.Mintable kinds, java.util.Set<String> paramsKeys) {
+        public IllTypedArm {
+            paramsKeys = java.util.Set.copyOf(paramsKeys);
+        }
+
+        /** An arm whose method reads no params field (no params entry key). */
+        IllTypedArm(org.julclang.state.testkit.RawArm arm, java.util.function.Supplier<org.julclang.state.testkit.RawI8.Inventory> inventory,
+                    org.julclang.state.testkit.LedgerShape.Mintable kinds) {
+            this(arm, inventory, kinds, java.util.Set.of());
+        }
+    }
+
+    /**
+     * #253 r7 C-params (the coordinator's ruling, from #262 seed-04): a params vector's D12 class 1 position, "the entry
+     * check ({@code #params:}): a params field read only on a branch not taken". Only on an arm whose method reads at least
+     * one params field, from the generated program's IR ({@link IllTypedArm#paramsKeys}, {@link FourWay#paramsEntryKeys}),
+     * never from the verdicts; the arm's entry keys are the only key the refusal may name ({@link
+     * org.julclang.state.testkit.RawI8#refuseMore}: untraced, or exactly one of those keys alone). An arm that reads no
+     * params field, or an unresolved arm: null.
+     */
+    static org.julclang.state.testkit.RawI8.Position paramsPosition(IllTypedArm arm, List<String> aikenTraces) {
+        if (arm == null || arm.arm() == null || arm.arm().word() == null || arm.paramsKeys().isEmpty()) return null;
+        List<String> a = org.julclang.state.testkit.RawI8.complete(aikenTraces);
+        String key = a.size() == 1 && arm.paramsKeys().contains(a.get(0)) ? a.get(0) : null;
+        return new org.julclang.state.testkit.RawI8.Position("1", "D12 class 1: the entry check (#params:): a params field read only on a branch not taken",
+                arm.arm().word(), key, 0);
+    }
 
     /**
      * #245 r7 C230: an ill-typed vector's D12 position, or null. Only the spent datum is one: the vector edits the spent
@@ -3449,7 +3538,8 @@ final class AikenLeg {
             return new Judged("Aiken accepts, JuLC refuses (I2 violated)",
                     where + ": the Aiken validator ACCEPTS what the JuLC validator refuses (I2; JuLC traces " + j.traces() + ")", null);
         }
-        var p = arm == null ? null : illTypedPosition(label, base, vector, arm.arm(), arm.kinds());
+        // #253 r7 C-params: a params vector's position is class 1's entry check, on an arm that reads params (paramsPosition).
+        var p = arm == null ? null : label.startsWith("params") ? paramsPosition(arm, a.traces()) : illTypedPosition(label, base, vector, arm.arm(), arm.kinds());
         if (j.isSuccess()) {
             var c = org.julclang.state.testkit.RawI8.refuseMore(p, a.traces());
             return c != null ? new Judged("JuLC accepts, Aiken refuses", null, c.description())
@@ -3856,9 +3946,7 @@ final class AikenLeg {
         if (staked) {
             var e = StakedEvaluation.of(main, contract, params, ordered, result);
             STAKED.add(e);
-            // #253 r6 C218: an accepted ledger context is a candidate rule-8 base of its arm for the pinned replay (the first
-            // by test and index; joint acceptance is checked against the JuLC run's record when the replay starts).
-            if (result.isSuccess() && ledgerQuantities(ordered)) STAKED_BASES.merge(arm(contract, k, ordered), e, (x, y) -> BY_AT.compare(x, y) <= 0 ? x : y);
+            STAKED_POLICY.put(e.at(), policy.clone());   // #253 r7 C334: the native edit's vector id masks this hash
         }
         if (k.startsWith("SPEND")) {
             var edits = new ArrayList<Map<String, Object>>();
@@ -3912,6 +4000,11 @@ final class AikenLeg {
      * applied params and the scenario ({@link #scenario}) are part of the identity.
      */
     static String vectorId(PlutusData ordered, byte[] policy, PlutusData params) {
+        return vectorId(ordered, policy, params, scenario());
+    }
+
+    /** #253 r7 C334: {@link #vectorId(PlutusData, byte[], PlutusData)} under a given scenario (a recorded one, after the test). */
+    static String vectorId(PlutusData ordered, byte[] policy, PlutusData params, String scenario) {
         var hex = HexFormat.of();
         var sc = (PlutusData.ConstrData) ordered;
         var subst = new java.util.HashMap<String, String>();
@@ -3950,12 +4043,12 @@ final class AikenLeg {
             sha.update((byte) 1);
             sha.update(maskedDigest(params, subst).digest());
         }
-        sha.update(scenario().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        sha.update(scenario.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         String id = hex.formatHex(sha.digest()).substring(0, 24);
         if (VECTOR_DUMP != null) {   // debugging only: renders the masked tree (recursive; never on in the suites)
             PlutusData m = new PlutusData.ListData(List.of(masked(ordered, subst),
                     params == null ? new PlutusData.ConstrData(1, List.of()) : new PlutusData.ConstrData(0, List.of(masked(params, subst))),
-                    PlutusData.bytes(scenario().getBytes(java.nio.charset.StandardCharsets.UTF_8))));
+                    PlutusData.bytes(scenario.getBytes(java.nio.charset.StandardCharsets.UTF_8))));
             try {
                 Path dir = Path.of(VECTOR_DUMP, NATIVE ? "aiken" : "julc");
                 Files.createDirectories(dir);
@@ -4511,79 +4604,204 @@ final class AikenLeg {
     /** The native pass's evaluations of the stakeSelf contracts, for {@link #pinnedMutantKills}. */
     static final List<StakedEvaluation> STAKED = java.util.Collections.synchronizedList(new ArrayList<>());
 
-    /**
-     * #253 r6 C218 (RawBases.MUTATION_BASES_PER_ARM): per stakeSelf arm ({@link #arm}), its one rule-8 base for the pinned
-     * replay: the first accepted ledger context of the arm by test and index.
-     */
-    static final Map<String, StakedEvaluation> STAKED_BASES = new ConcurrentHashMap<>();
+    /** #253 r7 C334: each native stakeSelf record's own script hash, by {@link StakedEvaluation#at}. */
+    static final Map<String, byte[]> STAKED_POLICY = new ConcurrentHashMap<>();
 
     /** Test, then index: a deterministic order of the native evaluations. */
     static final java.util.Comparator<StakedEvaluation> BY_AT = java.util.Comparator.comparing(StakedEvaluation::test).thenComparingInt(StakedEvaluation::index);
 
     /**
-     * #253 r6 C218: the pinned replay's rule-8 vectors. Per stakeSelf arm with a native evaluation, its base (the first
-     * accepted ledger context, {@link #STAKED_BASES}) must be jointly accepted (the JuLC run's record of the same test and
-     * index accepted, {@code julcAccepted}); every RawContexts and RawContextsExtra edit of it is evaluated on the unmutated
-     * script ({@code base}) and becomes a replayed evaluation of test {@code rule 8 <test> #<index>}. Rule 8's parity of these
-     * edits is the four-way leg's (every base); here they are kill evidence only. {@code problems} receives each arm with a
-     * native evaluation and no jointly accepted base, and each base no family edits. One exception, {@code undescribed}: a
-     * redeemer constructor the contract's description names no arm for ({@code described}: RawCoverage.allArms, e.g. an
-     * attack's "Rewards under constructor 1"), each of whose evaluations both validators refuse, has no base by construction
-     * and is listed there, not as a problem; one either validator accepts is a problem.
+     * #253 r6 C218, r7 C334/C335: the pinned replay's rule-8 vectors.
+     * <ul>
+     *   <li>The arms are {@code expected}: every arm of every stakeSelf contract's description ({@link #stakeSelfArms}), read
+     *   independently of the evaluations. Each must have a base and a positive count of eligible vectors.</li>
+     *   <li>An arm's base is its first native evaluation (by test and index; {@code normalize}: an arm whose redeemer is no
+     *   constructor counted as its purpose's one Unit handler) accepted natively and by the JuLC run ({@code julcAccepted}),
+     *   translated ({@code untranslated}: never), and edited by the four-way leg as a ledger-shaped base: its JuLC record
+     *   carries that leg's eligible paired vectors ({@code inventory}, by test and index; {@link #RAW_EXPORT}).</li>
+     *   <li>Only those edits are vectors, each made as the four-way leg made its Aiken edit: the exported JuLC base's
+     *   RawContexts or RawContextsExtra variant the inventory names, applied to the native base under the renaming learned
+     *   on the two bases (the JuLC hash to the native base's, {@code nativePolicy}; a partner's hash; one to one, C338),
+     *   each entry once, verified independently: its masked vector id
+     *   ({@code editId}) is the four-way leg's Aiken edit's, and the unmutated script ({@code base}) gives the four-way leg's
+     *   Aiken outcome (verdict and complete traces). An unpaired, untranslated, vacuous or refuse-more edit is in no
+     *   inventory: never kill evidence ({@code excluded} counts them). An inventory entry no variant makes is a problem.</li>
+     *   <li>An observed arm no stakeSelf description names ({@code undescribed}, e.g. an attack's "Rewards under constructor
+     *   1"), each of whose evaluations both validators refuse, is listed; one either validator accepts is a problem.</li>
+     * </ul>
+     * Rule 8's parity of these edits is the four-way leg's; here they are kill evidence only.
      */
-    record RawVectors(List<StakedEvaluation> vectors, java.util.SortedMap<String, Integer> perArm, List<String> problems, List<String> undescribed) { }
+    record RawVectors(List<StakedEvaluation> vectors, java.util.SortedMap<String, Integer> perArm, List<String> problems, List<String> undescribed,
+                      int excluded, java.util.SortedMap<String, Integer> left, java.util.SortedMap<String, String> perArmDetail) { }
 
-    static RawVectors rawVectors(List<StakedEvaluation> evals, Map<String, StakedEvaluation> bases, Set<String> julcAccepted,
-                                 java.util.function.Function<StakedEvaluation, Program> base) {
-        return rawVectors(evals, bases, julcAccepted, base, c -> null);
+    /**
+     * #253 r7 C334: a base's eligible paired vectors as the four-way leg exported them ({@code eligible}), with the JuLC base
+     * they were made on ({@code julcBase}) and its script hash ({@code julcPolicy}).
+     */
+    record RawInventory(PlutusData julcBase, byte[] julcPolicy, List<Map<String, Object>> eligible, Map<String, Integer> left, Set<String> unpaired) {
+        RawInventory(PlutusData julcBase, byte[] julcPolicy, List<Map<String, Object>> eligible) {
+            this(julcBase, julcPolicy, eligible, Map.of(), Set.of());
+        }
+
+        /** From a JuLC record's {@code raw}, {@code rawBase} and {@code rawPolicy} (null: the record carries none). */
+        @SuppressWarnings("unchecked")
+        static RawInventory of(Map<String, Object> record) {
+            if (!(record.get("raw") instanceof List<?> r)) return null;
+            var hex = HexFormat.of();
+            var left = new TreeMap<String, Integer>();
+            ((Map<String, Object>) Objects.requireNonNull(record.get("rawLeft"), "rawLeft")).forEach((k, n) -> left.put(k, ((Number) n).intValue()));
+            return new RawInventory(org.julclang.state.testkit.DataKey.decode(hex.parseHex((String) Objects.requireNonNull(record.get("rawBase"), "rawBase"))),
+                    hex.parseHex((String) Objects.requireNonNull(record.get("rawPolicy"), "rawPolicy")), (List<Map<String, Object>>) r, left,
+                    new java.util.TreeSet<>((List<String>) Objects.requireNonNull(record.get("rawUnpaired"), "rawUnpaired")));
+        }
     }
 
-    static RawVectors rawVectors(List<StakedEvaluation> evals, Map<String, StakedEvaluation> bases, Set<String> julcAccepted,
-                                 java.util.function.Function<StakedEvaluation, Program> base,
-                                 java.util.function.Function<String, Set<String>> described) {
-        var arms = new java.util.TreeSet<String>();
+    static RawVectors rawVectors(List<StakedEvaluation> evals, Map<String, RawInventory> inventory, Set<String> julcAccepted,
+                                 Set<String> untranslated, java.util.function.Function<StakedEvaluation, Program> base,
+                                 java.util.SortedSet<String> expected, java.util.function.UnaryOperator<String> normalize,
+                                 java.util.function.Function<StakedEvaluation, byte[]> nativePolicy,
+                                 java.util.function.BiFunction<StakedEvaluation, PlutusData, String> editId) {
+        var byArm = new TreeMap<String, List<StakedEvaluation>>();
         var accepted = new java.util.HashSet<String>();
         for (var e : evals) {
             if (e.key().contains(" / ")) continue;
-            String a = arm(e.contract(), e.key(), e.context());
-            arms.add(a);
+            String a = normalize.apply(arm(e.contract(), e.key(), e.context()));
+            byArm.computeIfAbsent(a, k -> new ArrayList<>()).add(e);
             if (e.accepted() || julcAccepted.contains(e.at())) accepted.add(a);
         }
         var vectors = new ArrayList<StakedEvaluation>();
         var perArm = new TreeMap<String, Integer>();
         var problems = new ArrayList<String>();
         var undescribed = new ArrayList<String>();
-        for (String arm : arms) {
-            var b = bases.get(arm);
-            if (b == null) {
-                String contract = arm.substring(0, arm.indexOf(' '));
-                Set<String> named = described.apply(contract);
-                if (named != null && !named.contains(arm.substring(contract.length() + 1)) && !accepted.contains(arm)) {
-                    undescribed.add(arm);
-                } else {
-                    problems.add(arm + ": no accepted native ledger context (no rule-8 base)");
+        int excluded = 0;
+        var leftTotal = new TreeMap<String, Integer>();
+        var detail = new TreeMap<String, String>();
+        if (expected.isEmpty()) problems.add("no stakeSelf description arm (the expected inventory is empty)");
+        for (String arm : byArm.keySet()) {
+            if (expected.contains(arm)) continue;
+            if (accepted.contains(arm)) problems.add(arm + ": evaluated, accepted, and no stakeSelf description names it");
+            else undescribed.add(arm);
+        }
+        for (String arm : expected) {
+            var candidates = new ArrayList<>(byArm.getOrDefault(arm, List.of()));
+            candidates.sort(BY_AT);
+            StakedEvaluation b = null;
+            for (var e : candidates) {
+                if (e.accepted() && julcAccepted.contains(e.at()) && !untranslated.contains(e.at()) && inventory.containsKey(e.at())) {
+                    b = e;
+                    break;
                 }
+            }
+            if (b == null) {
+                problems.add(arm + ": no jointly accepted native base the four-way leg edited (" + candidates.size() + " native evaluations)");
                 continue;
             }
-            if (!julcAccepted.contains(b.at())) {
-                problems.add(arm + ": its base " + b.at() + " is not accepted by the JuLC run (not jointly accepted)");
+            // #253 r7 C334 (r7m2): each eligible edit is made as the four-way leg made its Aiken edit: the JuLC base's variant
+            // (by its name, generated from the JuLC base, as the leg's) applied to the native base under the renaming of the
+            // JuLC base's build-dependent values to the native base's. The native base's own variants are no substitute: a
+            // name carries each build's short keys and depth-first indexes, and a family keyed by an entry's place (a map's
+            // first key) is another edit where the hashes sort otherwise. Each made edit must have the four-way leg's vector
+            // id (masking only the build-dependent hashes), each inventory entry exactly once.
+            var source = inventory.get(b.at());
+            var queue = new java.util.HashMap<String, java.util.ArrayDeque<Map<String, Object>>>();
+            for (var x : source.eligible()) queue.computeIfAbsent((String) x.get("edit"), k -> new java.util.ArrayDeque<>()).add(x);
+            var variants = new ArrayList<>(RawContexts.variants(source.julcBase()));
+            variants.addAll(org.julclang.state.testkit.RawContextsExtra.variants(source.julcBase()));
+            // The renaming is learned on the base pair (RawTranslation.learn: the own hash, and every value the builds differ
+            // in at the same place: a partner script's hash, the transaction id), one to one over the JuLC base (C338).
+            byte[] nativeHash = Objects.requireNonNull(nativePolicy.apply(b), b.at());
+            var collision = org.julclang.state.testkit.RawTranslation.nonInjectiveBase(source.julcBase(), b.context(), source.julcPolicy(), nativeHash);
+            if (collision != null) {
+                problems.add(arm + " " + b.at() + ": the JuLC base and the native base are no one-to-one translation (" + collision.why() + ")");
                 continue;
             }
-            var variants = new ArrayList<>(RawContexts.variants(b.context()));
-            variants.addAll(org.julclang.state.testkit.RawContextsExtra.variants(b.context()));
+            var learned = org.julclang.state.testkit.RawTranslation.learn(source.julcBase(), b.context(), source.julcPolicy(), nativeHash).pairs();
+            java.util.function.UnaryOperator<PlutusData> rename = k -> k instanceof PlutusData.BytesData x
+                    && learned.get(HexFormat.of().formatHex(x.value())) instanceof byte[] to ? new PlutusData.BytesData(to.clone()) : k;
             int n = 0;
             for (var v : variants) {
-                PlutusData edited = v.edit().apply(b.context(), x -> x);
-                if (org.julclang.state.testkit.RawTranslation.same(edited, b.context())) continue;
+                String edit = v.list() + ": " + v.name();
+                var q = queue.get(edit);
+                if (q == null || q.isEmpty()) {
+                    excluded++;
+                    continue;
+                }
+                if (source.unpaired().contains(edit)) {
+                    problems.add(arm + " " + b.at() + " [" + edit + "]: an edit the four-way leg found unpaired is in its inventory");
+                    continue;
+                }
+                var want = q.poll();
+                PlutusData edited;
+                try {
+                    edited = v.edit().apply(b.context(), rename);
+                } catch (RuntimeException e) {
+                    problems.add(arm + " " + b.at() + " [" + edit + "]: the edit does not apply to the native base (" + e.getMessage() + ")");
+                    continue;
+                }
+                String id = editId.apply(b, edited);
+                if (!want.get("id").equals(id)) {
+                    problems.add(arm + " " + b.at() + " [" + edit + "]: the native edit is not the four-way leg's paired one (vector " + id
+                            + ", four-way " + want.get("id") + ")");
+                    continue;
+                }
                 EvalResult r = ValidatorTest.evaluate(base.apply(b), edited);
+                List<String> traces = AikenLeg.traces(r);
+                if (r.isSuccess() != (Boolean) want.get("accepted") || !traces.equals(want.get("traces"))) {
+                    problems.add(arm + " " + b.at() + " [" + edit + "]: the native outcome (" + r.isSuccess() + " " + traces + ") is not the four-way"
+                            + " leg's Aiken outcome (" + want.get("accepted") + " " + want.get("traces") + ")");
+                    continue;
+                }
                 vectors.add(new StakedEvaluation("rule 8 " + b.test(), b.index() * 100_000 + n, b.contract(), b.key() + " / raw " + v.name(), b.params(),
-                        edited, r.isSuccess(), AikenLeg.traces(r), b.scenario()));
+                        edited, r.isSuccess(), traces, b.scenario()));
                 n++;
             }
-            if (n == 0) problems.add(arm + ": no family edits its base " + b.at());
+            for (var q : queue.values()) {
+                for (var x : q) problems.add(arm + " " + b.at() + ": the eligible edit [" + x.get("edit") + "] no variant of the JuLC base makes");
+            }
+            if (n == 0) problems.add(arm + ": no eligible paired vector on its base " + b.at());
             perArm.put(arm, n);
+            source.left().forEach((k, c) -> leftTotal.merge(k, c, Integer::sum));
+            detail.put(arm, b.at() + "\t" + n + " replayed\t" + source.left() + "\t" + source.unpaired().size() + " unpaired by name");
         }
-        return new RawVectors(vectors, perArm, problems, undescribed);
+        return new RawVectors(vectors, perArm, problems, undescribed, excluded, leftTotal, detail);
+    }
+
+    /**
+     * #253 r7 C335: an observed arm whose redeemer is no constructor ({@code "<contract> <PURPOSE> ?"}) as its purpose's one
+     * Unit handler ({@link org.julclang.state.testkit.RawCoverage#unitHandler}, the four-way leg's normalisation); any other
+     * arm as observed.
+     */
+    static String unitArm(String arm) {
+        String[] w = arm.split(" ");
+        if (w.length != 3 || !w[2].equals("?")) return arm;
+        try {
+            String h = org.julclang.state.testkit.RawCoverage.unitHandler(Files.readString(descriptionFile(w[0])), w[1]);
+            return h == null ? arm : w[0] + " " + h;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * #253 r7 C335: the expected arms of the pinned replay, from the descriptions alone: every arm
+     * ({@link org.julclang.state.testkit.RawCoverage#allArms}) of each description in {@code dir} whose
+     * {@code x-joust.stakeSelf} is true, as {@code "<contract> <arm>"}.
+     */
+    static java.util.SortedSet<String> stakeSelfArms(Path dir) throws IOException {
+        var out = new java.util.TreeSet<String>();
+        var m = new ObjectMapper();
+        try (var s = Files.list(dir)) {
+            for (Path f : s.sorted().toList()) {
+                String n = f.getFileName().toString();
+                if (!n.endsWith(".json")) continue;
+                String json = Files.readString(f);
+                var d = m.readTree(json);
+                if (!d.path("x-joust").path("stakeSelf").asBoolean(false)) continue;
+                String contract = n.substring(0, n.length() - ".json".length()).replaceAll(".*\\.", "");
+                for (String a : org.julclang.state.testkit.RawCoverage.allArms(json)) out.add(contract + " " + a);
+            }
+        }
+        return out;
     }
 
     /**
@@ -4673,7 +4891,8 @@ final class AikenLeg {
      * {@link #killsOf}'s, never on an evaluation the JuLC run's leg did not translate ({@code untranslated}, C141). Returns,
      * per mutant, its killing evaluations (empty: it survived); a mutant that does not build fails here.
      */
-    static PinnedKills pinnedMutantKills(Set<String> untranslated, Set<String> julcAccepted) throws IOException {
+    static PinnedKills pinnedMutantKills(Set<String> untranslated, Set<String> julcAccepted, Map<String, RawInventory> inventory)
+            throws IOException {
         // #253 V608: the ids are examples:dsl-aiken's one list (AikenMutationTest exempts exactly these).
         Path pins = Path.of(Objects.requireNonNull(System.getProperty("joust.aiken.m3pins"), "joust.aiken.m3pins"));
         var listed = new java.util.LinkedHashSet<String>();
@@ -4718,22 +4937,24 @@ final class AikenLeg {
                         + " evaluation (" + o + ", recorded " + e.accepted() + " " + e.traces() + ")");
             }
         }
-        // #253 r6 C218: one base per stakeSelf arm, its rule-8 vectors replayed too (their coverage checked here, apart from
-        // the native records' above).
-        Map<String, StakedEvaluation> bases = Map.copyOf(STAKED_BASES);
-        var raw = rawVectors(evals, bases, julcAccepted, base, c -> {
-            try {
-                return org.julclang.state.testkit.RawCoverage.allArms(Files.readString(descriptionFile(c)));
-            } catch (IOException e) {
-                throw new java.io.UncheckedIOException(e);
-            }
-        });
+        // #253 r6 C218, r7 C334/C335: one base per described stakeSelf arm, its eligible rule-8 vectors (the four-way leg's
+        // paired inventory, verified here) replayed too.
+        Path descriptions = Path.of(Objects.requireNonNull(M3_CLASSES, "the M3 classes")).resolve("META-INF/joust");
+        var expected = stakeSelfArms(descriptions);
+        var raw = rawVectors(evals, inventory, julcAccepted, untranslated, base, expected, a -> unitArm(a), b -> STAKED_POLICY.get(b.at()), (b, edited) -> vectorId(edited,
+                Objects.requireNonNull(STAKED_POLICY.get(b.at()), b.at()), b.params(), b.scenario()));
         if (!raw.problems().isEmpty()) throw new IllegalStateException("the pinned replay's rule-8 vectors do not cover the stakeSelf arms: " + raw.problems());
         // #253 r7 (the coordinator's (a)): the listed constructors, one line each, matched as an exact set by
-        // check-aiken-parity.py --m3-native (a new one needs review); every described arm has its base (perArm).
+        // check-aiken-parity.py --m3-native (a new one needs review). C335: each described arm, one line each with its count,
+        // matched as an exact set against the descriptions by the checker too.
         System.out.println("[aiken native m3] C218: rule-8 vectors on " + raw.perArm().size() + " stakeSelf arms " + raw.perArm() + ", "
                 + raw.undescribed().size() + " undescribed constructors");
+        raw.perArm().forEach((a, n) -> System.out.println("[aiken native m3] C218 ARM\t" + a + "\t" + n));
         raw.undescribed().forEach(u -> System.out.println("[aiken native m3] C218 UNDESCRIBED CONSTRUCTOR\t" + u));
+        System.out.println("[aiken native m3] C334: " + raw.vectors().size() + " eligible paired vectors replayed, " + raw.excluded()
+                + " native edits outside the four-way leg's eligible inventory (never kill evidence)");
+        System.out.println("[aiken native m3] C334: left out by the four-way leg on the replay's bases: " + raw.left());
+        raw.perArmDetail().forEach((a, d) -> System.out.println("[aiken native m3] C334 BASE\t" + a + "\t" + d));
         var natives = evals;
         evals = new ArrayList<>(evals);
         evals.addAll(raw.vectors());

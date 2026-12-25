@@ -169,7 +169,13 @@ class AikenLegM3NativeTest {
         // #253 r6 C218: the JuLC run's accepted records (a rule-8 base of the replay must be jointly accepted).
         var julcAccepted = new TreeSet<String>();
         julc.forEach((t, l) -> l.forEach(m -> { if (Boolean.TRUE.equals(m.get("accepted"))) julcAccepted.add(t + " #" + m.get("index")); }));
-        var pinned = AikenLeg.pinnedMutantKills(untranslated, julcAccepted);
+        // #253 r7 C334: the four-way leg's eligible paired rule-8 vectors, per ledger-shaped base it edited (the base's record).
+        var inventory = new TreeMap<String, AikenLeg.RawInventory>();
+        julc.forEach((t, l) -> l.forEach(m -> {
+            var r = AikenLeg.RawInventory.of(m);
+            if (r != null) inventory.put(t + " #" + m.get("index"), r);
+        }));
+        var pinned = AikenLeg.pinnedMutantKills(untranslated, julcAccepted, inventory);
         var kills = pinned.kills();
         System.out.println("[aiken native m3] pinned M3-only mutants replayed on " + pinned.replayed() + " stakeSelf evaluations (every record, "
                 + pinned.valueEdits() + " of them value edits; " + pinned.untranslatedExcluded() + " untranslated, never kill evidence)");
@@ -283,7 +289,10 @@ class AikenLegM3NativeTest {
                 if (aa && !ja) {
                     mismatches.add(where + ": the Aiken build ACCEPTS what the JuLC build refuses (JuLC traces " + jt + ")");
                 } else if (!aa && ja) {
-                    if (a.get("refuseMore") != null && a.get("refuseMore").equals(j.get("refuseMore"))) t[4]++;
+                    // #253 r7 C333: the same explicit scope on both runs, and the native refusal at its entry (the shared
+                    // entry condition, as the four-way leg's): a traced native refusal is no refuse-more.
+                    if (a.get("refuseMore") != null && a.get("refuseMore").equals(j.get("refuseMore"))
+                            && AikenLeg.scopedRefusal((String) a.get("refuseMore"), at)) t[4]++;
                     else mismatches.add(where + ": the Aiken build refuses what the JuLC build accepts (Aiken traces " + at + ")");
                 } else if (!aa) {
                     if (at.equals(jt)) t[3]++;
