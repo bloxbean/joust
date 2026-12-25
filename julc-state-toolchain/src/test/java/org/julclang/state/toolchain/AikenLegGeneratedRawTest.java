@@ -200,4 +200,68 @@ class AikenLegGeneratedRawTest {
                     "C126 fails the plan " + (successFirst ? "after" : "before") + " a successful context");
         }
     }
+
+    /**
+     * #262 r10 V713 (Fable's final pass): outside a five-way plan, as the seven generated-program suites run (asserting
+     * {@link AikenLeg#MISMATCHES} only, with no pin file), an off-ledger context's Aiken-only refusal or both-refuse trace
+     * difference is a problem {@code raw()} returns, so it is the program's mismatch (C318). Each is forced on every
+     * off-ledger context of Wards' tip ({@link AikenLeg#OFF_LEDGER_FORCED}); the agreeing control and the unforced run add
+     * none. Before the fix both forced runs passed (the occurrence was only recorded).
+     */
+    @Test
+    void v713_anOffLedgerOccurrence_isAGeneratedProgramsMismatch_outsideAPlan() throws Exception {
+        var cases = new LinkedHashMap<String, org.julclang.vm.EvalResult[]>();
+        cases.put("Aiken refuses alone", new org.julclang.vm.EvalResult[]{FiveWayRegressionTest.refuses(), FiveWayRegressionTest.accepts()});
+        cases.put("both refuse, other traces", new org.julclang.vm.EvalResult[]{FiveWayRegressionTest.refuses("Go: x"), FiveWayRegressionTest.refuses("Go: y")});
+        cases.put("the control: both refuse alike", new org.julclang.vm.EvalResult[]{FiveWayRegressionTest.refuses("Go: x"), FiveWayRegressionTest.refuses("Go: x")});
+        cases.put("the control: unforced", null);
+        List<String> mismatches = List.copyOf(AikenLeg.MISMATCHES), problems = List.copyOf(AikenLeg.RAW_PROBLEMS);
+        var found = new LinkedHashMap<String, List<String>>();
+        var failed = new LinkedHashMap<String, String>();
+        try {
+            for (var c : cases.entrySet()) {
+                var p = PROGRAMS.get("Wards");
+                AikenLeg.attachGenerated(p.f(), p.cborHex(), "Wards:v713-" + IDS.incrementAndGet());   // a fresh identity: rule 8 again
+                int before = AikenLeg.MISMATCHES.size();
+                long contexts = AikenLeg.offLedgerContexts();
+                if (c.getValue() != null) AikenLeg.OFF_LEDGER_FORCED.set(c.getValue());
+                String thrown = null;
+                try {
+                    assertNull(AikenLeg.PLAN_RAW.get(), "outside a plan");
+                    Rec s0 = rec("State", b(OWNER), wallet(BEN), keyCred(OWNER));
+                    p.f().check("tip", s0, List.of(n(5_000_000)), p.f().funds(at(OWNER, 0, 10_000_000), ValueV.NONE, ValueV.NONE), OWNER);
+                } catch (AssertionError e) {
+                    thrown = String.valueOf(e.getMessage());   // the four-way run fails on the program's mismatch
+                } finally {
+                    AikenLeg.OFF_LEDGER_FORCED.remove();
+                }
+                failed.put(c.getKey(), thrown);
+                assertTrue(AikenLeg.offLedgerContexts() > contexts, c.getKey() + ": the tip's edits reach off-ledger contexts");
+                synchronized (AikenLeg.MISMATCHES) {
+                    found.put(c.getKey(), List.copyOf(AikenLeg.MISMATCHES.subList(before, AikenLeg.MISMATCHES.size())));
+                }
+            }
+        } finally {
+            synchronized (AikenLeg.MISMATCHES) {
+                AikenLeg.MISMATCHES.clear();
+                AikenLeg.MISMATCHES.addAll(mismatches);
+            }
+            synchronized (AikenLeg.RAW_PROBLEMS) {
+                AikenLeg.RAW_PROBLEMS.clear();
+                AikenLeg.RAW_PROBLEMS.addAll(problems);
+            }
+        }
+        for (String k : List.of("Aiken refuses alone", "both refuse, other traces")) {
+            String kind = k.startsWith("Aiken") ? org.julclang.state.testkit.OffLedgerEdits.REFUSES : org.julclang.state.testkit.OffLedgerEdits.TRACES;
+            assertFalse(found.get(k).isEmpty(), k + ": the program's mismatch");
+            assertTrue(failed.get(k) != null && failed.get(k).contains(kind + " on an off-ledger context of a generated program"),
+                    k + ": the suite's four-way run fails on it: " + failed.get(k));
+            assertTrue(found.get(k).stream().allMatch(x -> x.startsWith("rule 8 (raw edits): ")
+                    && x.contains(kind + " on an off-ledger context of a generated program")), k + ": " + found.get(k));
+        }
+        for (String k : List.of("the control: both refuse alike", "the control: unforced")) {
+            assertEquals(List.of(), found.get(k), k);
+            assertNull(failed.get(k), k);
+        }
+    }
 }

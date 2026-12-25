@@ -1403,6 +1403,12 @@ final class AikenLeg {
     static final ThreadLocal<EvalResult[]> UNPAIRED_FORCED = new ThreadLocal<>();
 
     /**
+     * #262 r10 V713 (Fable): a regression's forcing of the off-ledger contexts' results, {aiken, julc}: every evaluated
+     * off-ledger context is judged on these (never recorded in the aggregate counts or pins). Null otherwise.
+     */
+    static final ThreadLocal<EvalResult[]> OFF_LEDGER_FORCED = new ThreadLocal<>();
+
+    /**
      * An unpaired edit's verdicts and traces judged (#253 r5; ADR r34 F58): its problem, or null. Aiken accepting where
      * JuLC refuses is a STOP; a refusal by Aiken alone, an acceptance by both with other complete traces, or refusals by
      * both with other complete traces are differences until ruled on. #262 r4 C328: every one is a rule-8 problem where
@@ -2010,14 +2016,16 @@ final class AikenLeg {
             RAW_COMMUTE[pure ? 0 : 1].incrementAndGet();
             PlutusData jcf = jc, acf = ac;
             String label = org.julclang.state.testkit.RawInner.labelProblem(v.name(), julcContext, jc);   // #253 r8 F70
-            if (label != null) rawProblem(arm + " [" + v.list() + ": " + v.name() + "]: " + label);
+            // #262 r10 V714: returned where it is found (C328's invariant), not only the aggregate's.
+            if (label != null) problem.accept(arm + " [" + v.list() + ": " + v.name() + "]: " + label);
             EvalResult j = ValidatorTest.evaluate(julc, jcf), a = ValidatorTest.evaluate(aiken.program(), acf);
             rawBase(bk, () -> j, () -> a, false);   // the same operation as the mutation runs' (one complete entry)
             // #253 r8 (ADR-0026 r36/r37 rule 8, F61): off-ledger is decided on every evaluated context, in both builds; an edit
             // that removes its base's reason is judged as a ledger context, one that brings a reason is an off-ledger context.
             String offJ = org.julclang.state.testkit.LedgerShape.offLedger(description, jcf), offA = org.julclang.state.testkit.LedgerShape.offLedger(description, acf);
             if ((offJ == null) != (offA == null)) {
-                rawProblem(arm + " [" + v.list() + ": " + v.name() + "]: off-ledger in one build only (JuLC: " + offJ + "; Aiken: " + offA + ")");
+                // #262 r10 V713: returned, so it fails a generated program's suite outside a plan too.
+                problem.accept(arm + " [" + v.list() + ": " + v.name() + "]: off-ledger in one build only (JuLC: " + offJ + "; Aiken: " + offA + ")");
             }
             String offEdit = offJ != null ? offJ : offA;
             if (eligible != null && j.isSuccess() == a.isSuccess()) {
@@ -2038,6 +2046,9 @@ final class AikenLeg {
                 // occurrence (OFF_LEDGER_CONTEXTS), never classified or admitted. Its edits are no rule-8 edits: no tally, no
                 // coverage (an arm needs a ledger-shaped base).
                 String where = arm + " [" + v.list() + ": " + v.name() + "]";
+                // #262 r10 V713: a regression's forced results ({aiken, julc}) for every off-ledger context; never recorded.
+                EvalResult[] forced = OFF_LEDGER_FORCED.get();
+                EvalResult fa = forced != null ? forced[0] : a, fj = forced != null ? forced[1] : j;
                 if (offLedger != null) OFF_LEDGER_EDITS.merge(arm, 1, Integer::sum);
                 OFF_LEDGER_CONTEXTS.evaluated(arm);
                 int[] why = OFF_LEDGER_WHY.computeIfAbsent(v.list() + " | " + offEdit.replaceAll("[0-9a-f]{8,}", "<h>").replaceAll("\\d+", "N"), k -> new int[1]);
@@ -2045,25 +2056,27 @@ final class AikenLeg {
                     why[0]++;
                 }
                 String kind = null;
-                if (a.isSuccess() && !j.isSuccess()) {
+                if (fa.isSuccess() && !fj.isSuccess()) {
                     problem.accept(where + ": the Aiken validator ACCEPTS what the JuLC validator refuses, on an off-ledger context (" + offEdit
-                            + "; JuLC traces " + j.traces() + ")");
-                } else if (a.isSuccess()) {
-                    String d = acceptedTraces(where, a.traces(), j.traces());
+                            + "; JuLC traces " + fj.traces() + ")");
+                } else if (fa.isSuccess()) {
+                    String d = acceptedTraces(where, fa.traces(), fj.traces());
                     if (d != null) problem.accept(d + " (an off-ledger context: " + offEdit + ")");
-                } else if (j.isSuccess()) {
+                } else if (fj.isSuccess()) {
                     kind = org.julclang.state.testkit.OffLedgerEdits.REFUSES;
-                    if (offLedger != null) OFF_LEDGER_REFUSALS.merge(arm, 1, Integer::sum);
-                    OFF_LEDGER_REFUSED.add(where + ": Aiken refuses (traces " + a.traces() + "), JuLC accepts (traces " + j.traces() + ")");
-                } else if (!org.julclang.state.testkit.RawI8.same(a.traces(), j.traces())) {
+                    if (offLedger != null && forced == null) OFF_LEDGER_REFUSALS.merge(arm, 1, Integer::sum);
+                    if (forced == null) OFF_LEDGER_REFUSED.add(where + ": Aiken refuses (traces " + fa.traces() + "), JuLC accepts (traces " + fj.traces() + ")");
+                } else if (!org.julclang.state.testkit.RawI8.same(fa.traces(), fj.traces())) {
                     kind = org.julclang.state.testkit.OffLedgerEdits.TRACES;
                 }
                 if (kind != null) {
-                    OFF_LEDGER_CONTEXTS.record(arm, julcContext, v.list() + ": " + v.name(), kind, offEdit, a.traces(), j.traces());
+                    if (forced == null) OFF_LEDGER_CONTEXTS.record(arm, julcContext, v.list() + ": " + v.name(), kind, offEdit, fa.traces(), fj.traces());
                     // #262 r4 C328's pattern: a five-way plan pins no off-ledger context, so there it is the plan's own problem
-                    // (its gate, a saved case replayed alone too), never only the aggregate count.
-                    if (PLAN_RAW.get() != null) problem.accept(where + ": " + kind + " on an off-ledger context of a generated program (none is pinned; "
-                            + offEdit + "; Aiken traces " + a.traces() + ", JuLC traces " + j.traces() + ")");
+                    // (its gate, a saved case replayed alone too), never only the aggregate count. #262 r10 V713: and a generated
+                    // program's outside a plan (the seven generated suites assert their mismatches only, and pin nothing): a
+                    // problem raw() returns, so it fails the suite (C318). The fixed legs pin theirs (aiken-offledger-edits.tsv).
+                    if (PLAN_RAW.get() != null || GENERATED.equals(contract)) problem.accept(where + ": " + kind + " on an off-ledger context of a generated program (none is pinned; "
+                            + offEdit + "; Aiken traces " + fa.traces() + ", JuLC traces " + fj.traces() + ")");
                 }
                 continue;
             }
