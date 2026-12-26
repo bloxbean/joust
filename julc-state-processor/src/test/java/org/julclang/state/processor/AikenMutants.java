@@ -187,8 +187,10 @@ final class AikenMutants {
      * Guild, Keyed, Keys and Migration past the 10 minutes. On 16 cores the same classes take 0.6 to 2.3 minutes, and CI
      * took 5 to 11 times as long, so the slowest (Keyed, 2.3 minutes here) needs about 25 minutes there: 45 leaves room
      * for a loaded runner. A timeout fails the class; it never skips.
+     * #262 r11: Pool's run (AikenBatchEvaluationTest, with the points #244 r7 added) took 34.7 and 44.8 minutes on CI
+     * runs that passed (9dd45347, 81d09cf9) and passed 45 on 249e0a3b's: 90, with the shard job's limit raised to match.
      */
-    static final long MUTATION_RUN_MINUTES = 45;
+    static final long MUTATION_RUN_MINUTES = 90;
 
     /** The validators whose closing step has run. */
     private static final java.util.Set<String> CLOSED = new java.util.HashSet<>();
