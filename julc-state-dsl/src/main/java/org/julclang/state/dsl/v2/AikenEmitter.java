@@ -110,7 +110,8 @@ final class AikenEmitter {
 
     private final Ir.Program p;
     private final AikenNames names;
-    private final String file;
+    /** The .jsc file the code being emitted comes from (its marks): the contract's, or a library's (M4). */
+    private String file;
     private final Map<String, String> redeemers;
     /** How often each local is read (identity), as written in the emitted Aiken. */
     private final IdentityHashMap<Ir.Local, Integer> uses = new IdentityHashMap<>();
@@ -132,7 +133,7 @@ final class AikenEmitter {
 
     /** Emits {@code p}, which {@link AikenGate#check} accepted. */
     static Emitted emit(Ir.Program p) {
-        return new AikenEmitter(p).run();
+        return AikenNames.forProgram(p, () -> new AikenEmitter(p).run());
     }
 
     private Emitted run() {
@@ -157,6 +158,32 @@ final class AikenEmitter {
             int from = body.length();
             fn(f, body);
             bounded(body.substring(from), f.pos());
+        }
+        // M4: the fns of the .jsc libraries the contract imports (dependency-first), each marked with its library's file. The
+        // libraries' Java (their @OnchainLibrary classes) is what the transition programs run; this is its Aiken twin.
+        // F47 on ADR r26: each library is one block, between a header naming its class, file and SHA-256 and an end line,
+        // so an auditor can cut it out and compare it across importers; its temporaries are numbered from the block's start,
+        // so the block does not depend on the importer's code before it.
+        for (Ir.Library l : p.libraries()) {
+            file = l.fileName();
+            int saved = counter;
+            counter = 0;
+            body.append(libraryHeader(l, "fns"));
+            for (Ir.Fn f : l.fns()) {
+                int from = body.length();
+                try {
+                    inLibrary = true;
+                    names.inLibraryFn(() -> fn(f, body));
+                    bounded(body.substring(from), f.pos());
+                } catch (org.julclang.state.dsl.JscException e) {
+                    throw new AikenGate.InLibrary(l, e);
+                } finally {
+                    inLibrary = false;
+                }
+            }
+            body.append(libraryEnd(l));
+            counter = Math.max(saved, counter);
+            file = p.fileName();
         }
         // The force helper, when a force is left ({@link Seq#tail} removes some): an unused private fn is a warning.
         if (body.indexOf("expect j__seq(") >= 0 || helpers.values().stream().anyMatch(h -> h.contains("expect j__seq(")))
@@ -228,6 +255,21 @@ final class AikenEmitter {
     private int branchesSoFar;
 
     /**
+     * The program's peaks so far, over its functions: nesting depth, grouping parentheses, statements in one function,
+     * branches in one function ({@link #MAX_DEPTH}, {@link #MAX_GROUPING}, {@link #MAX_STATEMENTS}, {@link #MAX_BRANCHES}).
+     */
+    private final int[] peaks = new int[4];
+
+    /** {@code p}'s peaks ({@link #peaks}), from its emission: how near it comes to each shape limit (tests, the PR's table). */
+    static int[] shape(Ir.Program p) {
+        return AikenNames.forProgram(p, () -> {
+            var e = new AikenEmitter(p);
+            e.run();
+            return e.peaks.clone();
+        });
+    }
+
+    /**
      * The deepest nesting of grouping parentheses ({@code (a - (b - c))}, not a call's) one generated function may have
      * (review r4 on #229). Aiken v1.1.23's parser takes time exponential in it, doubling per level: {@code aiken fmt}
      * alone takes 0.1 s at 12 levels, 1.6 s at 16 and 28.6 s at 20 (the jsc parser allows 64). 12 keeps parsing under
@@ -279,11 +321,28 @@ final class AikenEmitter {
                 if (c == ')' && !groups.isEmpty() && groups.pop()) grouping--;
             }
         }
+        peaks[0] = Math.max(peaks[0], max);
+        peaks[1] = Math.max(peaks[1], maxGrouping);
+        peaks[2] = Math.max(peaks[2], statements);
         if (max > MAX_DEPTH) throw AikenGate.tooDeep(where(deepAt), max, MAX_DEPTH);
         if (maxGrouping > MAX_GROUPING) throw AikenGate.tooLong(where(groupAt), maxGrouping + " levels of parentheses in one expression", MAX_GROUPING,
                 "Aiken v1.1.23 parses nested parentheses in time exponential in their depth");
         if (statements > MAX_STATEMENTS) throw AikenGate.tooLong(where(longAt), statements + " statements in one function", MAX_STATEMENTS,
                 "Aiken v1.1.23 overflows its stack on long runs of statements");
+    }
+
+    /**
+     * The first line of a library's block (F47 on ADR r26): its class, its file and the SHA-256 of the file as written (the
+     * binding's {@code libraries} entry), and what the block holds. A plain comment, which Aiken attaches to nothing.
+     */
+    static String libraryHeader(Ir.Library l, String what) {
+        return "// ---- begin .jsc library " + l.qualified() + " (" + l.fileName() + ", sha256 " + l.sourceSha256() + "): its " + what
+                + " ----\n\n";
+    }
+
+    /** The last line of a library's block. */
+    static String libraryEnd(Ir.Library l) {
+        return "// ---- end .jsc library " + l.qualified() + " ----\n\n";
     }
 
     private static Syntax.Pos where(Syntax.Pos at) {
@@ -309,6 +368,22 @@ final class AikenEmitter {
         }
         // M2b: the params (Config), as the Java lowering's @Params record.
         if (p.params() != null) out.append("/// ").append(mark(p.params().pos())).append(" The params (ADR-0009 D1).\n").append(record(Ir.PARAMS, p.params()));
+        // M4: each imported .jsc library's records and enums (dependency-first), under their own names, with the encodings of
+        // their Java types (the library's @OnchainLibrary class), marked with the library's file.
+        for (Ir.Library l : p.libraries()) {
+            file = l.fileName();
+            out.append(libraryHeader(l, "records and enums"));
+            for (Ir.RecordType r : l.records().values()) {
+                out.append("/// ").append(mark(r.pos())).append(" (the .jsc library ").append(l.fileName()).append(")\n").append(record(r.name(), r));
+            }
+            for (Ir.EnumType e : l.enums().values()) {
+                out.append("/// ").append(mark(e.pos())).append(" (the .jsc library ").append(l.fileName())
+                        .append(") Constructors in declaration order (their tags).\n");
+                out.append(sum(e.name(), e));
+            }
+            out.append(libraryEnd(l));
+            file = p.fileName();
+        }
         // M2c: each imported contract's state and declared types, under C_T, with their own encodings: a read state is the
         // other contract's datum, whichever backend built it.
         for (Ir.Foreign f : AikenEmitter.foreign(p)) {
@@ -383,7 +458,9 @@ final class AikenEmitter {
     static final Map<String, String> LIB_TYPES = Map.ofEntries(Map.entry("Value", "joust/value"), Map.entry("Address", "cardano/address"),
             Map.entry("Credential", "cardano/address"), Map.entry("Funds", "joust/funds"), Map.entry("Send", "joust/funds"),
             Map.entry("Deposit", "joust/funds"), Map.entry("DepositClaim", "joust/funds"), Map.entry("ForeignInstance", "joust/funds"),
-            Map.entry("Ctx", "joust/context"), Map.entry("Payout", "joust/payout"));
+            Map.entry("Ctx", "joust/context"), Map.entry("Payout", "joust/payout"),
+            // M4: a BigMap is julc-state-api's MerkleMap (the support library's joust/bigmap).
+            Map.entry("MerkleMap", "joust/bigmap"));
 
     /**
      * The result records the contract's methods return (M2; Effects.record): {@code Outcome}, {@code Received},
@@ -429,14 +506,16 @@ final class AikenEmitter {
         return out;
     }
 
-    private String record(String name, Ir.RecordType r) {
+    private String record(String declared, Ir.RecordType r) {
+        String name = AikenNames.typeName(declared);   // r27: a reserved name with "__" (idempotent: State, C_T, X__ stay)
         if (r.fields().isEmpty()) return "pub type " + name + " {\n  " + name + "\n}\n\n";
         var out = new StringBuilder("pub type ").append(name).append(" {\n");
         for (String f : fields(r)) out.append("  ").append(f).append(",\n");
         return out.append("}\n\n").toString();
     }
 
-    private String sum(String name, Ir.EnumType e) {
+    private String sum(String declared, Ir.EnumType e) {
+        String name = AikenNames.typeName(declared);   // r27, as record's
         var out = new StringBuilder("pub type ").append(name).append(" {\n");
         for (Ir.RecordType v : e.variants().values()) {
             out.append("  ").append(AikenNames.typeName(v.name()));
@@ -480,7 +559,8 @@ final class AikenEmitter {
             case Ty.Ledger l -> l.name();
             case Ty.Instance i -> "ForeignInstance";
             case Ty.DepositT d -> d.memo() == null ? "DepositClaim" : "Deposit_" + Ty.mangle(d.memo());
-            case Ty.BigMapT m -> throw new IllegalStateException("not ported: " + Ty.show(t));
+            // M4: a BigMap is a MerkleMap (its root in the datum; ADR-0002, the support library's joust/bigmap).
+            case Ty.BigMapT m -> "MerkleMap";
             // M3: the stdlib's governance and certificate types; a LedgerMap is the ledger's association list.
             case Ty.Gov g -> qualified && !g.equals(Gov.DATA) ? AikenGov.alias(g.name()) + "." + AikenGov.name(g.name()) : AikenGov.name(g.name());
             case Ty.LedgerMapT m -> "Pairs<" + type(m.key(), qualified) + ", " + type(m.val(), qualified) + ">";
@@ -498,6 +578,7 @@ final class AikenEmitter {
             case Ty.DepositT d -> {
                 if (d.memo() == null) into.computeIfAbsent("joust/funds", k -> new TreeSet<>()).add("DepositClaim");
             }
+            case Ty.BigMapT m -> into.computeIfAbsent("joust/bigmap", k -> new TreeSet<>()).add("MerkleMap");
             default -> { }
         }
         return type(t);
@@ -612,6 +693,7 @@ final class AikenEmitter {
         }
         for (Ir.Invariant inv : p.invariants()) new Counter().block(inv.body());
         for (Ir.Fn f : p.fns()) new Counter().block(f.body());
+        for (Ir.Library l : p.libraries()) for (Ir.Fn f : l.fns()) new Counter().block(f.body());
     }
 
     private final class Counter {
@@ -733,8 +815,8 @@ final class AikenEmitter {
                 case Ir.LedgerOp x -> children(e).forEach(this::expr);
                 case Ir.DepositField x -> children(e).forEach(this::expr);
                 case Ir.CallJava c -> throw new IllegalStateException("not ported");
-                case Ir.BigEmpty m -> throw new IllegalStateException("not ported");
-                case Ir.BigOp m -> throw new IllegalStateException("not ported");
+                case Ir.BigEmpty x -> { }
+                case Ir.BigOp x -> children(e).forEach(this::expr);
             }
         }
     }
@@ -793,8 +875,13 @@ final class AikenEmitter {
             case Ir.MapHof m -> throw new IllegalStateException("a block node");
             case Ir.MapFold m -> throw new IllegalStateException("a block node");
             case Ir.CallJava c -> throw new IllegalStateException("not ported");
-            case Ir.BigEmpty m -> throw new IllegalStateException("not ported");
-            case Ir.BigOp m -> throw new IllegalStateException("not ported");
+            case Ir.BigEmpty m -> List.of();
+            case Ir.BigOp m -> {
+                var out = new ArrayList<Ir.Expr>();
+                out.add(m.map());
+                out.addAll(m.args());
+                yield out;
+            }
         };
     }
 
@@ -813,7 +900,7 @@ final class AikenEmitter {
             case Ir.NoneLit n -> false;
             case Ir.CallFn c -> true;
             case Ir.ListArg l -> AikenStd.LISTS.get(l.op()).mayFail() || anyFails(children(e));
-            case Ir.CallStd c -> AikenStd.row(c.binding()).mayFail() || anyFails(c.args());
+            case Ir.CallStd c -> AikenStd.row(c.binding()).mayFail() || (byEquality(c) && eqFails(listElem(c))) || anyFails(c.args());
             case Ir.Prelude c -> AikenStd.PRELUDE.get(c.op()).mayFail() || anyFails(c.args());
             case Ir.TimePred t -> AikenStd.PRELUDE.get(t.after() ? "after" : "before").mayFail() || mayFail(t.threshold());
             // A division fails on a zero divisor only: a non-zero literal one cannot.
@@ -855,8 +942,10 @@ final class AikenEmitter {
             case Ir.ParamsRef r -> r.type().equals(Ty.VALUE);
             case Ir.DepositField d -> anyFails(children(e));
             case Ir.CallJava c -> throw new IllegalStateException("not ported");
-            case Ir.BigEmpty m -> throw new IllegalStateException("not ported");
-            case Ir.BigOp m -> throw new IllegalStateException("not ported");
+            // M4: a read fails on a key outside the proven read set (MerkleMaps.missing); a write checks its key's length
+            // (unless a Key or Hash) and an Int value's sign and size; isEmpty reads the root and the writes only.
+            case Ir.BigEmpty m -> false;
+            case Ir.BigOp m -> bigFails(m) || anyFails(children(e));
         };
     }
 
@@ -894,8 +983,16 @@ final class AikenEmitter {
     private final boolean ledgerReads;
 
     boolean mirrors(Ty t) {
-        return ledgerReads && mirrors(t, new HashSet<>());
+        return (ledgerReads || inLibrary) && mirrors(t, new HashSet<>());
     }
+
+    /**
+     * #262 C303: whether a library's fns are being emitted. Their comparisons are then always C9's (an option by its index,
+     * records field by field), with helpers of their own names ({@code eqm__}, {@code j__index_of_m__}), so a library's
+     * block is the same text in every importer, with or without ledger reads. On decoded values the two readings agree, so
+     * a library fn's verdict is unchanged in an importer without ledger reads; in one with them it is the reading it needs.
+     */
+    private boolean inLibrary;
 
     private boolean mirrors(Ty t, Set<String> seen) {
         return switch (t) {
@@ -1509,7 +1606,7 @@ final class AikenEmitter {
             params.add(new Param("funds", null, f, "funds", null));
             sig.add(f + ": " + lib("joust/funds", "Funds"));
         }
-        String fname = names.fn(m.name());
+        String fname = names.method(m.name());
         out.append("/// ").append(mark(m.pos())).append(" ").append(describe(m)).append("\n");
         out.append("pub fn ").append(fname).append("(").append(String.join(", ", sig)).append(") -> ").append(ret).append(" {\n")
                 .append(s.out).append("}\n\n");
@@ -1891,6 +1988,7 @@ final class AikenEmitter {
         // are emitted, an outer chain before the chains in its arms); refused at the first branch past it.
         int before = branchesSoFar;
         branchesSoFar += branches.size() - from;
+        peaks[3] = Math.max(peaks[3], branchesSoFar);
         if (branchesSoFar > MAX_BRANCHES)
             throw AikenGate.tooLong(branches.get(from + MAX_BRANCHES - before).pos(), branchesSoFar
                     + " if/else-if branches in one function", MAX_BRANCHES, "Aiken v1.1.23 overflows its stack on long or nested chains");
@@ -2099,8 +2197,8 @@ final class AikenEmitter {
             case Ir.ParamsRef x -> false;
             case Ir.DepositField x -> false;
             case Ir.CallJava c -> throw new IllegalStateException("not ported");
-            case Ir.BigEmpty m -> throw new IllegalStateException("not ported");
-            case Ir.BigOp m -> throw new IllegalStateException("not ported");
+            case Ir.BigEmpty m -> false;
+            case Ir.BigOp m -> false;
         };
     }
 
@@ -2188,6 +2286,11 @@ final class AikenEmitter {
             case Ir.New n -> construct(AikenNames.typeName(n.record()), p.record(n.record()), n.values(), s);
             case Ir.Variant v -> construct(AikenNames.typeName(v.variant()), p.record(v.variant()), v.values(), s);
             case Ir.CallFn c -> force(s, names.fn(c.fn()) + "(" + String.join(", ", args(c.args(), s)) + ")", want);
+            // std/list's indexOf over a type compared by a helper: the Java lowering's indexOf__ helper (byEquality).
+            case Ir.CallStd c when byEquality(c) -> {
+                String l = ex(c.args().get(0), s), v = ex(c.args().get(1), s);
+                yield strict(s, indexOf(listElem(c)) + "(" + l + ", " + v + ", 0)", eqFails(listElem(c)), want);
+            }
             case Ir.CallStd c -> twin(AikenStd.row(c.binding()), c.args(), s, want);
             case Ir.Prelude c -> twin(AikenStd.PRELUDE.get(c.op()), c.args(), s, want);
             case Ir.TimePred t -> twin(AikenStd.PRELUDE.get(t.after() ? "after" : "before"), List.of(t.threshold()), s, want);
@@ -2395,9 +2498,58 @@ final class AikenEmitter {
                 yield strict(s, value, mayFail(f.body()), want);
             }
             case Ir.CallJava c -> throw new IllegalStateException("not ported");
-            case Ir.BigEmpty m -> throw new IllegalStateException("not ported");
-            case Ir.BigOp m -> throw new IllegalStateException("not ported");
+            case Ir.BigEmpty m -> q("j__bigmap.empty") + "()";
+            case Ir.BigOp o -> bigOp(o, s, want);
         };
+    }
+
+    /** A Key or Hash key: 28 bytes (ADR-0018 D5, checked where it enters), so its length is never checked (JavaEmitter.sized). */
+    private static boolean sized(Ty key) {
+        return key.equals(Ty.KEY) || key.equals(Ty.HASH);
+    }
+
+    /** Whether a BigMap operation itself can fail (its operands aside): JavaEmitter.bigOp's lowering, call for call. */
+    private static boolean bigFails(Ir.BigOp o) {
+        Ty.BigMapT bt = (Ty.BigMapT) o.map().type();
+        return switch (o.op()) {
+            case "at", "has", "get" -> true;
+            case "isEmpty" -> false;
+            case "set" -> bt.val().equals(Ty.INT) || !sized(bt.key());
+            case "delete" -> !sized(bt.key());
+            default -> throw new IllegalStateException("BigMap ." + o.op());
+        };
+    }
+
+    /**
+     * M4: a BigMap operation, as JavaEmitter.bigOp lowers it (ADR-0018 D7): {@code m[k]} is {@code getInt(m, k, 0)};
+     * {@code get} an Option ({@code bigGet__Int}/{@code bigGet__Bytes}); {@code set} on Int values {@code setInt} (0
+     * removes, a negative value refused), on Bytes {@code put}; {@code delete} {@code remove}; a key that is not a Key or
+     * Hash checked first to be at most 64 bytes, with the Java helpers' messages ({@code bigSet__*}, {@code bigDelete__}).
+     * Each the support library's {@code joust/bigmap} twin; a call that can fail is forced where it is written.
+     */
+    private String bigOp(Ir.BigOp o, Seq s, String want) {
+        Ty.BigMapT bt = (Ty.BigMapT) o.map().type();
+        boolean ints = bt.val().equals(Ty.INT), sized = sized(bt.key());
+        String m = ex(o.map(), s);
+        var a = args(o.args(), s);
+        String call = switch (o.op()) {
+            case "at" -> q("j__bigmap.get_int") + "(" + m + ", " + a.get(0) + ", 0)";
+            case "has" -> q("j__bigmap.contains") + "(" + m + ", " + a.get(0) + ")";
+            case "isEmpty" -> q("j__bigmap.is_empty") + "(" + m + ")";
+            case "get" -> q(ints ? "j__bigmap.get_option_int" : "j__bigmap.get_option") + "(" + m + ", " + a.get(0) + ")";
+            case "delete" -> {
+                if (!sized) messages.add(AikenStd.BIG_DELETE_KEY);
+                yield q(sized ? "j__bigmap.remove" : "j__bigmap.remove_key") + "(" + m + ", " + a.get(0) + ")";
+            }
+            case "set" -> {
+                if (ints) messages.add(AikenStd.BIG_SET_NEGATIVE);
+                if (!sized) messages.add(AikenStd.BIG_SET_KEY);
+                String f = ints ? (sized ? "j__bigmap.set_int" : "j__bigmap.set_int_key") : (sized ? "j__bigmap.put" : "j__bigmap.put_key");
+                yield q(f) + "(" + m + ", " + a.get(0) + ", " + a.get(1) + ")";
+            }
+            default -> throw new IllegalStateException("BigMap ." + o.op());
+        };
+        return strict(s, call, bigFails(o), want);
     }
 
     /**
@@ -2577,7 +2729,8 @@ final class AikenEmitter {
 
     private static String typeMangle(String name) {
         int d = name.indexOf('.');
-        if (d < 0) return AikenNames.modulePath(null, name);
+        // r27: a declared type with a reserved name (Address, Int) is not the ledger's or the prelude's type of that name.
+        if (d < 0) return AikenNames.modulePath(null, name) + (AikenNames.own(name).equals(name) ? "" : "__");
         return AikenNames.modulePath(null, name.substring(0, d)) + "__" + AikenNames.modulePath(null, name.substring(d + 1));
     }
 
@@ -2723,7 +2876,7 @@ final class AikenEmitter {
      */
     private String equality(Ty t) {
         if (t.equals(Ty.CREDENTIAL)) return q("jaddr.same_credential");
-        String h = "eq__" + checkMangle(t);
+        String h = (inLibrary ? "eqm__" : "eq__") + checkMangle(t);
         if (helpers.containsKey(h)) return h;
         helpers.put(h, "");
         String body = switch (t) {
@@ -2779,6 +2932,40 @@ final class AikenEmitter {
                 : "an option read by its index, as JuLC reads it (review C9 on #243)";
         helpers.put(h, "/// (generated) Equality of " + Ty.show(t) + " values (ADR-0018 D6): " + how + ".\nfn "
                 + h + "(a: " + ty(t) + ", b: " + ty(t) + ") -> Bool {\n  " + body + "\n}\n\n");
+        return h;
+    }
+
+    /**
+     * Whether {@code c} is std/list's indexOf over elements whose equality is not {@code ==} on the data: a Value, or a type
+     * {@link #helperEq} compares (one holding a Value, a credential or an address; an option in a program with ledger
+     * reads). The support library's {@code index_of} compares by {@code ==}; JuLC's indexOf__ compares by the Java
+     * lowering's elemEq, so these get {@link #indexOf}, which compares as JuLC does.
+     */
+    private boolean byEquality(Ir.CallStd c) {
+        if (!c.binding().module().equals("std/list") || !c.binding().name().equals("indexOf")) return false;
+        Ty e = listElem(c);
+        return e.equals(Ty.VALUE) || helperEq(e);
+    }
+
+    private static Ty listElem(Ir.CallStd c) {
+        return ((Ty.ListT) c.args().get(0).type()).elem();
+    }
+
+    /**
+     * The indexOf helper of {@code t} (M4): the Java lowering's {@code indexOf__<t>} (JavaEmitter), element by element from
+     * index 0, each compared with the value by {@link #elemEq} ({@code eq__<t>(x, v)}: a Value field made canonical, as
+     * JuLC's {@code ValueAdapter.same(fromWire(..), fromWire(..))}), the first equal one's index, else None. The same order
+     * and laziness: no element after the first equal one is compared, so a malformed one there fails neither.
+     */
+    private String indexOf(Ty t) {
+        String h = (inLibrary ? "j__index_of_m__" : "j__index_of__") + checkMangle(t);
+        if (helpers.containsKey(h)) return h;
+        helpers.put(h, "");
+        String eq = elemEq(t, "x", "v");
+        helpers.put(h, "/// (generated) std/list's indexOf over " + Ty.show(t) + " (ADR-0018 D6): the Java lowering's indexOf__ helper,\n/// each"
+                + " element compared with the value as its == compares them (eq__); the first index, or None.\nfn " + h + "(xs: " + ty(new Ty.ListT(t))
+                + ", v: " + ty(t) + ", i: Int) -> Option<Int> {\n  when xs is {\n    [] -> None\n    [x, ..rest] ->\n      if " + eq
+                + " {\n        Some(i)\n      } else {\n        " + h + "(rest, v, i + 1)\n      }\n  }\n}\n\n");
         return h;
     }
 

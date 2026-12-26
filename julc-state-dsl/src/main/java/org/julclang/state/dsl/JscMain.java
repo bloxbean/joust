@@ -1059,7 +1059,8 @@ public final class JscMain {
                         : frontEnd == DEFAULT ? lowerWithWarnings(text, f.getFileName().toString(), id(src, f), modules, tracked)
                         : frontEnd.lower(text, f.getFileName().toString());
                 var aikenFiles = new java.util.LinkedHashMap<Path, String>();
-                if (aikenLowered != null) {
+                // M4: a .jsc library has no Aiken files of its own (its code is in each importing contract's modules).
+                if (aikenLowered != null && !aikenLowered.library()) {
                     aikenFiles.put(aikenOut.resolve(aikenLowered.typesPath()).normalize(), aikenLowered.typesAk());
                     aikenFiles.put(aikenOut.resolve(aikenLowered.transitionsPath()).normalize(), aikenLowered.transitionsAk());
                     aikenFiles.put(aikenOut.resolve(aikenLowered.bindingPath()).normalize(), aikenLowered.bindingJson());

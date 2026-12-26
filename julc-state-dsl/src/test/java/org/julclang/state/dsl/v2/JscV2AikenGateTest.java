@@ -5,6 +5,7 @@ import org.julclang.state.dsl.v2.Syntax.Pos;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -28,67 +29,380 @@ class JscV2AikenGateTest {
     }
 
     /**
-     * The examples outside M1 to M3, each refused at the first feature the gate meets (file:line:col, the feature, the
-     * milestone). Shop is M2's in ADR-0026 §8 but imports a {@code .jsc} library: it moves to M4 with that feature. M3
-     * ports owned objects, migration, the purposes, batched actions and keyed objects: its examples are built (the
-     * emitter test's M3 list), TwinReader too (Twin's owned objects are ported).
+     * ADR-0026 M4: the examples M4 ports (BigMap state, the .jsc library Shop imports) lower for the Aiken backend; fees.jsc,
+     * a library, lowers to no Aiken files of its own (its records, enums and fns are emitted into each importer's modules).
      */
     @ParameterizedTest
-    @CsvSource(delimiter = '|', value = {
-            // M3 ports Armory's owned type: its BigMap is M4's.
-            "Armory.jsc     | 11:9  | a BigMap (BigMap<Bytes, Int>)                | M4",
-            "Bounds.jsc     | 9:1   | a BigMap (BigMap<Bytes, Int>)                | M4",
-            "fees.jsc       | 1:1   | a .jsc library                               | M4",
-            "Shop.jsc       | 4:1   | importing a .jsc library (fees.jsc)          | M4",
-            "Token.jsc      | 7:1   | a BigMap (BigMap<Key, Int>)                  | M4",
-    })
-    void featuresOutsideM3AreRefusedAtTheirSite(String file, String at, String feature, String milestone) {
-        var e = refusal(file);
-        assertEquals("JSC1400", e.code, e.format(file));
-        String f = e.format(file);
-        assertTrue(f.startsWith(file + ":" + at + ": error[JSC1400]: " + feature), f);
-        assertTrue(f.contains("is not supported by the Aiken backend yet (ADR-0026 " + milestone + "); build with onchain = julc"), f);
+    @ValueSource(strings = {"Armory.jsc", "Bounds.jsc", "Token.jsc", "Points.jsc", "Ledger.jsc", "Shelf.jsc", "Locker.jsc", "Safes.jsc",
+            "MapInbox.jsc", "MapVotes.jsc", "Shop.jsc"})
+    void theM4ExamplesLower(String file) {
+        String id = Examples.DIR + file;
+        var a = JscV2.lowerAiken(Examples.files().get(id), file, id, Examples.modules(), JavaLibraries.NONE);
+        assertFalse(a.library(), file);
+        assertNotNull(a.bindingJson(), file);
+    }
+
+    @Test
+    void aLibraryLowersToNoAikenFilesOfItsOwn() {
+        String id = Examples.DIR + "fees.jsc";
+        var a = JscV2.lowerAiken(Examples.files().get(id), "fees.jsc", id, Examples.modules(), JavaLibraries.NONE);
+        assertTrue(a.library());
+        assertNull(a.bindingJson());
     }
 
     /**
-     * #229 final pass D55: a refusal is placed at the import that brings what it names. With a supported std/ import first,
-     * Shop's import of fees.jsc is still the one reported (line 5), never the std/ import before it.
+     * ADR-0026 M4: Shop's binding names fees.jsc with the SHA-256 of the file as written, so an edit of the library changes
+     * the binding, and with it the contract's mark; its records and enums are bound under their own names (Fees.Line).
      */
     @Test
-    void anUnsupportedImportIsPlacedAtItsOwnImport_notAnEarlierStdImport() {
+    void anImportersBinding_namesItsLibraryFile_andChangesWithIt() throws Exception {
         String id = Examples.DIR + "Shop.jsc";
-        String text = Examples.files().get(id);
-        String marker = "import { Line, Tier,";
-        assertTrue(text.indexOf(marker) > 0 && text.split("\n", -1)[3].startsWith(marker), text);
-        String mixed = text.replace(marker, "import { sign } from \"std/math\"\n" + marker);
-        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(mixed, "Shop.jsc", id, Examples.modules(), JavaLibraries.NONE));
-        assertTrue(e.format("Shop.jsc").startsWith("Shop.jsc:5:1: error[JSC1400]: importing a .jsc library (fees.jsc)"), e.format("Shop.jsc"));
+        String fees = Examples.files().get(Examples.DIR + "fees.jsc");
+        var a = JscV2.lowerAiken(Examples.files().get(id), "Shop.jsc", id, Examples.modules(), JavaLibraries.NONE);
+        String sha = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(fees.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        assertTrue(a.bindingJson().contains("{\"fqcn\": \"org.julclang.state.examples.dsl.Fees\", \"source\": \"fees.jsc\", \"sha256\": \""
+                + sha + "\"}"), a.bindingJson());
+        assertTrue(a.bindingJson().contains("\"Fees.Line\": \"Line\""), a.bindingJson());
+        var files = new java.util.LinkedHashMap<>(Examples.files());
+        files.put(Examples.DIR + "fees.jsc", fees + "\n// an edit\n");
+        var edited = JscV2.lowerAiken(Examples.files().get(id), "Shop.jsc", id, org.julclang.state.dsl.v2.JscModules.of(files), JavaLibraries.NONE);
+        assertNotEquals(a.bindingJson(), edited.bindingJson());
+        // A comment changes no code: only the library block's header, which carries the file's SHA-256 (F47).
+        String editedSha = sha256(fees + "\n// an edit\n");
+        assertEquals(a.typesAk().replace(sha, editedSha), edited.typesAk(), "a comment changes no code");
+        assertEquals(a.transitionsAk().replace(sha, editedSha), edited.transitionsAk(), "a comment changes no code");
+        assertNotEquals(a.typesAk(), edited.typesAk(), "the block's header names the file's SHA-256");
     }
 
-    /**
-     * #229 D60: the program lists its libraries dependency-first, so with Shop importing fees and fees importing basis its
-     * first library is basis, which Shop never names. The refusal stays at the import that brings it in (5:1, fees.jsc,
-     * after a std/ import), never at 1:1.
-     */
-    @Test
-    void aTransitiveLibraryIsRefusedAtTheMainSourcesImport() {
-        String id = Examples.DIR + "Shop.jsc";
-        String marker = "import { Line, Tier,";
-        String mixed = Examples.files().get(id).replace(marker, "import { sign } from \"std/math\"\n" + marker);
+    /** A library with code the backend refuses: fees.jsc's fee through expMod, from {@code basis} when given. */
+    private static java.util.Map<String, String> feesWithExpMod(boolean viaBasis) {
         var files = new java.util.LinkedHashMap<>(Examples.files());
         String fees = files.get(Examples.DIR + "fees.jsc");
         String feeFn = "fn fee(amount: Int, bps: Int): Int = amount * bps / 10_000";
         assertTrue(fees.contains(feeFn) && fees.contains("import { slice } from \"std/bytes\"\n"), fees);
-        files.put(Examples.DIR + "fees.jsc", fees.replace("import { slice } from \"std/bytes\"\n",
-                "import { slice } from \"std/bytes\"\nimport { half } from \"./basis.jsc\"\n").replace(feeFn,
-                "fn fee(amount: Int, bps: Int): Int = half(amount * bps * 2) / 10_000"));
-        files.put(Examples.DIR + "basis.jsc", "jsc 1\nlibrary org.julclang.state.examples.dsl\n\nfn half(n: Int): Int = n / 2\n");
-        var modules = org.julclang.state.dsl.v2.JscModules.of(files);
-        // The JuLC lowering takes the arrangement (fees really imports basis), and lists basis first.
+        if (viaBasis) {
+            files.put(Examples.DIR + "fees.jsc", fees.replace("import { slice } from \"std/bytes\"\n",
+                    "import { slice } from \"std/bytes\"\nimport { half } from \"./basis.jsc\"\n").replace(feeFn,
+                    "fn fee(amount: Int, bps: Int): Int = half(amount * bps * 2) / 10_000"));
+            files.put(Examples.DIR + "basis.jsc", "jsc 1\nlibrary org.julclang.state.examples.dsl\n\nimport { expMod } from \"std/math\"\n\n"
+                    + "fn half(n: Int): Int = expMod(n, 1, 1_000_000_007) / 2\n");
+        } else {
+            files.put(Examples.DIR + "fees.jsc", fees.replace("import { slice } from \"std/bytes\"\n",
+                    "import { slice } from \"std/bytes\"\nimport { expMod } from \"std/math\"\n").replace(feeFn,
+                    "fn fee(amount: Int, bps: Int): Int = expMod(amount * bps, 1, 1_000_000_007) / 10_000"));
+        }
+        return files;
+    }
+
+    /**
+     * #229 final pass D55, ADR-0026 M4: a refusal inside a library is placed at the import that brings it in, naming the
+     * library's own position. With a supported std/ import first, Shop's import of fees.jsc is the one reported (line 5).
+     */
+    @Test
+    void aRefusalInALibrary_isPlacedAtItsImport_notAnEarlierStdImport() {
+        String id = Examples.DIR + "Shop.jsc";
+        String marker = "import { Line, Tier,";
+        String mixed = Examples.files().get(id).replace(marker, "import { sign } from \"std/math\"\n" + marker);
+        var modules = org.julclang.state.dsl.v2.JscModules.of(feesWithExpMod(false));
+        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(mixed, "Shop.jsc", id, modules, JavaLibraries.NONE));
+        String f = e.format("Shop.jsc");
+        assertTrue(f.startsWith("Shop.jsc:5:1: error[JSC1400]: the imported library fees.jsc cannot be built by the Aiken backend (fees.jsc:"), f);
+        assertTrue(f.contains("expMod is not supported by the Aiken backend") && f.contains("so neither can a contract that imports it"), f);
+    }
+
+    /**
+     * #229 D60: the program lists its libraries dependency-first, so with Shop importing fees and fees importing basis its
+     * first library is basis, which Shop never names. A refusal in basis stays at the import that brings it in (5:1,
+     * fees.jsc, after a std/ import), never at 1:1, and names basis.
+     */
+    @Test
+    void aTransitiveLibrarysRefusal_isPlacedAtTheMainSourcesImport() {
+        String id = Examples.DIR + "Shop.jsc";
+        String marker = "import { Line, Tier,";
+        String mixed = Examples.files().get(id).replace(marker, "import { sign } from \"std/math\"\n" + marker);
+        var modules = org.julclang.state.dsl.v2.JscModules.of(feesWithExpMod(true));
         var program = Checker.check(mixed, "Shop.jsc", id, modules);
         assertEquals(List.of("basis.jsc", "fees.jsc"), program.libraries().stream().map(Ir.Library::fileName).toList());
         var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(mixed, "Shop.jsc", id, modules, JavaLibraries.NONE));
-        assertTrue(e.format("Shop.jsc").startsWith("Shop.jsc:5:1: error[JSC1400]: importing a .jsc library (fees.jsc)"), e.format("Shop.jsc"));
+        assertTrue(e.format("Shop.jsc").startsWith("Shop.jsc:5:1: error[JSC1400]: the imported library basis.jsc cannot be built by the Aiken"
+                + " backend (basis.jsc:6:"), e.format("Shop.jsc"));
+    }
+
+    /** Shop with a second library, extra.jsc ({@code body}), imported after fees.jsc (Shop's line 5). */
+    private static Map<String, String> shopWithExtra(String body, String names) {
+        var files = new LinkedHashMap<>(Examples.files());
+        files.put(Examples.DIR + "extra.jsc", "jsc 1\nlibrary org.julclang.state.examples.dsl\n\n" + body);
+        String id = Examples.DIR + "Shop.jsc";
+        String shop = files.get(id);
+        assertTrue(shop.contains("from \"./fees.jsc\"\n"), shop);
+        files.put(id, shop.replace("from \"./fees.jsc\"\n", "from \"./fees.jsc\"\nimport { " + names + " } from \"./extra.jsc\"\n"));
+        return files;
+    }
+
+    /**
+     * F45 on ADR r26: with two libraries, a refusal in the second is placed at the import that names the second (Shop's line
+     * 5), not at the first library's import (line 4), with the second library's own position.
+     */
+    @Test
+    void aRefusalInTheSecondLibrary_isPlacedAtThatLibrarysImport_notTheFirsts() {
+        String id = Examples.DIR + "Shop.jsc";
+        var files = shopWithExtra("import { expMod } from \"std/math\"\n\nfn boom(n: Int): Int = expMod(n, 1, 7)\n", "boom");
+        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(files.get(id), "Shop.jsc", id, JscModules.of(files), JavaLibraries.NONE));
+        String f = e.format("Shop.jsc");
+        assertTrue(f.startsWith("Shop.jsc:5:1: error[JSC1400]: the imported library extra.jsc cannot be built by the Aiken backend (extra.jsc:6:"),
+                f);
+        assertTrue(f.contains("expMod is not supported by the Aiken backend"), f);
+    }
+
+    /**
+     * r27 (F44), the coordinator's decision on F45's clash: a library fn named like one of the contract's methods (JuLC
+     * takes both: the fn is a static method of the library's class, the method one of the contract's) builds on Aiken
+     * too. The library fn's Aiken name is derived from the library's fqcn, so the two never meet; the call of the fn in a
+     * method reaches the library's fn, and the method keeps its own name. AikenLibraryNameClashFourWayTest (toolchain)
+     * runs such a build on every leg.
+     */
+    @Test
+    void aLibraryFnNamedLikeAMethod_buildsOnBothBackends_underItsLibrarysName() {
+        String id = Examples.DIR + "Shop.jsc";
+        var files = shopWithExtra("fn buy(n: Int): Int = n + 1\n", "buy");
+        files.put(id, files.get(id).replace("sold: sold + 1,", "sold: buy(sold),"));
+        assertNotNull(JscV2.lower(files.get(id), "Shop.jsc", id, JscModules.of(files)).java(), "JuLC builds it");
+        var a = JscV2.lowerAiken(files.get(id), "Shop.jsc", id, JscModules.of(files), JavaLibraries.NONE);
+        String t = a.transitionsAk();
+        assertTrue(t.contains("pub fn buy("), "the method keeps its name: " + t);
+        assertTrue(t.contains("pub fn lib__org_julclang_state_examples_dsl__extra__buy(n: Int) -> Int"), t);
+        assertTrue(t.contains("sold: lib__org_julclang_state_examples_dsl__extra__buy(state.sold)")
+                || t.matches("(?s).*lib__org_julclang_state_examples_dsl__extra__buy\\([^)]*sold\\).*"), "the call reaches the library fn: " + t);
+        assertFalse(t.contains("u_627579"), "no hex name: " + t);
+    }
+
+    /** The fqcn-derived names: deterministic, of the fqcn and the fn's value name. */
+    @Test
+    void aLibraryFnsAikenName_isDerivedFromItsLibrarysFqcn() {
+        assertEquals("lib__org_julclang_state_examples_dsl__fees__fee", AikenNames.libraryFn("org.julclang.state.examples.dsl.Fees", "fee"));
+        assertEquals("lib__app__my_fees__non_negative", AikenNames.libraryFn("app.MyFees", "nonNegative"));
+        assertEquals("lib___fees__u_615f62", AikenNames.libraryFn("Fees", "a_b"));
+        for (String n : List.of("fee", "nonNegative", "a_b", "type")) assertFalse(AikenNames.value(n).contains("__"), n);
+    }
+
+    /**
+     * r27 (the coordinator's decision on reserved type names): a library type with a name the generated Aiken keeps for
+     * itself builds, written with {@code __}, in the library's block. (Before, AikenNames refused it, and F45 placed that
+     * refusal at the library's import; no AikenNames refusal of a library's name is reachable any more.)
+     */
+    @Test
+    void aLibraryTypeWithAReservedName_buildsUnderItsRenamedName() {
+        String id = Examples.DIR + "Shop.jsc";
+        var files = shopWithExtra("type Fuzzer = { n: Int }\n\nfn fuzz(n: Int): Fuzzer = Fuzzer { n: n }\n", "Fuzzer, fuzz");
+        assertNotNull(JscV2.lower(files.get(id), "Shop.jsc", id, JscModules.of(files)).java(), "JuLC builds it");
+        var a = JscV2.lowerAiken(files.get(id), "Shop.jsc", id, JscModules.of(files), JavaLibraries.NONE);
+        assertTrue(a.typesAk().contains("pub type Fuzzer__ {\n  n: Int,\n}"), a.typesAk());
+        assertTrue(a.transitionsAk().contains("Fuzzer__ { n") && !a.transitionsAk().contains("Fuzzer {"), a.transitionsAk());
+    }
+
+    /**
+     * F46 on ADR r26, case 1: a library imported by a library. Shop imports fees.jsc, which imports basis.jsc: the binding
+     * lists both (dependency-first), each with the SHA-256 of its file, so an edit of basis.jsc alone (Shop never names it)
+     * changes Shop's binding and so its mark.
+     */
+    @Test
+    void aLibraryImportedByALibrary_isListedAndHashedInTheImportersBinding() throws Exception {
+        String id = Examples.DIR + "Shop.jsc";
+        var files = new LinkedHashMap<>(Examples.files());
+        String fees = files.get(Examples.DIR + "fees.jsc");
+        String feeFn = "fn fee(amount: Int, bps: Int): Int = amount * bps / 10_000";
+        assertTrue(fees.contains(feeFn), fees);
+        files.put(Examples.DIR + "fees.jsc", fees.replace("import { slice } from \"std/bytes\"\n",
+                "import { slice } from \"std/bytes\"\nimport { half } from \"./basis.jsc\"\n").replace(feeFn,
+                "fn fee(amount: Int, bps: Int): Int = half(amount * bps * 2) / 10_000"));
+        String basis = "jsc 1\nlibrary org.julclang.state.examples.dsl\n\nfn half(n: Int): Int = n / 2\n";
+        files.put(Examples.DIR + "basis.jsc", basis);
+        var a = JscV2.lowerAiken(files.get(id), "Shop.jsc", id, JscModules.of(files), JavaLibraries.NONE);
+        String b = a.bindingJson();
+        int basisAt = b.indexOf("\"source\": \"basis.jsc\", \"sha256\": \"" + sha256(basis) + "\"");
+        int feesAt = b.indexOf("\"source\": \"fees.jsc\", \"sha256\": \"" + sha256(files.get(Examples.DIR + "fees.jsc")) + "\"");
+        assertTrue(basisAt > 0 && feesAt > basisAt, "both, dependency-first: " + b);
+        assertTrue(a.transitionsAk().contains("// ---- begin .jsc library org.julclang.state.examples.dsl.Basis (basis.jsc, sha256 " + sha256(basis)),
+                a.transitionsAk());
+        files.put(Examples.DIR + "basis.jsc", basis + "// an edit\n");
+        var edited = JscV2.lowerAiken(files.get(id), "Shop.jsc", id, JscModules.of(files), JavaLibraries.NONE);
+        assertNotEquals(a.bindingSha256(), edited.bindingSha256(), "an edit of the inner library changes the importer's mark");
+    }
+
+    /**
+     * F46 on ADR r26, case 2: a library reached only through an imported contract. A contract whose state, declared types
+     * or memos use a library's type cannot be imported, on either backend (the checker's JSC0746). A contract that uses a
+     * library only in its methods can be: the importer's Aiken holds no text of that library (it holds the imported
+     * contract's types only), so its binding lists no library, and an edit of the library changes nothing it emits.
+     */
+    @Test
+    void aLibraryReachedOnlyThroughAnImportedContract_isNoneOfTheImportersText() {
+        String util = "jsc 1\nlibrary t\n\ntype Half = { n: Int }\n\nfn half(n: Int): Int = n / 2\n";
+        String reader = """
+                jsc 1
+                package t
+                import contract { B } from "./B.jsc"
+                contract Reader {
+                  params { b: Instance<B> }
+                  state { n: Int }
+                  init() { return { n: 0 } }
+                  action give() open {
+                    deposit(params.b, Value.lovelace(2000000), 0)
+                    return state
+                  }
+                }
+                """;
+        String typed = """
+                jsc 1
+                package t
+                import { Half } from "./util.jsc"
+                contract B {
+                  state { owner: Key, h: Half }
+                  init() { return { owner: caller, h: Half { n: 0 } } }
+                  action take() receives { return state }
+                }
+                """;
+        var refusedFiles = Map.of("t/util.jsc", util, "t/B.jsc", typed, "t/Reader.jsc", reader);
+        var julc = assertThrows(JscException.class, () -> JscV2.lower(reader, "Reader.jsc", "t/Reader.jsc", JscModules.of(refusedFiles)));
+        var aiken = assertThrows(JscException.class, () -> JscV2.lowerAiken(reader, "Reader.jsc", "t/Reader.jsc", JscModules.of(refusedFiles),
+                JavaLibraries.NONE));
+        assertEquals("JSC0746", julc.code, julc.format("Reader.jsc"));
+        assertEquals("JSC0746", aiken.code, aiken.format("Reader.jsc"));
+        String methodsOnly = """
+                jsc 1
+                package t
+                import { half } from "./util.jsc"
+                contract B {
+                  state { owner: Key, n: Int }
+                  init() { return { owner: caller, n: 0 } }
+                  action take() receives { return { ...state, n: half(state.n) } }
+                }
+                """;
+        var files = new LinkedHashMap<>(Map.of("t/util.jsc", util, "t/B.jsc", methodsOnly, "t/Reader.jsc", reader));
+        var a = JscV2.lowerAiken(reader, "Reader.jsc", "t/Reader.jsc", JscModules.of(files), JavaLibraries.NONE);
+        assertFalse(a.bindingJson().contains("\"libraries\""), a.bindingJson());
+        assertFalse(a.typesAk().contains(".jsc library") || a.transitionsAk().contains(".jsc library"), a.typesAk() + a.transitionsAk());
+        files.put("t/util.jsc", util.replace("n / 2", "n / 3"));
+        var edited = JscV2.lowerAiken(reader, "Reader.jsc", "t/Reader.jsc", JscModules.of(files), JavaLibraries.NONE);
+        assertEquals(a.typesAk(), edited.typesAk());
+        assertEquals(a.transitionsAk(), edited.transitionsAk());
+        assertEquals(a.bindingJson(), edited.bindingJson());
+    }
+
+    /**
+     * F47 on ADR r26: each library is one block in types.ak and one in transitions.ak, between a header naming its class,
+     * file and SHA-256 and an end line; the block's text does not depend on the importer (its temporaries are numbered
+     * from the block's start), so two importers' blocks are equal byte for byte.
+     */
+    @Test
+    void eachLibraryIsOneBlock_underAHeaderWithItsSha256_equalAcrossImporters() throws Exception {
+        String id = Examples.DIR + "Shop.jsc";
+        String fees = Examples.files().get(Examples.DIR + "fees.jsc");
+        var a = JscV2.lowerAiken(Examples.files().get(id), "Shop.jsc", id, Examples.modules(), JavaLibraries.NONE);
+        String begin = "// ---- begin .jsc library org.julclang.state.examples.dsl.Fees (fees.jsc, sha256 " + sha256(fees) + "): its ";
+        String end = "// ---- end .jsc library org.julclang.state.examples.dsl.Fees ----\n";
+        for (String ak : List.of(a.typesAk(), a.transitionsAk())) {
+            assertEquals(1, ak.split(java.util.regex.Pattern.quote(begin), -1).length - 1, ak);
+            assertEquals(1, ak.split(java.util.regex.Pattern.quote(end), -1).length - 1, ak);
+            String block = block(ak, begin, end);
+            assertTrue(block.contains("fees.jsc:"), "every declaration in the block is marked with the library's file: " + block);
+        }
+        assertTrue(block(a.typesAk(), begin, end).contains("pub type Line {"), a.typesAk());
+        assertTrue(block(a.transitionsAk(), begin, end).contains("pub fn lib__org_julclang_state_examples_dsl__fees__fee("), a.transitionsAk());
+        // A second importer, with code of its own before the block (Shop's methods, more temporaries): the same blocks.
+        var files = new LinkedHashMap<>(Examples.files());
+        String other = files.get(id).replace("contract Shop(", "contract Till(");
+        files.put(Examples.DIR + "Till.jsc", other);
+        var b = JscV2.lowerAiken(other, "Till.jsc", Examples.DIR + "Till.jsc", JscModules.of(files), JavaLibraries.NONE);
+        assertEquals(block(a.transitionsAk(), begin, end), block(b.transitionsAk(), begin, end));
+        assertEquals(block(a.typesAk(), begin, end), block(b.typesAk(), begin, end));
+        // And with a library local named like a method one importer has and the other has not (Shop's buy; Till's is
+        // purchase): the local keeps its name in both, since a library's body never calls an importer's function.
+        String withLocal = fees + "\nfn spare(buy: Int): Int = buy + 1\n";
+        files.put(Examples.DIR + "fees.jsc", withLocal);
+        files.put(Examples.DIR + "Till.jsc", other.replace("action buy()", "action purchase()"));
+        assertNotEquals(other, files.get(Examples.DIR + "Till.jsc"));
+        var c = JscV2.lowerAiken(files.get(id), "Shop.jsc", id, JscModules.of(files), JavaLibraries.NONE);
+        var d = JscV2.lowerAiken(files.get(Examples.DIR + "Till.jsc"), "Till.jsc", Examples.DIR + "Till.jsc", JscModules.of(files), JavaLibraries.NONE);
+        String begin2 = begin.replace(sha256(fees), sha256(withLocal));
+        String shopBlock = block(c.transitionsAk(), begin2, end);
+        assertTrue(shopBlock.contains("pub fn lib__org_julclang_state_examples_dsl__fees__spare(buy: Int) -> Int"), shopBlock);
+        assertTrue(c.transitionsAk().contains("pub fn buy("), c.transitionsAk());
+        assertEquals(shopBlock, block(d.transitionsAk(), begin2, end));
+    }
+
+    /**
+     * #262 C303: a library's block does not depend on its importer. Its type {@code CallBuy} (the shape of a generated
+     * redeemer constructor) is {@code CallBuy__} in an importer with an action {@code buy}, in one with {@code purchase}
+     * and in one with a vote handler (ledger reads); its option comparison and its indexOf over options are the same text
+     * in all three (C9's reading, its own helpers), so the blocks are equal byte for byte.
+     */
+    @Test
+    void aLibrarysBlock_isTheSameText_whateverTheImportersNamesAndLedgerReads() throws Exception {
+        String lib = """
+                jsc 1
+                library t.lib
+
+                import { indexOf } from "std/list"
+
+                type CallBuy = { n: Int, tag: Option<Int> }
+
+                fn sameTag(a: CallBuy, b: CallBuy): Bool = a.tag == b.tag
+
+                fn find(xs: List<Option<Int>>, x: Option<Int>): Int = indexOf(xs, x) ?? -1
+
+                fn bump(c: CallBuy): CallBuy = CallBuy { n: c.n + 1, tag: c.tag }
+                """;
+        java.util.function.Function<String, String> importer = body -> """
+                jsc 1
+                package t.lib
+                import { CallBuy, sameTag, find, bump } from "./lib.jsc"
+                contract NAME {
+                  state { owner: Key, last: CallBuy }
+                  init() { return { owner: caller, last: CallBuy { n: 0, tag: None } } }
+                """ + body + """
+                  destroy close() only owner { pay(owner, balance) }
+                }
+                """;
+        String act = "  action METHOD(c: CallBuy) only owner {\n    require(!sameTag(c, last) || find([last.tag], c.tag) >= 0, \"seen\")\n"
+                + "    return { ...state, last: bump(c) }\n  }\n";
+        var files = new LinkedHashMap<String, String>();
+        files.put("t/lib/lib.jsc", lib);
+        files.put("t/lib/Buyer.jsc", importer.apply(act.replace("METHOD", "buy")).replace("NAME", "Buyer"));
+        files.put("t/lib/Purchaser.jsc", importer.apply(act.replace("METHOD", "purchase")).replace("NAME", "Purchaser"));
+        files.put("t/lib/Voter.jsc", importer.apply(act.replace("METHOD", "buy")
+                + "  vote judge(voter: Voter, action: GovernanceActionId, choice: Vote) authorized params.gov = true\n")
+                .replace("NAME", "Voter2").replace("  state {", "  params { gov: Credential }\n  state {"));
+        files.put("t/lib/Voter2.jsc", files.remove("t/lib/Voter.jsc"));
+        var modules = JscModules.of(files);
+        String begin = "// ---- begin .jsc library t.lib.Lib (lib.jsc, sha256 " + sha256(lib) + "): its ";
+        String end = "// ---- end .jsc library t.lib.Lib ----\n";
+        var types = new java.util.ArrayList<String>();
+        var fns = new java.util.ArrayList<String>();
+        for (String c : List.of("Buyer", "Purchaser", "Voter2")) {
+            String id = "t/lib/" + c + ".jsc";
+            var a = JscV2.lowerAiken(files.get(id), c + ".jsc", id, modules, JavaLibraries.NONE);
+            types.add(block(a.typesAk(), begin, end));
+            fns.add(block(a.transitionsAk(), begin, end));
+            assertTrue(a.typesAk().contains("pub type CallBuy__ {"), c + ": " + a.typesAk());
+        }
+        assertTrue(fns.get(0).contains("eqm__") && fns.get(0).contains("j__index_of_m__"), "C9's reading, the library's helpers: " + fns.get(0));
+        assertEquals(types.get(0), types.get(1), "an importer with buy and one with purchase");
+        assertEquals(types.get(0), types.get(2), "an importer with ledger reads");
+        assertEquals(fns.get(0), fns.get(1), "an importer with buy and one with purchase");
+        assertEquals(fns.get(0), fns.get(2), "an importer with ledger reads");
+    }
+
+    private static String block(String ak, String begin, String end) {
+        int from = ak.indexOf(begin), to = ak.indexOf(end, from);
+        assertTrue(from >= 0 && to > from, ak);
+        return ak.substring(from, to + end.length());
+    }
+
+    static String sha256(String text) throws Exception {
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
 
     @Test
@@ -194,9 +508,13 @@ class JscV2AikenGateTest {
         assertTrue(f.startsWith("F.jsc:3:"), "at the helper's parameter: " + f);
     }
 
+    /**
+     * The coordinator's decision 2 on M4b: indexOf over a type holding a Value builds, comparing each element as JuLC's
+     * indexOf__ helper does (eq__Lot: the Value made canonical, then the other fields; never == on the data). The four-way
+     * leg runs it (AikenIndexOfValueFourWayTest, toolchain).
+     */
     @Test
-    void indexOfOverATypeHoldingAValueIsRefused() {
-        // std/list's index_of compares by structural equality; D6 compares a record's Values made canonical.
+    void indexOfOverATypeHoldingAValue_comparesAsJulcDoes() {
         String src = """
                 jsc 1
                 package t
@@ -208,15 +526,20 @@ class JscV2AikenGateTest {
                   action a(k: Int) { return { ...state, n: indexOf(lots, Lot { v: Value.lovelace(k), n: k }) ?? 0 } }
                 }
                 """;
-        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(src, "I.jsc"));
-        assertEquals("JSC1400", e.code, e.format("I.jsc"));
-        assertTrue(e.format("I.jsc").contains("std/list's indexOf over a type holding a Value is not supported by the Aiken backend yet (ADR-0026 M4)"),
-                e.format("I.jsc"));
         assertNotNull(JscV2.lower(src, "I.jsc").java(), "JuLC builds it");
+        String t = JscV2.lowerAiken(src, "I.jsc").transitionsAk();
+        assertTrue(t.contains("fn j__index_of__lot(xs: List<Lot>, v: Lot, i: Int) -> Option<Int> {"), t);
+        assertTrue(t.contains("if eq__lot(x, v) {"), t);
+        assertTrue(t.contains("jvalue.same(jvalue.from_wire(a.v), jvalue.from_wire(b.v)) && a.n == b.n"), t);
+        assertFalse(t.contains("index_of(state.lots"), "not the support library's ==: " + t);
     }
 
+    /**
+     * ADR-0026 M4: an imported contract's BigMap is a MerkleMap in its state as this contract reads it (Big_State), its root
+     * in the datum; refused until M4, now lowered.
+     */
     @Test
-    void importingAContractWithABigMapIsRefused() {
+    void importingAContractWithABigMap_lowersSinceM4() {
         var files = Map.of("t/Big.jsc", """
                 jsc 1
                 package t
@@ -239,13 +562,9 @@ class JscV2AikenGateTest {
                   }
                 }
                 """);
-        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(files.get("t/Reader.jsc"), "Reader.jsc", "t/Reader.jsc",
-                JscModules.of(files), JavaLibraries.NONE));
-        assertEquals("JSC1400", e.code, e.format("Reader.jsc"));
-        assertTrue(e.format("Reader.jsc").contains("importing a contract with a BigMap (import contract { Big }) is not supported by the Aiken backend yet (ADR-0026 M4)"),
-                e.format("Reader.jsc"));
-        // #229 final pass D46: at the import.
-        assertTrue(e.format("Reader.jsc").startsWith("Reader.jsc:3:1: "), e.format("Reader.jsc"));
+        var a = JscV2.lowerAiken(files.get("t/Reader.jsc"), "Reader.jsc", "t/Reader.jsc", JscModules.of(files), JavaLibraries.NONE);
+        assertTrue(a.typesAk().contains("pub type Big_State {") && a.typesAk().contains("m: MerkleMap,"), a.typesAk());
+        assertTrue(a.typesAk().contains("use joust/bigmap.{MerkleMap}"), a.typesAk());
     }
 
     // ------------------------------------------------------------------ size and depth (C19, C25, C26, C27)
@@ -398,6 +717,58 @@ class JscV2AikenGateTest {
         assertTrue(e.format("Lim.jsc").contains("statements in one function > " + AikenEmitter.MAX_STATEMENTS), e.format("Lim.jsc"));
     }
 
+    /**
+     * #262 C306: an imported contract gets the whole Aiken eligibility check of its own lowering, the emitted shape limits
+     * included, so a contract whose readable state is fine but whose action exceeds the statement limit refuses each
+     * contract that imports it, directly or through another import, at the import, naming the nested refusal (its file,
+     * line and message). Before, the import ran only the gate, so the importer lowered and the dependency failed alone.
+     */
+    @Test
+    void importingAContractPastAShapeLimit_isRefusedAtTheImport_directlyAndTransitively() {
+        String big = requires("Big", AikenEmitter.MAX_STATEMENTS + 1);
+        var files = new LinkedHashMap<String, String>();
+        files.put("t/lim/Big.jsc", big);
+        files.put("t/lim/Mid.jsc", """
+                jsc 1
+                package t.lim
+                import contract { Big } from "./Big.jsc"
+                contract Mid {
+                  params { big: Instance<Big> }
+                  state { n: Int }
+                  init() { return { n: 0 } }
+                  action look(s: reads params.big) open { return { n: s.n } }
+                }
+                """);
+        files.put("t/lim/Top.jsc", """
+                jsc 1
+                package t.lim
+                import contract { Mid } from "./Mid.jsc"
+                contract Top {
+                  params { mid: Instance<Mid> }
+                  state { n: Int }
+                  init() { return { n: 0 } }
+                  action look(s: reads params.mid) open { return { n: s.n } }
+                }
+                """);
+        var modules = JscModules.of(files);
+        // JuLC builds all three; the Aiken backend refuses Big on its own.
+        for (String c : List.of("Big", "Mid", "Top")) {
+            assertNotNull(JscV2.lower(files.get("t/lim/" + c + ".jsc"), c + ".jsc", "t/lim/" + c + ".jsc", modules).java(), c);
+        }
+        var own = assertThrows(JscException.class, () -> JscV2.lowerAiken(big, "Big.jsc", "t/lim/Big.jsc", modules, JavaLibraries.NONE));
+        assertTrue(own.getMessage().contains("statements in one function"), own.getMessage());
+        for (String c : List.of("Mid", "Top")) {
+            var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(files.get("t/lim/" + c + ".jsc"), c + ".jsc", "t/lim/" + c + ".jsc",
+                    modules, JavaLibraries.NONE), c + " lowers although it imports Big");
+            assertEquals("JSC1400", e.code, e.getMessage());
+            assertEquals(3, e.line, c + ": at the import: " + e.getMessage());
+            String imported = c.equals("Mid") ? "Big" : "Mid";
+            assertTrue(e.getMessage().contains("the imported contract " + imported + " is not supported by the Aiken backend yet"), e.getMessage());
+            assertTrue(e.getMessage().contains("Big.jsc:" + own.line + ":" + own.col) && e.getMessage().contains("statements in one function"),
+                    c + ": the nested refusal: " + e.getMessage());
+        }
+    }
+
     @Test
     void anEventDeclarationWithoutAnEmitIsBuilt() {
         // C10 (M1) refused declared events without an emit; M2 builds them: the Event sum type, held in the state here.
@@ -488,21 +859,30 @@ class JscV2AikenGateTest {
         assertTrue(e.format("J.jsc").startsWith("J.jsc:3:1: error[JSC1402]: the java: import of com.acme.L"), e.format("J.jsc"));
     }
 
+    /**
+     * r27: a type, enum or variant with a name the generated Aiken keeps for itself builds, as on JuLC, under that name with
+     * {@code __}; the binding pairs the Java name with it, and the processor's I1 check derives the same name
+     * (AikenBindingReader.ownTypeName). AikenReservedTypeNamesFourWayTest (toolchain) runs such a contract on every leg.
+     */
     @Test
-    void aReservedTypeNameIsRefused() {
+    void aReservedTypeName_buildsWithADoubleUnderscore() {
         String src = """
                 jsc 1
                 package t
                 type Redeemer = { n: Int }
+                enum Ordering { Less, Greater { by: Int } }
                 contract T {
-                  state { owner: Key, l: Redeemer }
-                  init() { return { owner: caller, l: Redeemer { n: 0 } } }
+                  state { owner: Key, l: Redeemer, o: Ordering }
+                  init() { return { owner: caller, l: Redeemer { n: 0 }, o: Less } }
                 }
                 """;
-        var e = assertThrows(JscException.class, () -> JscV2.lowerAiken(src, "T.jsc"));
-        assertEquals("JSC1400", e.code);
-        assertTrue(e.getMessage().contains("the type name 'Redeemer'"), e.getMessage());
         assertNotNull(JscV2.lower(src, "T.jsc").java(), "JuLC builds it");
+        var a = JscV2.lowerAiken(src, "T.jsc");
+        assertTrue(a.typesAk().contains("pub type Redeemer__ {\n  n: Int,\n}"), a.typesAk());
+        assertTrue(a.typesAk().contains("pub type Ordering__ {\n  Less__\n  Greater__ { by: Int }"), a.typesAk());
+        assertTrue(a.typesAk().contains("l: Redeemer__,") && a.typesAk().contains("o: Ordering__,"), a.typesAk());
+        assertTrue(a.bindingJson().contains("\"Redeemer__\""), a.bindingJson());
+        for (String n : JscV2.aikenReservedTypes()) assertFalse(n.contains("_"), n);
     }
 
     /**
@@ -551,18 +931,23 @@ class JscV2AikenGateTest {
     /** Exactly the built contracts of the examples pass the gate; every other one is refused with a JSC14xx code. */
     @Test
     void everyOtherExampleIsRefusedWithABackendCode() {
-        int refused = 0;
+        var refused = new ArrayList<String>();
         for (var e : Examples.files().entrySet()) {
             String file = e.getKey().substring(e.getKey().lastIndexOf('/') + 1);
             String name = file.replace(".jsc", "");
             if (JscV2AikenEmitterTest.built().contains(name)) continue;
             if (Examples.importsJava(e.getValue())) continue;   // needs the certifier: aJavaImportIsJsc1402AtItsCall
+            // M4: a .jsc library lowers to no Aiken files of its own (aLibraryLowersToNoAikenFilesOfItsOwn).
+            if (e.getValue().matches("(?s)jsc 1\\s+library\\s.*")) {
+                assertTrue(JscV2.lowerAiken(e.getValue(), file, e.getKey(), Examples.modules(), JavaLibraries.NONE).library(), file);
+                continue;
+            }
             var x = assertThrows(JscException.class, () -> JscV2.lowerAiken(e.getValue(), file, e.getKey(), Examples.modules(), JavaLibraries.NONE),
                     file);
             assertTrue(x.code.startsWith("JSC14"), x.format(file));
-            refused++;
+            refused.add(name);
         }
-        // M3: what is left is M4's (BigMaps, .jsc libraries) and expMod.
-        assertTrue(refused >= 13, "refused: " + refused);
+        // M4: what is left is expMod (Guarded's java: import is JSC1402, aJavaImportIsJsc1402AtItsCall).
+        assertEquals(List.of("StdMath"), refused);
     }
 }

@@ -52,11 +52,10 @@ class AikenHashFixtureTest {
             var hashes = new TreeMap<String, String>();
             // One compiler run per build (it compiles every validator, with the pins and the support library checked), each
             // contract's hash read from that blueprint.
-            String first = AikenParityTest.CONTRACTS.get(0), fm = AikenParityTest.module(first);
-            var r = AikenBuild.compile(cc, dir, fm + "." + fm, AikenParityTest.PKG + "." + first + "Validator", level);
+            String first = AikenParityTest.CONTRACTS.get(0);
+            var r = AikenBuild.compile(cc, dir, AikenParityTest.title(first), AikenParityTest.PKG + "." + first + "Validator", level);
             for (String c : AikenParityTest.CONTRACTS) {
-                String m = AikenParityTest.module(c);
-                hashes.put(c, r.blueprint().validator(m + "." + m).hash());
+                hashes.put(c, r.blueprint().validator(AikenParityTest.title(c)).hash());
             }
             levels.put(traced ? "traced" : "default", hashes);
         }

@@ -106,6 +106,16 @@ class AikenParityTest {
         return contract.replaceAll("([a-z0-9])([A-Z])", "$1_$2").toLowerCase(java.util.Locale.ROOT);
     }
 
+    /** The blueprint title of a contract's validator: {@code <package path>/<module>/script.<module>} (r28, Binding.validatorModule). */
+    static String title(String contract) {
+        return PKG.replace('.', '/') + "/" + module(contract) + "/script." + module(contract);
+    }
+
+    /** The project path of a contract's validator module: {@code validators/<package path>/<module>/script.ak}. */
+    static String validatorPath(String contract) {
+        return "validators/" + PKG.replace('.', '/') + "/" + module(contract) + "/script.ak";
+    }
+
     // ------------------------------------------------------------------ I6
 
     @Test
@@ -368,7 +378,7 @@ class AikenParityTest {
         AikenCompiler cc = AikenCompiler.locate(Path.of(AikenLegs.prop("joust.aiken.compiler")));
         for (String c : CONTRACTS) {
             Class<?> holder = Class.forName(PKG + "." + c + "Validator");
-            Blueprint.Validator v = bp.validator(module(c) + "." + module(c));
+            Blueprint.Validator v = bp.validator(title(c));
             // One script per contract (I5): the two resource paths JuLC's processor writes hold the same hand-off.
             String simple = read(AikenLegs.AIKEN_CLASSES.resolve("META-INF/plutus/" + c + "Validator.plutus.json"));
             String full = read(AikenLegs.AIKEN_CLASSES.resolve("META-INF/plutus/" + PKG_PATH + "/" + c + "Validator.plutus.json"));
@@ -432,8 +442,8 @@ class AikenParityTest {
             var built = new TreeMap<String, String>();
             // One compiler run per fresh build (it compiles every validator, with the pins and the support library checked),
             // each contract's hash read from that blueprint.
-            var r = AikenBuild.compile(cc, dir, module(CONTRACTS.get(0)) + "." + module(CONTRACTS.get(0)), PKG + "." + CONTRACTS.get(0) + "Validator", level);
-            for (String c : CONTRACTS) built.put(c, r.blueprint().validator(module(c) + "." + module(c)).hash());
+            var r = AikenBuild.compile(cc, dir, title(CONTRACTS.get(0)), PKG + "." + CONTRACTS.get(0) + "Validator", level);
+            for (String c : CONTRACTS) built.put(c, r.blueprint().validator(title(c)).hash());
             hashes.add(built);
         }
         assertEquals(hashes.get(0), hashes.get(1), "two builds of the same project");

@@ -101,7 +101,7 @@ class AikenDenyWarningsTest {
     }
 
     static long minAda(AikenBackendEndToEndTest.Built b, String fixture) throws Exception {
-        var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(Files.readString(b.project().resolve("validators/" + fixture + ".ak")));
+        var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(Files.readString(AikenTestSupport.validatorFile(b.project(), fixture)));
         assertTrue(m.find());
         return Long.parseLong(m.group(1));
     }
@@ -152,14 +152,14 @@ class AikenDenyWarningsTest {
 
     @Test
     void theShapes_areTheWarningFreeTwins() throws Exception {
-        String jar = Files.readString(BUILT.get("jar traced").project().resolve("validators/jar.ak"));
+        String jar = Files.readString(AikenTestSupport.validatorFile(BUILT.get("jar traced").project(), "jar"));
         assertFalse(jar.contains("when call is"), jar);
         assertTrue(jar.contains("fn j__payable(_call: IntentCall) -> Bool {\n  True\n}"), jar);
-        assertTrue(jar.contains("let DonateIntent { memo: a__memo } = call\n"), jar);
-        String bare = Files.readString(BUILT.get("jar (no argument) traced").project().resolve("validators/jar.ak"));
+        assertTrue(jar.contains("let Intent_Donate { memo: a__memo } = call\n"), jar);   // #262 C304: Intent_<V>
+        String bare = Files.readString(AikenTestSupport.validatorFile(BUILT.get("jar (no argument) traced").project(), "jar"));
         assertFalse(bare.contains("when call is"), bare);
         assertTrue(bare.contains("fn j__step(s: State, _call: IntentCall, cx: Ctx)"), bare);
-        String tab = Files.readString(BUILT.get("tab traced").project().resolve("validators/tab.ak"));
+        String tab = Files.readString(AikenTestSupport.validatorFile(BUILT.get("tab traced").project(), "tab"));
         assertTrue(tab.contains("expect j__seq(objects.shared_state(self, policy, r__instance, False))"), tab);
         // The withdrawal reads the shared state: still the typed expect.
         assertTrue(tab.contains("expect shared: State = objects.shared_state(self, policy, held_instance, False)"), tab);

@@ -36,7 +36,9 @@ class JscV2DiagnosticsTest {
             // Every exception the front end builds goes through Pos.error(code, …) or the coded constructor.
             var bare = Pattern.compile("new JscException\\(([^\"]*?), \"(?!JSC)").matcher(s);
             while (bare.find()) {
-                if (!bare.group(1).contains("e.line")) fail(f + ": an exception without a code: " + bare.group());
+                // A re-raise keeps the caught refusal's code: at its own position (e.line), or placed elsewhere with its code
+                // (e.code: ADR-0026 M4, a library's refusal at the importer's import of that library).
+                if (!bare.group(1).contains("e.line") && !bare.group(1).endsWith(", e.code")) fail(f + ": an exception without a code: " + bare.group());
             }
             var m = Pattern.compile("(\\.error\\(|new JscException\\([^,]+, [^,]+, |\\bwarn\\([^,]+, )\"(JSC\\d{4})\"").matcher(s);
             while (m.find()) {

@@ -48,3 +48,28 @@ export async function network(config, name = config.network) {
   }
   return { ...n, name, clock, projectId };
 }
+
+/**
+ * The project's on-chain backend (ADR-0026 D1, D11): joust.config.json's "onchain", "julc" (the default) or "aiken";
+ * anything else is refused, never read as the default.
+ */
+export function onchainOf(config) {
+  // #254 V707: absent is the default; null, like any other value, is refused.
+  const o = config && Object.prototype.hasOwnProperty.call(config, 'onchain') ? config.onchain : 'julc';
+  if (o !== 'julc' && o !== 'aiken') {
+    throw new Error(`joust.config.json: "onchain" is ${JSON.stringify(o)}; the on-chain backends are "julc" (the default) and "aiken"`);
+  }
+  return o;
+}
+
+/**
+ * ADR-0026 Q5: why the playground does not run a project built with Aiken, or null. Pages and workers have no Aiken
+ * compiler, and the playground runs only what its own build gates produced with JuLC (the runtime engine is unaffected).
+ */
+export function playgroundRefusal(config) {
+  return onchainOf(config) === 'aiken'
+    ? 'this project builds its validators with Aiken ("onchain": "aiken" in joust.config.json), and the playground runs JuLC'
+      + ' builds only (ADR-0026 Q5: no Aiken compiler in a page, a worker or the playground). Use joust test (offline) or joust dev'
+      + ' with the Aiken build, or build with "onchain": "julc" for the playground'
+    : null;
+}

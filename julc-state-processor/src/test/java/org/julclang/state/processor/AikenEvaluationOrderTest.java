@@ -212,7 +212,7 @@ class AikenEvaluationOrderTest {
 
     /** The create arm's min-ADA, from the generated validator. */
     static long minAda() throws IOException {
-        var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(Files.readString(built.project().resolve("validators/feed.ak")));
+        var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(Files.readString(AikenTestSupport.validatorFile(built.project(), "feed")));
         assertTrue(m.find());
         return Long.parseLong(m.group(1));
     }
@@ -381,7 +381,7 @@ class AikenEvaluationOrderTest {
     void withoutTheForces_theAikenValidatorTracesTheEarlierCheck() throws Exception {
         Path copy = AikenTestSupport.tempDir("joust-aiken-unforced-");
         copyTree(built.project(), copy);
-        Path validator = copy.resolve("validators/feed.ak");
+        Path validator = AikenTestSupport.validatorFile(copy, "feed");
         String src = Files.readString(validator);
         String mutant = Arrays.stream(src.split("\n", -1)).filter(l -> !l.strip().startsWith("expect j__seq(")
                         && !l.strip().startsWith("expect j__bool(")).collect(Collectors.joining("\n"));

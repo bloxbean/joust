@@ -240,12 +240,35 @@ public final class JscV2 {
     public static final String ONCHAIN_BINDING = "org.julclang.state.api.OnchainBinding";
 
     /**
+     * The redeemer constructor names the processor's Aiken validator gives the contract {@code id} of the build {@code files}
+     * (by module id): a declared type of one of these names is written with {@code __} (r28). Tests compare it with the
+     * processor's {@code AikenBindingReader.generatedCtors}.
+     */
+    public static Set<String> aikenRedeemerCtors(java.util.Map<String, String> files, String id) {
+        String fileName = id.substring(id.lastIndexOf('/') + 1);
+        return AikenNames.generatedCtors(check(files.get(id), fileName, id, JscModules.of(files), JavaLibraries.NONE, null));
+    }
+
+    /** The type names the Aiken backend keeps for itself; a contract's type of such a name is written with {@code __}. */
+    public static java.util.Set<String> aikenReservedTypes() {
+        return AikenNames.RESERVED_TYPES;
+    }
+
+    /**
      * A contract lowered for the Aiken backend (ADR-0026 D2, D3): its Java lowering (annotated with the binding's hash), the
      * Aiken module path, {@code types.ak}, {@code transitions.ak}, the binding file and its SHA-256, and every message
      * the Aiken code can trace (the generated keys, the requires' and the adapters' messages).
      */
     public record AikenLowered(Lowered lowered, String contract, String modulePath, String typesAk, String transitionsAk,
                                String bindingJson, String bindingSha256, Set<String> messages) {
+        /**
+         * A {@code .jsc} library (M4): its Java lowering only (the {@code @OnchainLibrary} class the transition programs run).
+         * Its Aiken code is written into each contract that imports it, so it has no module, binding or messages of its own.
+         */
+        public boolean library() {
+            return modulePath == null;
+        }
+
         /** {@code lib/<module>/types.ak}, relative to the Aiken output directory. */
         public String typesPath() {
             return "lib/" + modulePath + "/types.ak";
@@ -275,14 +298,23 @@ public final class JscV2 {
     /** As above, for the module {@code id} of a build (its imports resolved in {@code modules}). */
     public static AikenLowered lowerAiken(String source, String fileName, String id, JscModules modules, JavaLibraries javaLibraries) {
         Ir.Program p = check(source, fileName, id, modules, javaLibraries, null);
-        AikenGate.check(p, source);
+        AikenGate.check(p, source, id, modules);
         AikenGate.imports(source, id, modules, javaLibraries);
+        String qualified = p.pkg() == null || p.pkg().isEmpty() ? p.name() : p.pkg() + "." + p.name();
+        // M4: a library passes the gate as its own program; its Aiken code goes into each importing contract's modules.
+        if (p.library()) return new AikenLowered(lowered(p, source, fileName, null), qualified, null, null, null, null, null, Set.of());
         AikenGate.markable(p, source);
-        AikenEmitter.Emitted e = AikenEmitter.emit(p);
+        AikenEmitter.Emitted e;
+        try {
+            e = AikenEmitter.emit(p);
+        } catch (AikenGate.InLibrary x) {
+            // A size limit past in a library's fn (F45): the library's refusal, at the import that brings it.
+            throw AikenGate.inLibrary(p, source, id, modules, x.library, x.refusal);
+        }
         String binding = AikenBinding.json(p, e);
         String sha = AikenBinding.sha256(binding);
         Lowered l = lowered(p, source, fileName, sha);
-        return new AikenLowered(l, p.pkg() + "." + p.name(), e.modulePath(), e.typesAk(), e.transitionsAk(), binding, sha, e.messages());
+        return new AikenLowered(l, p.pkg() == null || p.pkg().isEmpty() ? p.name() : p.pkg() + "." + p.name(), e.modulePath(), e.typesAk(), e.transitionsAk(), binding, sha, e.messages());
     }
 
     /**

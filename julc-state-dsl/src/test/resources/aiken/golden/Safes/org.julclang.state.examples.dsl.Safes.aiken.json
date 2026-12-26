@@ -1,0 +1,54 @@
+{
+  "schema": "joust.aiken.binding/3",
+  "contract": "org.julclang.state.examples.dsl.Safes",
+  "source": "Safes.jsc",
+  "module": "org/julclang/state/examples/dsl/safes",
+  "modules": {"types": "org/julclang/state/examples/dsl/safes/types", "transitions": "org/julclang/state/examples/dsl/safes/transitions"},
+  "files": {"types.ak": "0352d834f99adde438c1453e1d7de670fb01ddb59161294597e92d45dc0c1042", "transitions.ak": "aca4a101616ef3d0e1f7263aba6a9767fc2544826a3473d0a52826869261390d"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "Funds": "Funds",
+    "JulcList<Payout>": "List<Payout>",
+    "JulcList<Send>": "List<Send>",
+    "MerkleMap": "MerkleMap",
+    "Safes.Safe": "Safe",
+    "Safes.SafeCreated": "SafeCreated",
+    "Safes.Settled": "Settled",
+    "Safes.State": "State",
+    "Value": "Value",
+    "boolean": "Bool",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "Funds": "joust/funds", "MerkleMap": "joust/bigmap", "Payout": "joust/payout", "Send": "joust/funds", "Value": "joust/value"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "keeper", "aiken": "keeper", "type": "ByteArray"}, {"name": "isOpen", "aiken": "is_open", "type": "Bool"}],
+    "Safe": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "tokenPolicy", "aiken": "token_policy", "type": "ByteArray"}, {"name": "tokenName", "aiken": "token_name", "type": "ByteArray"}, {"name": "quantity", "aiken": "quantity", "type": "Int"}, {"name": "notes", "aiken": "notes", "type": "MerkleMap"}],
+    "Settled": [{"name": "payouts", "aiken": "payouts", "type": "List<Payout>"}, {"name": "sends", "aiken": "sends", "type": "List<Send>"}],
+    "SafeCreated": [{"name": "state", "aiken": "state", "type": "Safe"}, {"name": "accepted", "aiken": "accepted", "type": "Value"}]
+  },
+  "params": null,
+  "events": null,
+  "results": {
+    "Settled": [{"name": "payouts", "type": "List<Payout>"}, {"name": "sends", "type": "List<Send>"}],
+    "SafeCreated": [{"name": "state", "type": "Safe"}, {"name": "accepted", "type": "Value"}]
+  },
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Safes.State", "type": "State"}},
+    {"method": "openSafe", "kind": "ownedInit", "function": "open_safe",
+     "params": [{"java": "s", "javaType": "Safes.State", "aiken": "s", "type": "State", "role": "shared"}, {"java": "tokenPolicy", "javaType": "byte[]", "aiken": "token_policy", "type": "ByteArray", "role": "arg"}, {"java": "tokenName", "javaType": "byte[]", "aiken": "token_name", "type": "ByteArray", "role": "arg"}, {"java": "qty", "javaType": "BigInteger", "aiken": "qty", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}, {"java": "funds", "javaType": "Funds", "aiken": "funds", "type": "Funds", "role": "funds"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "SafeCreated", "javaType": "Safes.SafeCreated", "type": "SafeCreated"}},
+    {"method": "note", "kind": "ownedAction", "function": "note",
+     "params": [{"java": "s__", "javaType": "Safes.Safe", "aiken": "state", "type": "Safe", "role": "state"}, {"java": "key", "javaType": "byte[]", "aiken": "key", "type": "ByteArray", "role": "arg"}, {"java": "value", "javaType": "BigInteger", "aiken": "value", "type": "Int", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Safes.Safe", "type": "Safe"}},
+    {"method": "empty", "kind": "ownedDestroy", "function": "empty",
+     "params": [{"java": "s__", "javaType": "Safes.Safe", "aiken": "state", "type": "Safe", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}, {"java": "funds", "javaType": "Funds", "aiken": "funds", "type": "Funds", "role": "funds"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "Settled", "javaType": "Safes.Settled", "type": "Settled"}}
+  ],
+  "invariants": [],
+  "foreign": [],
+  "owned": [{"java": "Safes.Safe", "type": "Safe"}]
+}

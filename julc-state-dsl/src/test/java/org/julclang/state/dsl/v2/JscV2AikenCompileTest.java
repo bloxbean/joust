@@ -232,6 +232,37 @@ class JscV2AikenCompileTest {
     }
 
     /**
+     * #262 C312, opt-in ({@code -Djoust.aiken.shapeProbe=true}): the compile points AikenEmitter's limits are measured
+     * against, each a raw Aiken function under a full {@code aiken check -D} with the pinned compiler: 1,000 checks in a row
+     * (MAX_STATEMENTS 250 is a quarter), a flat chain of 1,000 branches (MAX_BRANCHES 200 is a fifth) and 400 nested
+     * conditionals that can fail (MAX_DEPTH 128 is under a third) compile and their tests pass. The crash points on the
+     * constants (1,100 checks, 1,250 branches, 600 levels) were measured on a test worker thread's stack; the CLI's own
+     * thread compiles them too (measured on 2026-12-22 with v1.1.23 on macOS), so they are records, not asserted here.
+     */
+    @Test
+    void theMeasuredCompilePoints_compile_optIn(@TempDir Path dir) throws Exception {
+        assumeTrue(Boolean.getBoolean("joust.aiken.shapeProbe"), "the shape probe is opt-in (-Djoust.aiken.shapeProbe=true)");
+        var src = new StringBuilder();
+        src.append("pub fn checks(x: Int) -> Int {\n");
+        for (int k = 0; k < 1000; k++) src.append("  expect x + ").append(k).append(" > 0\n");
+        src.append("  x\n}\n\npub fn branches(x: Int) -> Int {\n  if x == 0 {\n    0\n  }");
+        for (int k = 1; k < 1000; k++) src.append(" else if x == ").append(k).append(" {\n    ").append(k).append("\n  }");
+        src.append(" else {\n    0 - 1\n  }\n}\n\npub fn depth(x: Int) -> Int {\n  ");
+        String nested = "x";
+        for (int k = 0; k < 400; k++) nested = "if x / " + (k + 1) + " >= 0 { " + nested + " } else { 0 }";
+        src.append(nested).append("\n}\n\n");
+        src.append("test probe_checks() {\n  checks(5) == 5\n}\n\ntest probe_branches() {\n  branches(999) == 999\n}\n\n")
+                .append("test probe_depth() {\n  depth(5) == 5\n}\n");
+        project(dir, List.of(), Map.of("lib/shapeprobe.ak", src.toString()));
+        var report = check(dir, false, "-D");
+        int ran = 0;
+        @SuppressWarnings("unchecked")
+        var modules = (List<Map<String, Object>>) report.get("modules");
+        for (var m : modules) if ("shapeprobe".equals(m.get("name"))) ran = ((List<?>) m.get("tests")).size();
+        assertEquals(3, ran, "the three probes ran");
+    }
+
+    /**
      * E9 (review r2 on #229): forcing a value costs a constant amount, whatever its size. {@code expect t == t} walked the
      * value, so a recursion over a list was quadratic ({@code build(400)} went from 0.55 G to 23.6 G CPU, over the 10 G
      * per-transaction limit). The same module without its forces (they are what keep the evaluation order, and the
@@ -350,6 +381,17 @@ class JscV2AikenCompileTest {
         return out;
     }
 
+    /**
+     * M4's library example: Shop, whose fees.jsc the examples' modules resolve (its fns are emitted into Shop's transitions).
+     * The BigMap examples are compared on the validators instead (the four-way tests' Aiken leg and native pass,
+     * aikenLegM4Test): a transition takes a map as the validator gives it, opened by the claim it proves.
+     */
+    static Map<String, String> m4Sources() throws Exception {
+        var out = new LinkedHashMap<String, String>();
+        out.put("Shop.jsc", JscV2AikenEmitterTest.source("Shop"));
+        return out;
+    }
+
     /** The source of every contract the differential test runs: the M1 examples and the coverage contracts. */
     static Map<String, String> sources() throws Exception {
         var out = new LinkedHashMap<String, String>();
@@ -409,6 +451,19 @@ class JscV2AikenCompileTest {
         report.print("M3 examples");
         report.assertAgreement();
         assertTrue(report.refused > 50 && report.calls - report.refused > 300, report.toString());
+    }
+
+    /**
+     * ADR-0026 I8 over M4's library example: Shop's transitions, the library's records and enums in their arguments and
+     * the library's fns (requires, values, payouts, self-recursion) in their bodies: the same refusal message, or the same
+     * value.
+     */
+    @Test
+    void theM4LibraryExampleAgreesWithTheInterpreter(@TempDir Path dir) throws Exception {
+        var report = differential(keep(dir, "m4examples"), m4Sources(), CASES);
+        report.print("M4 library example");
+        report.assertAgreement();
+        assertTrue(report.refused > 5 && report.calls - report.refused > 30, report.toString());
     }
 
     /**
@@ -1031,6 +1086,14 @@ class JscV2AikenCompileTest {
             }
             for (AikenEmitter.ResultRecord rr : emitted.records()) names.add(rr.name());
             if (p.params() != null) names.add(Ir.PARAMS);
+            // M4: a .jsc library's records and enums, written into the contract's types module under their own names.
+            for (Ir.Library l : p.libraries()) {
+                names.addAll(l.records().keySet());
+                for (Ir.EnumType e : l.enums().values()) {
+                    names.add(e.name());
+                    names.addAll(e.variants().keySet());
+                }
+            }
             for (Ir.Foreign f : p.contracts().values()) {
                 names.add(AikenNames.typeName(f.state().name()));
                 f.records().keySet().forEach(n -> names.add(AikenNames.typeName(n)));

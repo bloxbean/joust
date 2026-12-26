@@ -95,10 +95,27 @@ public final class AikenWireCheck {
             // A ledger address (ADR-0026 M2: params, state, arguments): the stdlib's Address, its stake part an Option.
             "org.julclang.ledger.Address", new Library("cardano/address/Address", "Address", "Address", List.of(
                     new OwnedField("credential", "payment_credential", null), new OwnedField("stakingCredential", "stake_credential", null))),
+            // ADR-0026 M4: a BigMap's on-chain form (ADR-0002), joust/bigmap; its reads and writes are the one Data exception
+            // (DATA_ITEMS below).
+            "org.julclang.state.api.MerkleMap", new Library("joust/bigmap/MerkleMap", "MerkleMap", "MerkleMap", List.of(
+                    new OwnedField("root", "root", "ByteArray"), new OwnedField("reads", "reads", "List<Data>"),
+                    new OwnedField("writes", "writes", "List<Data>"))),
             "org.julclang.ledger.StakingCredential", new Library("cardano/address/StakeCredential", List.of(
                     new OwnedCtor("StakingHash", "Inline", List.of(new OwnedField("credential", "", null))),
                     new OwnedCtor("StakingPtr", "Pointer", List.of(new OwnedField("slot", "slot_number", "Int"),
                             new OwnedField("txIndex", "transaction_index", "Int"), new OwnedField("certIndex", "certificate_index", "Int"))))));
+
+    /**
+     * The one place where a description node that is not {@code Data} may meet unconstrained {@code Data} in the blueprint
+     * (ADR-0026 M4, I1; JuLC reads these lazily, so joust/bigmap keeps them undecoded and never refuses more): the items of
+     * the library type MerkleMap's {@code reads} and {@code writes} lists, which must be {@code List<Data>} in Aiken and, in
+     * the description, lists of exactly the library MapEntry {@code (key: bytes, present: Bool, value: bytes)}, so the datum
+     * bytes are the same on both sides. Any other field typed {@code Data} in Aiken and not {@code Data} in the description is
+     * refused, as before.
+     */
+    public static final String MERKLE_MAP = "org.julclang.state.api.MerkleMap";
+    public static final String MAP_ENTRY = "org.julclang.state.api.MapEntry";
+    private static final Set<String> DATA_ITEMS = Set.of("reads", "writes");
 
     private final AikenBindingReader.Binding binding;
     private final String validatorModule;
@@ -109,13 +126,16 @@ public final class AikenWireCheck {
     private final Map<Object, Map<Object, Set<String>>> visited = new IdentityHashMap<>();
     /** The description key of the state record (the spend datum's), whose Aiken type is State whatever its Java name. */
     private String stateJavaKey;
+    /** The validator's redeemer constructor names, which a declared type of the same name gives way to (r28). */
+    private Set<String> generatedCtors = Set.of();
 
     private AikenWireCheck(AikenBindingReader.Binding binding, String validatorModule, Map<String, Object> descDefs,
                            Map<String, Object> bpDefs) {
         this.binding = binding;
         this.validatorModule = validatorModule;
         this.descDefs = descDefs;
-        this.bpDefs = bpDefs;
+        // Mutable: an owned record the blueprint omits is added from the checked declarations (declared(), #262 C302).
+        this.bpDefs = new LinkedHashMap<>(bpDefs);
         String fqcn = binding.contract();
         this.javaPackage = fqcn.contains(".") ? fqcn.substring(0, fqcn.lastIndexOf('.') + 1) : "";
     }
@@ -125,14 +145,17 @@ public final class AikenWireCheck {
      * {@code descriptionJson} (validators titled {@code <Name>Validator.mint} and {@code .spend}), the binding, and the
      * validator-owned constructors the generator declared ({@link AikenValidatorGenerator.Output}): {@code Lifecycle},
      * {@code Calls} and the other own types ({@code types}: ADR-0004's {@code Intent}, {@code IntentCall}). Every caller
-     * passes all three (#253 C128: no overload that would default {@code types} to none).
+     * passes all three (#253 C128: no overload that would default {@code types} to none), and the generator's redeemer
+     * constructor names ({@code generatedCtors}, by which the declared types' Aiken names are derived).
      */
     @SuppressWarnings("unchecked")
     public static void check(Blueprint blueprint, String validator, String descriptionJson, AikenBindingReader.Binding binding,
-                             List<OwnedCtor> lifecycle, List<OwnedCtor> calls, Map<String, List<OwnedCtor>> types) {
+                             List<OwnedCtor> lifecycle, List<OwnedCtor> calls, Map<String, List<OwnedCtor>> types,
+                             Set<String> generatedCtors) {
         Map<String, Object> desc = Json.object(descriptionJson);
         var w = new AikenWireCheck(binding, validator.substring(0, validator.indexOf('.')),
                 (Map<String, Object>) desc.getOrDefault("definitions", Map.of()), blueprint.definitions());
+        w.generatedCtors = Set.copyOf(generatedCtors);
         w.owned.put("Lifecycle", lifecycle);
         w.owned.put("Calls", calls);
         types.forEach(w.owned::put);
@@ -150,8 +173,26 @@ public final class AikenWireCheck {
             }
         }
         if (descHandlers.get("spend") != null) w.stateJavaKey = refKey(node("state", schema(descHandlers.get("spend"), "datum"), "description"));
+        if (descHandlers.get("spend") == null && calls.isEmpty() && bpHandlers.get("spend") != null) {
+            // ADR-0026 r28 (M4b, item 7): a contract without actions or destroys. Its description has no spend handler (JuLC's
+            // validator has no SPEND entrypoint); the Aiken one fails every spend and reads nothing, its redeemer opaque Data,
+            // its datum the state, walked against the description's x-joust.state.
+            var a = bpHandlers.get("spend");
+            Object xj = desc.get("x-joust");
+            Object state = xj instanceof Map<?, ?> m ? m.get("state") : null;
+            if (state == null) throw mismatch("state", "is not in the description (x-joust.state)");
+            w.stateJavaKey = refKey(node("state", state, "description"));
+            if (w.stateJavaKey == null) throw mismatch("state", "is not a reference in the description (x-joust.state)");
+            Map<String, Object> r = node("spend redeemer", schema(a, "redeemer"), "Aiken blueprint");
+            if (!form("spend redeemer", resolve("spend redeemer", r, w.bpDefs, "Aiken blueprint"), "Aiken blueprint").equals("data")) {
+                throw mismatch("spend redeemer", "is not opaque Data in the Aiken blueprint, where the contract has no spend call");
+            }
+            w.params("spend", desc, a);
+            w.walk("state", state, w.unwrapOption(state, schema(a, "datum")));
+        }
         for (String handler : List.of("mint", "spend")) {
             var d = descHandlers.get(handler);
+            if (handler.equals("spend") && d == null && calls.isEmpty() && bpHandlers.get("spend") != null) continue;   // just above
             var a = bpHandlers.get(handler);
             if (d == null || a == null) {
                 throw mismatch(handler, "is " + (d == null ? "not in the description" : "not in the Aiken blueprint"));
@@ -278,19 +319,30 @@ public final class AikenWireCheck {
             }
             for (int i = 0; i < dc.size(); i++) {
                 var lc = lib.ctors().get(i);
-                record(path, dc.get(i), ac.get(i), lc.java(), lc.aiken(), lc.fields());
+                record(path, dc.get(i), ac.get(i), lc.java(), lc.aiken(), lc.fields(), dKey.equals(MERKLE_MAP) ? DATA_ITEMS : Set.of());
             }
             return;
         }
-        // The contract's records and enums.
-        if (!dKey.startsWith(javaPackage + simpleContract() + ".")) {
-            throw mismatch(path, "has the type " + dKey + ", which is neither the contract's, the validator's nor a library type");
+        // The contract's records and enums, and (M4) those of the .jsc libraries it imports, which its types module declares
+        // under their own names: the Java text is the declaring class's simple name and the type (Fees.Line).
+        String java = null;
+        for (var l : binding.libraries()) {
+            if (dKey.startsWith(l.fqcn() + ".")) java = simpleName(l.fqcn()) + dKey.substring(l.fqcn().length());
         }
-        String java = dKey.substring(javaPackage.length());
+        // #262 C303: a library's names follow the library's rule, the same in every importer.
+        boolean library = java != null;
+        if (java == null) {
+            if (!dKey.startsWith(javaPackage + simpleContract() + ".")) {
+                throw mismatch(path, "has the type " + dKey + ", which is neither the contract's, a .jsc library's, the validator's nor"
+                        + " a library type");
+            }
+            java = dKey.substring(javaPackage.length());
+        }
         // The Aiken names are derived from the Java names by the dsl's rules (review N1 on #238 r3: the contract's types and
         // variants keep their names), never taken from the binding's aliases; the binding must say the same.
         if (java.indexOf('.') != java.lastIndexOf('.')) throw mismatch(path, "has the type " + dKey + ", nested below the contract's types");
-        String aikenType = dKey.equals(stateJavaKey) ? "State" : AikenBindingReader.ownTypeName(simpleName(java));
+        String aikenType = dKey.equals(stateJavaKey) ? "State" : library ? AikenBindingReader.ownLibraryTypeName(simpleName(java))
+                : AikenBindingReader.ownTypeName(simpleName(java), generatedCtors);
         String mapped = binding.aikenType(java);
         if (mapped == null) throw binding(path, "maps no Aiken type to " + java);
         if (!mapped.equals(aikenType)) throw mismatch(path, "maps " + java + " to " + mapped + ", but the dsl names it " + aikenType);
@@ -318,7 +370,8 @@ public final class AikenWireCheck {
             if (!v.java().equals(javaVariant)) {
                 throw binding(path, "gives the tag " + i + " to " + v.java() + ", but Java's variant " + i + " of " + java + " is " + javaVariant);
             }
-            String ctor = AikenBindingReader.ownTypeName(dc.get(i).title());
+            String ctor = library ? AikenBindingReader.ownLibraryTypeName(dc.get(i).title())
+                    : AikenBindingReader.ownTypeName(dc.get(i).title(), generatedCtors);
             if (!v.constructor().equals(ctor)) {
                 throw mismatch(path, "gives Java's variant " + i + " of " + java + " (" + javaVariant + ") the constructor " + v.constructor()
                         + ", but the dsl names it " + ctor);
@@ -337,6 +390,11 @@ public final class AikenWireCheck {
 
     /** One constructor: names, then every field by position (Java name, Aiken name, declared type, schema). */
     private void record(String path, Ctor d, Ctor a, String javaCtor, String aikenCtor, List<OwnedField> fs) {
+        record(path, d, a, javaCtor, aikenCtor, fs, Set.of());
+    }
+
+    /** {@code dataItems}: the fields (Java names) whose list items are the MapEntry/Data exception ({@link #MERKLE_MAP}). */
+    private void record(String path, Ctor d, Ctor a, String javaCtor, String aikenCtor, List<OwnedField> fs, Set<String> dataItems) {
         if (!d.title().equals(javaCtor)) throw mismatch(path, "has the Java constructor " + d.title() + " where " + javaCtor + " was expected");
         if (!a.title().equals(aikenCtor)) {
             throw mismatch(path, "has the Aiken constructor " + a.title() + " at index " + a.index() + " where the binding puts " + aikenCtor);
@@ -369,7 +427,47 @@ public final class AikenWireCheck {
                 String actual = render(af.get(j));
                 if (!declared.equals(actual)) throw mismatch(here, "is declared " + declared + " in the binding but is " + actual + " in the blueprint");
             }
-            walk(here, df.get(j), af.get(j));
+            if (dataItems.contains(f.java())) mapEntries(here, df.get(j), af.get(j));
+            else walk(here, df.get(j), af.get(j));
+        }
+    }
+
+    /**
+     * A MerkleMap's {@code reads} or {@code writes} ({@link #MERKLE_MAP}): a list of the library MapEntry in the description
+     * (exactly one constructor at index 0 with the fields key: bytes, present: Bool, value: bytes) and a list of
+     * unconstrained {@code Data} in the blueprint. Nothing else meets Data this way.
+     */
+    private void mapEntries(String path, Object d, Object a) {
+        Map<String, Object> ds = resolve(path, node(path, d, "description"), descDefs, "description");
+        Map<String, Object> as = resolve(path, node(path, a, "Aiken blueprint"), bpDefs, "Aiken blueprint");
+        if (!form(path, ds, "description").equals("list")) throw mismatch(path, "is not a list in the description");
+        if (!form(path, as, "Aiken blueprint").equals("list")) throw mismatch(path, "is not a list in the Aiken blueprint");
+        String item = path + "[]";
+        Object di = ds.get("items");
+        if (!MAP_ENTRY.equals(refKey(node(item, di, "description")))) {
+            throw mismatch(item, "is " + refKey(di) + " in the description, where the library MapEntry was expected");
+        }
+        Map<String, Object> ai = resolve(item, node(item, as.get("items"), "Aiken blueprint"), bpDefs, "Aiken blueprint");
+        if (!form(item, ai, "Aiken blueprint").equals("data")) throw mismatch(item, "is not unconstrained Data in the Aiken blueprint");
+        Map<String, Object> entry = resolve(item, node(item, di, "description"), descDefs, "description");
+        if (!form(item, entry, "description").equals("sum")) throw mismatch(item, "MapEntry is not a constructor type in the description");
+        var cs = ctors(item, entry, "description");
+        if (cs.size() != 1 || cs.get(0).index() != 0 || !cs.get(0).title().equals("MapEntry") || cs.get(0).fields().size() != 3) {
+            throw mismatch(item, "MapEntry is not one constructor MapEntry at index 0 with three fields in the description");
+        }
+        var fs = cs.get(0).fields();
+        String[] titles = {"key", "present", "value"};
+        for (int j = 0; j < 3; j++) {
+            String fp = item + ".MapEntry." + titles[j];
+            if (!fieldTitle(fs.get(j)).equals(titles[j])) throw mismatch(fp, "is " + fieldTitle(fs.get(j)) + " in the description");
+            Map<String, Object> n = resolve(fp, node(fp, fs.get(j), "description"), descDefs, "description");
+            if (j == 1) {
+                if (refKey(fs.get(j)) != null || !form(fp, n, "description").equals("sum") || !isBool(ctors(fp, n, "description"))) {
+                    throw mismatch(fp, "is not a Bool in the description");
+                }
+            } else if (!form(fp, n, "description").equals("bytes")) {
+                throw mismatch(fp, "is not bytes in the description");
+            }
         }
     }
 
@@ -477,6 +575,9 @@ public final class AikenWireCheck {
                 String v = refKey(ctor.fields().get(1));
                 String want = javaPackage + binding.owned().get(i).java();
                 if (!want.equals(v)) throw mismatch(path + ".value", "is " + v + ", not the owned record " + want);
+                // #262 C302: the owned record itself, its whole graph (a BigMap's MapEntry exception included), against the
+                // Aiken declarations: the blueprint omits it (the spend datum is the state's type).
+                walk(path + ".value", ctor.fields().get(1), declared(ownedAikenType(binding.owned().get(i).java())));
             }
         }
         if (ctorsSeen != binding.owned().size()) throw mismatch("Holding", "has " + ctorsSeen + " constructors, not " + binding.owned().size());
@@ -520,11 +621,168 @@ public final class AikenWireCheck {
                     default -> {
                         String v = refKey(df);
                         if (!(javaPackage + wf.type()).equals(v)) throw mismatch(fp, "is " + v + ", not the owned record " + javaPackage + wf.type());
+                        walk(fp, df, declared(ownedAikenType(wf.type())));   // #262 C302, as holding()
                     }
                 }
             }
         }
         if (seen.size() != spec.size()) throw mismatch("Holding", "has " + seen.size() + " constructors, not " + spec.size());
+    }
+
+    // ------------------------------------------------------------------ declarations the blueprint omits (#262 C302)
+
+    /** An owned record's Aiken type: the binding's owned entry for its Java type (verified against the types module). */
+    private String ownedAikenType(String java) {
+        for (var o : binding.owned()) if (o.java().equals(java)) return o.type();
+        throw binding(java, "has no owned entry for " + java);
+    }
+
+    /**
+     * A reference to the Aiken type {@code aikenType} (a binding type text, such as {@code Vault}, {@code List<Int>} or
+     * {@code MerkleMap}) for {@link #walk}. Where the blueprint has its definition, that one; otherwise the definition is
+     * added from the declarations already checked: a contract or .jsc library type from the binding's fields and variants
+     * (which {@link AikenBindingReader} verifies against the types module and against javac's components), a support
+     * library or stdlib type from its pinned declaration (the support library and stdlib are tree-hash pinned), and the
+     * builtins in Aiken v1.1.23's blueprint forms. Used for the owned records, which no handler's signature names, so that
+     * I1 walks an owned datum's whole graph, a BigMap's MapEntry exception included.
+     */
+    private Map<String, Object> declared(String aikenType) {
+        return ref(declare(aikenType.replaceAll("\\s+", "")));
+    }
+
+    private static Map<String, Object> ref(String key) {
+        return Map.of("$ref", REF + key.replace("~", "~0").replace("/", "~1"));
+    }
+
+    private static Map<String, Object> ctorDef(String title, int index, List<Object> fields) {
+        var m = new LinkedHashMap<String, Object>();
+        m.put("title", title);
+        m.put("dataType", "constructor");
+        m.put("index", index);
+        m.put("fields", fields);
+        return m;
+    }
+
+    private static Map<String, Object> field(String title, Map<String, Object> schema) {
+        var m = new LinkedHashMap<String, Object>(schema);
+        if (!title.isEmpty()) m.put("title", title);
+        return m;
+    }
+
+    private static Map<String, Object> sumDef(String title, List<Object> ctors) {
+        var m = new LinkedHashMap<String, Object>();
+        m.put("title", title);
+        m.put("anyOf", ctors);
+        return m;
+    }
+
+    /** The definition key of {@code t}, its definition added when the blueprint has none. */
+    private String declare(String t) {
+        String key;
+        Map<String, Object> def;
+        if (t.startsWith("List<") && t.endsWith(">")) {
+            String item = declare(t.substring(5, t.length() - 1));
+            key = "List<" + item + ">";
+            def = new LinkedHashMap<>(Map.of("dataType", "list", "items", ref(item)));
+        } else if (t.startsWith("Option<") && t.endsWith(">")) {
+            String inner = declare(t.substring(7, t.length() - 1));
+            key = "Option<" + inner + ">";
+            def = sumDef("Option", List.of(ctorDef("Some", 0, List.of(ref(inner))), ctorDef("None", 1, List.of())));
+        } else if (t.startsWith("Pairs<") && t.endsWith(">")) {
+            String inner = t.substring(6, t.length() - 1);
+            int depth = 0, comma = -1;
+            for (int i = 0; i < inner.length() && comma < 0; i++) {
+                char ch = inner.charAt(i);
+                if (ch == '<') depth++;
+                else if (ch == '>') depth--;
+                else if (ch == ',' && depth == 0) comma = i;
+            }
+            if (comma < 0) throw binding(t, "is a Pairs type without a key and a value");
+            String k = declare(inner.substring(0, comma)), v = declare(inner.substring(comma + 1));
+            key = "Pairs<" + k + "," + v + ">";
+            def = new LinkedHashMap<>(Map.of("dataType", "map", "keys", ref(k), "values", ref(v)));
+        } else {
+            switch (t) {
+                case "Int" -> { key = "Int"; def = new LinkedHashMap<>(Map.of("dataType", "integer")); }
+                case "ByteArray" -> { key = "ByteArray"; def = new LinkedHashMap<>(Map.of("dataType", "bytes")); }
+                case "Data" -> { key = "Data"; def = new LinkedHashMap<>(Map.of("title", "Data")); }
+                case "Bool" -> { key = "Bool"; def = sumDef("Bool", List.of(ctorDef("False", 0, List.of()), ctorDef("True", 1, List.of()))); }
+                case "MerkleMap" -> {
+                    key = "joust/bigmap/MerkleMap";
+                    def = sumDef("MerkleMap", List.of(ctorDef("MerkleMap", 0, List.of(field("root", declared("ByteArray")),
+                            field("reads", declared("List<Data>")), field("writes", declared("List<Data>"))))));
+                }
+                case "Value" -> {
+                    key = "joust/value/Value";
+                    def = new LinkedHashMap<>(Map.of("title", "Value", "dataType", "map", "keys", declared("ByteArray"),
+                            "values", declared("Pairs<ByteArray,Int>")));
+                }
+                case "Ctx", "Payout", "ForeignInstance" -> {
+                    Library lib = LIBRARY.get(t.equals("Ctx") ? "org.julclang.state.api.Ctx" : "org.julclang.state.api." + t);
+                    key = lib.keys().iterator().next();
+                    var fs = new ArrayList<Object>();
+                    for (var f : lib.ctors().get(0).fields()) fs.add(field(f.aiken(), declared(f.type())));
+                    def = sumDef(t, List.of(ctorDef(t, 0, fs)));
+                }
+                case "VerificationKeyHash", "ScriptHash" -> {
+                    key = "aiken/crypto/" + t;
+                    def = new LinkedHashMap<>(Map.of("title", t, "dataType", "bytes"));
+                }
+                case "Credential", "PaymentCredential" -> {
+                    key = "cardano/address/" + t;
+                    def = sumDef(t, List.of(ctorDef("VerificationKey", 0, List.of(declared("VerificationKeyHash"))),
+                            ctorDef("Script", 1, List.of(declared("ScriptHash")))));
+                }
+                case "StakeCredential" -> {
+                    key = "cardano/address/StakeCredential";
+                    def = sumDef(t, List.of(ctorDef("Inline", 0, List.of(declared("Credential"))), ctorDef("Pointer", 1, List.of(
+                            field("slot_number", declared("Int")), field("transaction_index", declared("Int")),
+                            field("certificate_index", declared("Int"))))));
+                }
+                case "Address" -> {
+                    key = "cardano/address/Address";
+                    def = sumDef(t, List.of(ctorDef("Address", 0, List.of(field("payment_credential", declared("PaymentCredential")),
+                            field("stake_credential", declared("Option<StakeCredential>"))))));
+                }
+                case "OutputReference" -> {
+                    key = "cardano/transaction/OutputReference";
+                    def = sumDef(t, List.of(ctorDef("OutputReference", 0, List.of(field("transaction_id", declared("ByteArray")),
+                            field("output_index", declared("Int"))))));
+                }
+                default -> {
+                    // A contract or .jsc library type of the types module: a record (its fields entry) or an enum (its variants).
+                    key = binding.typesModule() + "/" + t;
+                    if (bpDefs.containsKey(key)) return key;
+                    var variants = new ArrayList<AikenBindingReader.Variant>();
+                    for (var v : binding.variants()) if (v.type().equals(t)) variants.add(v);
+                    variants.sort(java.util.Comparator.comparingInt(AikenBindingReader.Variant::tag));
+                    var ctors = new ArrayList<Object>();
+                    if (variants.isEmpty()) {
+                        var fs = binding.fields().get(t);
+                        if (fs == null) throw binding(t, "declares no type " + t + ", which an owned record names");
+                        bpDefs.put(key, Map.of("title", t));   // a placeholder while its fields are declared (a recursive type)
+                        ctors.add(ctorDef(t, 0, declaredFields(fs)));
+                    } else {
+                        bpDefs.put(key, Map.of("title", t));
+                        for (var v : variants) {
+                            var fs = binding.fields().get(v.constructor());
+                            ctors.add(ctorDef(v.constructor(), v.tag(), fs == null ? List.of() : declaredFields(fs)));
+                        }
+                    }
+                    def = sumDef(t, ctors);
+                    bpDefs.put(key, def);
+                    return key;
+                }
+            }
+        }
+        bpDefs.putIfAbsent(key, def);
+        return key;
+    }
+
+    private List<Object> declaredFields(List<AikenBindingReader.Field> fs) {
+        var out = new ArrayList<Object>();
+        for (var f : fs) out.add(field(f.aiken(), declared(f.type())));
+        return out;
     }
 
     /** The blueprint key of the state's Aiken type, {@code State} (the description's datum is a contract type the binding maps to it). */

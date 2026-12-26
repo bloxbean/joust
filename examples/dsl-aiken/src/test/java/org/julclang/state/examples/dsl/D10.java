@@ -91,7 +91,8 @@ final class D10 {
 
     /** A require mutant's own refusal key: {@code <C> require "<key>"} (a repeated key numbered after it). */
     private static final Pattern OWN_KEY = Pattern.compile("\\w+ require \"(.*)\"(?: #\\d+)?");
-    private static final Pattern CONJUNCT = Pattern.compile("\\w+ (mint|spend|withdraw|publish|vote|propose)(:\\w+)? (.+)");
+    /** #262 r12: M4's purpose arms are named {@code purpose:<PURPOSE>} (AikenMutationTest.PURPOSE_ARMS), their checks kinds alike. */
+    private static final Pattern CONJUNCT = Pattern.compile("\\w+ (mint|spend|withdraw|publish|vote|propose|purpose)(:\\w+)? (.+)");
 
     /** The kind of a mutant id (F21.1). */
     /**
@@ -118,7 +119,22 @@ final class D10 {
         return id;   // a support-library conjunct: its own kind
     }
 
+    /**
+     * #262 r12: whether this JVM runs the M4 mutants (examples:dsl-aiken's task aikenMutantsM4): its contracts and support
+     * module are M4's alone, so the entries in scope are M4's alone ({@link #inScope}); the M1 and M2 runs never see them.
+     */
+    static final boolean M4 = Boolean.getBoolean("joust.aiken.mutants.m4");
+
     static boolean inScope(String scope, boolean m2) {
+        return inScope(scope, m2, M4);
+    }
+
+    /**
+     * An entry's scope against a run: the M4 run takes the M4 entries only (its mutants are the M4 contracts' and bigmap's,
+     * none of an M1 or M2 entry's); the M1 run the M1 entries; the M1+M2 run both of those.
+     */
+    static boolean inScope(String scope, boolean m2, boolean m4) {
+        if (m4) return scope.equals("M4");
         return scope.equals("M1") || m2 && scope.equals("M2");
     }
 

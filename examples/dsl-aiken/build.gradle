@@ -245,6 +245,12 @@ tasks.named('test', Test) {
     systemProperty 'joust.aiken.jsc', jscOut.get().asFile.absolutePath
     systemProperty 'joust.aiken.emitted', layout.buildDirectory.dir('generated/aiken').get().asFile.absolutePath
     systemProperty 'joust.aiken.work', layout.buildDirectory.dir('aiken').get().asFile.absolutePath
+    // #262 C309: rule 9 scans examples:dsl-aiken-m4's kept project too (its validators, transitions and library blocks).
+    def m4 = project(':examples:dsl-aiken-m4')
+    dependsOn ':examples:dsl-aiken-m4:compileJava'
+    inputs.files(m4.layout.buildDirectory.dir('aiken')).withPropertyName('aikenM4Work').withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty 'joust.aiken.m4.work', m4.layout.buildDirectory.dir('aiken').get().asFile.absolutePath
+    systemProperty 'joust.aiken.m4.contracts', 'Points,Token,Ledger,Shelf,Bounds,Locker,Safes,Armory,MapInbox,MapVotes,Shop'
     systemProperty 'joust.aiken.contracts', aikenContracts.join(',')
     // The contracts with scenarios here (verdict equality, the mutation run): M1 so far. The M2 contracts' scenarios are
     // the toolchain's four-way tests, run on both scripts by :julc-state-toolchain:aikenLegTest.
@@ -271,5 +277,52 @@ tasks.named('test', Test) {
     if (findProperty('aikenMutantFilter')) systemProperty 'joust.aiken.mutantFilter', findProperty('aikenMutantFilter').toString()
     // Debugging only (-PaikenInventory=<file>): writes the mutant inventory (kind, id, file, contracts) and runs none.
     if (findProperty('aikenInventory')) systemProperty 'joust.aiken.inventory', findProperty('aikenInventory').toString()
+    testLogging { showStandardStreams = true }
+}
+
+// ADR-0026 D10 on M4 (#262 r12): the M4 contracts' mutation run. AikenMutationTest's run in M4 mode
+// (joust.aiken.mutants.m4) over examples:dsl-aiken-m4's kept project, lowering and binding files: every validator check of
+// the M4 contracts, each arm's map checks (mapsOpened, mapsCommitted), their transitions' requires (Shop's inlined
+// library's too) and bigmap.ak's checks, each mutant run on the toolchain's M4 four-way tests (AikenLegMutants with the M4
+// legs on, in JVMs of their own). Its own task and test-results directory (aikenMutantsM4), as the test task's
+// configuration with the paths of examples:dsl-aiken-m4; checked by check-aiken-parity.py --m4-mutants --traced. The
+// traced run (-Pjoust.traces, CI's) is M4's D10 gate, as for M2: trace kills count only in a traced run (AikenLeg's
+// TRACES), so a default build's run fails D10 on every kind whose only kill is a trace kill, while its verdict kills
+// equal the traced run's (#262 r12: 372 verdict outcomes and 108 group confirmations, identical). The checker refuses
+// --m4-mutants without --traced; CI runs no default M4 mutation run.
+def m4Module = project(':examples:dsl-aiken-m4')
+def aikenMutantsM4 = tasks.register('aikenMutantsM4', Test) {
+    description = 'Runs the mutation test of the M4 contracts (ADR-0026 D10 on M4) on the toolchain\'s M4 four-way tests'
+    group = 'verification'
+    def base = tasks.named('test', Test).get()
+    testClassesDirs = base.testClassesDirs
+    classpath = base.classpath
+    useJUnitPlatform()
+    maxHeapSize = base.maxHeapSize
+    jvmArgs base.jvmArgs
+    dependsOn base.dependsOn
+    dependsOn ':examples:dsl-aiken-m4:compileJava', ':examples:dsl-aiken-m4:classes'
+    inputs.files(base.inputs.files).withPropertyName('parityInputs')
+    systemProperties base.systemProperties
+    jvmArgumentProviders.addAll(base.jvmArgumentProviders)
+    def m4Build = m4Module.layout.buildDirectory
+    [aikenM4Classes: m4Build.dir('classes/java/main'), aikenM4Jsc: m4Build.dir('generated/sources/jsc/java/main'),
+     aikenM4Emitted: m4Build.dir('generated/aiken'), aikenM4Work: m4Build.dir('aiken'),
+     aikenM4Generated: m4Build.dir('generated/sources/annotationProcessor/java/main')].each { name, tree ->
+        inputs.files(tree).withPropertyName(name).withPathSensitivity(PathSensitivity.RELATIVE)
+    }
+    systemProperty 'joust.aiken.mutants.m4', 'true'
+    systemProperty 'joust.aiken.mutants.m2', 'false'
+    systemProperty 'joust.aiken.mutants', 'true'
+    systemProperty 'joust.aiken.contracts', m4Module.ext.aikenContracts.join(',')
+    systemProperty 'joust.aiken.classes', m4Build.dir('classes/java/main').get().asFile.absolutePath
+    systemProperty 'joust.aiken.generated', m4Build.dir('generated/sources/annotationProcessor/java/main').get().asFile.absolutePath
+    systemProperty 'joust.aiken.jsc', m4Build.dir('generated/sources/jsc/java/main').get().asFile.absolutePath
+    systemProperty 'joust.aiken.emitted', m4Build.dir('generated/aiken').get().asFile.absolutePath
+    systemProperty 'joust.aiken.work', m4Build.dir('aiken').get().asFile.absolutePath
+    // Only the mutation run: the class's other tests check examples:dsl-aiken's own (M1/M2) project.
+    filter { includeTestsMatching 'org.julclang.state.examples.dsl.AikenMutationTest.everyAikenCheckIsKilledBySomeScenario' }
+    reports.junitXml.outputLocation = layout.buildDirectory.dir('test-results/aikenMutantsM4')
+    reports.html.outputLocation = layout.buildDirectory.dir('reports/tests/aikenMutantsM4')
     testLogging { showStandardStreams = true }
 }

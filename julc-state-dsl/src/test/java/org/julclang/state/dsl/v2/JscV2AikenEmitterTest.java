@@ -32,7 +32,7 @@ class JscV2AikenEmitterTest {
 
     /**
      * The M2 contracts (ADR-0026 §8): Shop is not one, it imports a {@code .jsc} library (moved to M4 with that feature,
-     * JscV2AikenGateTest).
+     * {@link #M4}).
      */
     static final List<String> M2 = List.of("Crowdfund", "StdBytes", "Coins", "Wards", "Dex", "Pot", "Council", "Ratio", "Stash",
             "StashReader", "Tips", "Tipper", "Stall", "Kiosk");
@@ -55,16 +55,24 @@ class JscV2AikenEmitterTest {
             "CounterV1", "Guardrail", "OwnedIntents", "TallyV1", "TallyV2", "CounterV2", "Mix", "Mixed", "RelayV1", "RelayV2", "TwinReader",
             "Desk", "StakedCounterV1", "StakedCounterV2", "StakedDesk", "StakedQueue", "StakedVault", "Steward", "Guild", "Studio", "StakedMint");
 
+    /**
+     * The M4 contracts (ADR-0026 §8): BigMap state (Points, Token, Ledger, Shelf, Bounds; in owned objects: Locker, Safes,
+     * Armory; with params and a read: MapInbox, MapVotes), and Shop, which imports the .jsc library fees.jsc.
+     */
+    static final List<String> M4 = List.of("Points", "Token", "Ledger", "Shelf", "Bounds", "Locker", "Safes", "Armory", "MapInbox",
+            "MapVotes", "Shop");
+
     static List<String> m1() {
         return M1;
     }
 
-    /** Every contract the backend builds so far: M1's, M2's and M3's. */
+    /** Every contract the backend builds so far: M1's, M2's, M3's and M4's. */
     static List<String> built() {
         var out = new java.util.ArrayList<>(M1);
         out.addAll(M2);
         out.addAll(M2_EARLY);
         out.addAll(M3);
+        out.addAll(M4);
         return out;
     }
 

@@ -5,8 +5,10 @@ import org.julclang.state.aiken.AikenCompiler;
 import org.julclang.state.aiken.AikenException;
 import org.julclang.state.aiken.AikenPins;
 import org.julclang.state.aiken.Blueprint;
+import org.julclang.state.aiken.BuildRecord;
 import org.julclang.state.dsl.JscMain;
 import org.julclang.state.processor.AikenContracts;
+import org.julclang.state.processor.ContractKey;
 import org.julclang.state.dsl.v2.JscV2;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -207,6 +209,44 @@ class AikenToolchainPhasesTest {
         com.fasterxml.jackson.databind.JsonNode m = new com.fasterxml.jackson.databind.ObjectMapper().readTree(c.manifestJson());
         assertEquals(Manifests.hash(g.java()), m.path("libraries").path(fqcn).asText(), "the marked Java's hash");
         assertFalse(m.path("substituted").toString().contains(fqcn));
+    }
+
+    /**
+     * ADR-0026 M4 (the coordinator's rule, as #242 r8 C160 for sources): a .jsc library's file is part of the recorded
+     * identity of every contract that imports it. Editing fees.jsc (a comment only, so the code is the same) changes Shop's
+     * binding (it names the file's SHA-256), so its @OnchainBinding mark, the program manifest's hash of its Java as
+     * written, and its build record's library entry; the hashes recorded are those of the files as written.
+     */
+    @Test
+    void aLibraryFilesEdit_changesTheRecordedIdentityOfItsImporter(@TempDir Path work) throws Exception {
+        String fees = Files.readString(EXAMPLES.resolve("fees.jsc"));
+        String edited = fees + "\n// an edit that changes no code\n";
+        record Run(String mark, String javaHash, BuildRecord record) {}
+        var runs = new java.util.ArrayList<Run>();
+        for (String text : List.of(fees, edited)) {
+            Map<String, String> files = Map.of(PKG + "fees.jsc", text, PKG + "Shop.jsc", Files.readString(EXAMPLES.resolve("Shop.jsc")),
+                    PKG + "Shop.abi.json", Files.readString(EXAMPLES.resolve("Shop.abi.json")));
+            AikenToolchain.Built built = AikenToolchain.build(files, Map.of());
+            assertTrue(built.ok(), built.result().diagnostics().toString());
+            AikenToolchain.Attached a = AikenToolchain.compileAndAttach(built, compiler(), work.resolve("p" + runs.size()));
+            assertTrue(a.result().ok(), a.result().diagnostics().toString());
+            Toolchain.Generated g = built.result().generated().stream().filter(x -> x.javaFile().endsWith("Shop.java")).findFirst().orElseThrow();
+            var m = java.util.regex.Pattern.compile("sha256 = \"([0-9a-f]{64})\"").matcher(g.java());
+            assertTrue(m.find(), g.java());
+            Toolchain.Contract c = a.result().contracts().stream().filter(x -> x.name().equals("Shop")).findFirst().orElseThrow();
+            String fqcn = c.packageName() + "." + c.name();
+            com.fasterxml.jackson.databind.JsonNode manifest = new com.fasterxml.jackson.databind.ObjectMapper().readTree(c.manifestJson());
+            assertEquals(Manifests.hash(g.java()), manifest.path("libraries").path(fqcn).asText(), "the marked Java's hash");
+            BuildRecord r = BuildRecord.parse(a.resources().get("META-INF/joust/onchain/" + fqcn + ".json"));
+            assertEquals(AikenToolchainCorpusParityTest.sha256(text), r.libraries().get(c.packageName() + ".Fees").sha256(), "fees.jsc as written");
+            assertEquals("fees.jsc", r.libraries().get(c.packageName() + ".Fees").source());
+            runs.add(new Run(m.group(1), Manifests.hash(g.java()), r));
+        }
+        assertNotEquals(runs.get(0).mark(), runs.get(1).mark(), "the binding's SHA-256 in Shop's mark");
+        assertNotEquals(runs.get(0).javaHash(), runs.get(1).javaHash(), "the manifest's hash of Shop's Java as written");
+        assertNotEquals(runs.get(0).record().libraries(), runs.get(1).record().libraries(), "the build record's library entry");
+        // The code is the same: so is the script.
+        assertEquals(runs.get(0).record().scriptHash(), runs.get(1).record().scriptHash(), "a comment changes no script");
     }
 
     /**
@@ -836,6 +876,57 @@ class AikenToolchainPhasesTest {
         }
     }
 
+    /**
+     * Issue #250 V402: an unchecked exception at any stage of one contract's attachment (AikenContracts.attach, where
+     * ScriptHandOff.of may throw IllegalArgumentException; the pin; the description; the manifest writer) is a JSC1404
+     * diagnostic, never an exception out of attachScripts, and nothing is handed off.
+     */
+    @Test
+    void anUncheckedFailureInPhaseTwo_isJsc1404_andHandsNothingOff(@TempDir Path work) throws Exception {
+        AikenCompiler compiler = compiler();
+        AikenToolchain.Built built = AikenToolchain.build(counter2AndVault(), Map.of());
+        assertTrue(built.ok(), built.result().diagnostics().toString());
+        AikenToolchain.Compiled compiled = AikenToolchain.compile(built, compiler, work.resolve("both"));
+        for (String stage : List.of("attach", "pin", "description", "manifest")) {
+            for (RuntimeException thrown : List.of(new IllegalArgumentException("injected " + stage), new IllegalStateException("injected " + stage),
+                    new NullPointerException("injected " + stage))) {
+                AikenToolchain.Attached a = assertDoesNotThrow(() -> AikenToolchain.attachScripts(built, compiled,
+                        (fqcn, at) -> fqcn.endsWith(".Vault") && at.equals(stage) ? thrown : null), stage);
+                assertFalse(a.result().ok(), stage);
+                assertTrue(a.resources().isEmpty(), stage + ": " + a.resources().keySet());
+                assertTrue(a.sources().isEmpty(), stage + ": " + a.sources().keySet());
+                var d = a.result().diagnostics().stream().filter(x -> AikenException.BUILD.equals(x.code())).findFirst()
+                        .orElseThrow(() -> new AssertionError(stage + ": no JSC1404: " + a.result().diagnostics()));
+                assertEquals(Toolchain.Severity.ERROR, d.severity());
+                assertTrue(d.message().contains("injected " + stage) && d.message().contains("Vault"), d.message());
+                assertEquals(built.result().contracts(), a.result().contracts(), stage + ": phase one's contracts, unchanged");
+            }
+        }
+    }
+
+    /**
+     * Issue #250 V401: one key for a contract in every map of the Aiken backend, the default package included (where the
+     * key has no leading dot). A contract prepared for Aiken in the default package is never given JuLC's validator, and its
+     * manifest writer is found under the key it was prepared with.
+     */
+    @Test
+    void theContractKey_isOne_inTheDefaultPackageToo() {
+        assertEquals("Counter2", ContractKey.of("", "Counter2"));
+        assertEquals("Counter2", ContractKey.of(null, "Counter2"));
+        assertEquals("a.b.Counter2", ContractKey.of("a.b", "Counter2"));
+        for (String pkg : List.of("", "a.b")) {
+            var onchain = new AikenToolchain.AikenOnchain();
+            String key = ContractKey.of(pkg, "Counter2");
+            onchain.prepared.put(key, null);
+            var g = new org.julclang.state.processor.JoustGenerators.Generated(pkg, "Counter2", "Counter2Validator", null, null, null, null, null);
+            assertFalse(onchain.julcValidator(g), pkg + ": a contract prepared for Aiken gets no JuLC validator");
+            onchain.pending(g, (cbor, description) -> "manifest");
+            assertEquals(java.util.Set.of(key), onchain.manifests.keySet(), pkg);
+            var other = new org.julclang.state.processor.JoustGenerators.Generated(pkg, "Other", "OtherValidator", null, null, null, null, null);
+            assertTrue(onchain.julcValidator(other), pkg + ": a contract not prepared for Aiken keeps JuLC's validator");
+        }
+    }
+
     /** Counter2 with another guard (by > 1000): another script of the same contract. */
     static AikenToolchain.Built edited() throws Exception {
         Map<String, String> files = new HashMap<>(counter2());
@@ -910,34 +1001,73 @@ class AikenToolchainPhasesTest {
         assertThrows(IllegalArgumentException.class, () -> AikenToolchain.compile(refused, null, Path.of("unused")));
     }
 
-    // ------------------------------------------------------------------ the size warning (R5), test-only injection
+    // ------------------------------------------------------------------ the size refusal (#262 C305), test-only bound
 
     /**
-     * D7: the size limit measures the Aiken script (I9). No .jsc contract the Aiken backend admits compiles past 15,000
-     * bytes, and no public or package boundary takes a hand-made blueprint any more (review C25), so the warning itself is
-     * checked here, and phase two is checked to measure each attached script (its size is the hand-off's) and to leave a
-     * script under the limit unwarned.
+     * D7, r28's measured limits (#262 C305): a script the runtime could never deploy is refused with JSC1400 (an error,
+     * nothing handed off), measured as StateContractHandle measures it: the double CBOR byte string of the hand-off's
+     * {@code cborHex}, never the flat program. No admitted .jsc contract reaches 15,000 bytes, so the bound is lowered on
+     * this thread to Counter2's own deployed size: at it, phase two attaches; one byte under it, phase two refuses with
+     * the size and the bound, and hands off no resource, pin or script.
      */
     @Test
-    void anAikenScriptOverTheRuntimesLimit_isWarnedAtBuildTime(@TempDir Path work) throws Exception {
-        int size = JscV2.RUNTIME_SCRIPT_LIMIT + 200;
-        Toolchain.Diagnostic w = AikenToolchain.sizeWarning("Counter2", size, "t/Counter2.jsc");
-        assertNotNull(w);
-        assertEquals(Toolchain.Severity.WARNING, w.severity());
-        assertEquals("JSC9015", w.code());
-        assertEquals("t/Counter2.jsc", w.file());
-        assertTrue(w.message().contains("Counter2") && w.message().contains(size + " bytes"), w.message());
-        assertNull(AikenToolchain.sizeWarning("Counter2", JscV2.RUNTIME_SCRIPT_LIMIT, "t/Counter2.jsc"));
-
+    void anAikenScriptOverTheRuntimesLimit_isRefusedWithJsc1400_measuredAsDeployed(@TempDir Path work) throws Exception {
         AikenCompiler compiler = compiler();
         AikenToolchain.Built built = AikenToolchain.build(counter2(), Map.of());
         assertTrue(built.ok(), built.result().diagnostics().toString());
         AikenToolchain.Attached small = AikenToolchain.attachScripts(built, AikenToolchain.compile(built, compiler, work.resolve("own")));
         assertTrue(small.result().ok(), small.result().diagnostics().toString());
-        assertTrue(small.result().diagnostics().stream().noneMatch(d -> "JSC9015".equals(d.code())), small.result().diagnostics().toString());
         var c = small.result().contracts().get(0);
-        assertEquals(HexFormat.of().parseHex(c.scriptCborHex()).length > 0, true);
-        assertTrue(c.scriptSizeBytes() > 0 && c.scriptSizeBytes() < JscV2.RUNTIME_SCRIPT_LIMIT, String.valueOf(c.scriptSizeBytes()));
+        // The deployed measure: what the runtime decodes from PlutusV3Script.getCborHex() (StateContractHandle), the flat
+        // program plus two CBOR heads.
+        int deployed = HexFormat.of().parseHex(c.scriptCborHex()).length;
+        assertEquals(c.scriptSizeBytes() + 6, deployed, "a flat program of 256..65535 bytes: two 3-byte heads");
+        assertEquals(15_000, org.julclang.state.aiken.ScriptHandOff.DEPLOY_LIMIT);
+        assertTrue(deployed < org.julclang.state.aiken.ScriptHandOff.DEPLOY_LIMIT, String.valueOf(deployed));
+        for (int limit : List.of(deployed, deployed - 1)) {
+            org.julclang.state.processor.AikenContracts.DEPLOY_LIMIT_FOR_TESTS.set(limit);
+            AikenToolchain.Attached a;
+            try {
+                AikenToolchain.Built again = AikenToolchain.build(counter2(), Map.of());
+                a = AikenToolchain.attachScripts(again, AikenToolchain.compile(again, compiler, work.resolve("limit-" + limit)));
+            } finally {
+                org.julclang.state.processor.AikenContracts.DEPLOY_LIMIT_FOR_TESTS.remove();
+            }
+            if (limit == deployed) {
+                assertTrue(a.result().ok(), "at the bound: " + a.result().diagnostics());
+                continue;
+            }
+            assertFalse(a.result().ok(), "over the bound by one byte");
+            var errors = a.result().diagnostics().stream().filter(d -> d.severity() == Toolchain.Severity.ERROR).toList();
+            assertEquals(1, errors.size(), errors.toString());
+            assertEquals("JSC1400", errors.get(0).code());
+            assertTrue(errors.get(0).message().contains(deployed + " bytes as deployed") && errors.get(0).message().contains(limit
+                    + "-byte"), errors.get(0).message());
+            assertTrue(a.resources().isEmpty() && a.sources().isEmpty(), "nothing handed off");
+            assertTrue(a.result().contracts().stream().allMatch(x -> x.scriptCborHex().isEmpty()), "no script attached");
+        }
+        // The traced build is for evaluation (the harness, the four-way legs) and is never the deployable one: over the bound
+        // it attaches with a JSC9015 warning naming its size and that a default build of that size is refused (the runtime refuses to deploy
+        // it, as it refuses any script over its limit). Measured at its own size, one byte under.
+        AikenToolchain.Built tracedBuilt = AikenToolchain.build(counter2(), Map.of("joust.traces", "true"));
+        AikenToolchain.Attached tracedAt = AikenToolchain.attachScripts(tracedBuilt, AikenToolchain.compile(tracedBuilt, compiler,
+                work.resolve("traced")));
+        assertTrue(tracedAt.result().ok() && tracedAt.result().diagnostics().isEmpty(), tracedAt.result().diagnostics().toString());
+        int tracedSize = HexFormat.of().parseHex(tracedAt.result().contracts().get(0).scriptCborHex()).length;
+        org.julclang.state.processor.AikenContracts.DEPLOY_LIMIT_FOR_TESTS.set(tracedSize - 1);
+        AikenToolchain.Attached over;
+        try {
+            AikenToolchain.Built again = AikenToolchain.build(counter2(), Map.of("joust.traces", "true"));
+            over = AikenToolchain.attachScripts(again, AikenToolchain.compile(again, compiler, work.resolve("traced-over")));
+        } finally {
+            org.julclang.state.processor.AikenContracts.DEPLOY_LIMIT_FOR_TESTS.remove();
+        }
+        assertTrue(over.result().ok(), over.result().diagnostics().toString());
+        assertEquals(List.of("JSC9015"), over.result().diagnostics().stream().map(Toolchain.Diagnostic::code).toList());
+        var warning = over.result().diagnostics().get(0);
+        assertEquals(Toolchain.Severity.WARNING, warning.severity());
+        assertTrue(warning.message().contains(tracedSize + " bytes as deployed") && warning.message().contains("JSC1400"), warning.message());
+        assertFalse(over.result().contracts().get(0).scriptCborHex().isEmpty(), "the traced script is attached");
     }
 
     /** The content of one CBOR byte string. */

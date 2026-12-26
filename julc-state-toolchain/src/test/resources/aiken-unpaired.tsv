@@ -1,5 +1,5 @@
 # #253 r5, ADR r34 F58 (with every base, F56): the order-dependent raw edits, never rule-8 pairs, pinned per leg and build
-# (m1m2, m1m2-traced, m3, m3-traced: an order-dependent edit depends on where the hashes sort, and a traced build has other hashes).
+# (m1m2, m1m2-traced, m3, m3-traced, m4, m4-traced: an order-dependent edit depends on where the hashes sort, and a traced build has other hashes).
 # leg	contract	arm	family	places	count — per identity (RawTranslation.changes of the JuLC edit, the renamed hashes
 # <own>/<renamed n>, the attached scripts <script C>), the edits with it over every base; and
 # leg	#edits	sha256	n — the digest of every edit by base (AikenLeg.baseOf), so that an edit can neither leave one base nor
@@ -509,3 +509,67 @@ m1m2-traced	Tips	SPEND #2	inputs: inputs 0: resolved value: policy <policy> key 
 m1m2-traced	Tips	SPEND #2	inputs: inputs 0: resolved value: policy <policy> repeated	/f0/f0/i0/f1/f1/{581c70707070707070707070707070707070707070707070707070707070#1}+	2
 m1m2-traced	Tips	SPEND #2	inputs: inputs 0: resolved value: policy <policy> repeated	/f0/f0/i0/f1/f1/{581c<own>#1}+	2
 m1m2-traced	#edits	57e75ddf8d272a915eaf2255ddc2c90023d60224a04636c3c3e0e7bdfc8b9300	2138
+m4	Locker	MINT #1	inputs: inputs 0: resolved value: policy (lovelace) repeated	/f0/f0/i0/f1/f1/{40#1}+	1
+m4	Locker	MINT #1	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	/f0/f0/i0/f1/f1/{26#0}+, /f0/f0/i0/f1/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#0}-	1
+m4	Locker	MINT #1	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	/f0/f0/i0/f1/f1/{26#0}+, /f0/f0/i0/f1/f1/{581c<own>#0}-	1
+m4	Locker	MINT #1	inputs: inputs 0: resolved value: policy <policy> repeated	/f0/f0/i0/f1/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#1}+	1
+m4	Locker	MINT #1	inputs: inputs 0: resolved value: policy <policy> repeated	/f0/f0/i0/f1/f1/{581c<own>#1}+	1
+m4	Locker	MINT #1	maps: map #0 (3 entries): its first key repeated last, same value	/f0/f0/i0/f1/f1/{40#1}+	1
+m4	Locker	SPEND #0	inputs: inputs 0: resolved value: policy (lovelace) repeated	/f0/f0/i0/f1/f1/{40#1}+	1
+m4	Locker	SPEND #0	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	/f0/f0/i0/f1/f1/{26#0}+, /f0/f0/i0/f1/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#0}-	1
+m4	Locker	SPEND #0	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	/f0/f0/i0/f1/f1/{26#0}+, /f0/f0/i0/f1/f1/{581c<own>#0}-	1
+m4	Locker	SPEND #0	inputs: inputs 0: resolved value: policy <policy> repeated	/f0/f0/i0/f1/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#1}+	1
+m4	Locker	SPEND #0	inputs: inputs 0: resolved value: policy <policy> repeated	/f0/f0/i0/f1/f1/{581c<own>#1}+	1
+m4	Locker	SPEND #0	maps: map #0 (3 entries): its first key repeated last, same value	/f0/f0/i0/f1/f1/{40#1}+	1
+m4	Locker	SPEND #0	maps: map #5 (3 entries): its first key repeated last, same value	/f0/f2/i0/f1/{40#1}+	1
+m4	Locker	SPEND #0	maps: map #6 (3 entries): its first key repeated last, same value	/f0/f2/i0/f1/{40#1}+	1
+m4	Locker	SPEND #0	outputs: outputs 0 value: policy (lovelace) repeated	/f0/f2/i0/f1/{40#1}+	2
+m4	Locker	SPEND #0	outputs: outputs 0 value: policy <policy> key replaced by an integer	/f0/f2/i0/f1/{26#0}+, /f0/f2/i0/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#0}-	2
+m4	Locker	SPEND #0	outputs: outputs 0 value: policy <policy> key replaced by an integer	/f0/f2/i0/f1/{26#0}+, /f0/f2/i0/f1/{581c<own>#0}-	2
+m4	Locker	SPEND #0	outputs: outputs 0 value: policy <policy> repeated	/f0/f2/i0/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#1}+	2
+m4	Locker	SPEND #0	outputs: outputs 0 value: policy <policy> repeated	/f0/f2/i0/f1/{581c<own>#1}+	2
+m4	Locker	SPEND #1	inputs: inputs 0: resolved value: policy (lovelace) repeated	/f0/f0/i0/f1/f1/{40#1}+	2
+m4	Locker	SPEND #1	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	/f0/f0/i0/f1/f1/{26#0}+, /f0/f0/i0/f1/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#0}-	2
+m4	Locker	SPEND #1	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	/f0/f0/i0/f1/f1/{26#0}+, /f0/f0/i0/f1/f1/{581c<own>#0}-	2
+m4	Locker	SPEND #1	inputs: inputs 0: resolved value: policy <policy> repeated	/f0/f0/i0/f1/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#1}+	2
+m4	Locker	SPEND #1	inputs: inputs 0: resolved value: policy <policy> repeated	/f0/f0/i0/f1/f1/{581c<own>#1}+	2
+m4	Locker	SPEND #1	maps: map #0 (3 entries): its first key repeated last, same value	/f0/f0/i0/f1/f1/{40#1}+	2
+m4	Locker	SPEND #1	maps: map #6 (3 entries): its first key repeated last, same value	/f0/f2/i0/f1/{40#1}+	2
+m4	Locker	SPEND #1	outputs: outputs 0 value: policy (lovelace) repeated	/f0/f2/i0/f1/{40#1}+	2
+m4	Locker	SPEND #1	outputs: outputs 0 value: policy <policy> key replaced by an integer	/f0/f2/i0/f1/{26#0}+, /f0/f2/i0/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#0}-	2
+m4	Locker	SPEND #1	outputs: outputs 0 value: policy <policy> key replaced by an integer	/f0/f2/i0/f1/{26#0}+, /f0/f2/i0/f1/{581c<own>#0}-	2
+m4	Locker	SPEND #1	outputs: outputs 0 value: policy <policy> repeated	/f0/f2/i0/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#1}+	2
+m4	Locker	SPEND #1	outputs: outputs 0 value: policy <policy> repeated	/f0/f2/i0/f1/{581c<own>#1}+	2
+m4	#edits	a21076a62387b42e091a008b6bbb324ae0e5742b0c37638ea59fc72fe18d82fc	48
+m4-traced	Locker	MINT #1	inputs: inputs 0: resolved value: policy (lovelace) repeated	/f0/f0/i0/f1/f1/{40#1}+	1
+m4-traced	Locker	MINT #1	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	/f0/f0/i0/f1/f1/{26#0}+, /f0/f0/i0/f1/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#0}-	1
+m4-traced	Locker	MINT #1	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	/f0/f0/i0/f1/f1/{26#0}+, /f0/f0/i0/f1/f1/{581c<own>#0}-	1
+m4-traced	Locker	MINT #1	inputs: inputs 0: resolved value: policy <policy> repeated	/f0/f0/i0/f1/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#1}+	1
+m4-traced	Locker	MINT #1	inputs: inputs 0: resolved value: policy <policy> repeated	/f0/f0/i0/f1/f1/{581c<own>#1}+	1
+m4-traced	Locker	MINT #1	maps: map #0 (3 entries): its first key repeated last, same value	/f0/f0/i0/f1/f1/{40#1}+	1
+m4-traced	Locker	SPEND #0	inputs: inputs 0: resolved value: policy (lovelace) repeated	/f0/f0/i0/f1/f1/{40#1}+	1
+m4-traced	Locker	SPEND #0	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	/f0/f0/i0/f1/f1/{26#0}+, /f0/f0/i0/f1/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#0}-	1
+m4-traced	Locker	SPEND #0	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	/f0/f0/i0/f1/f1/{26#0}+, /f0/f0/i0/f1/f1/{581c<own>#0}-	1
+m4-traced	Locker	SPEND #0	inputs: inputs 0: resolved value: policy <policy> repeated	/f0/f0/i0/f1/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#1}+	1
+m4-traced	Locker	SPEND #0	inputs: inputs 0: resolved value: policy <policy> repeated	/f0/f0/i0/f1/f1/{581c<own>#1}+	1
+m4-traced	Locker	SPEND #0	maps: map #0 (3 entries): its first key repeated last, same value	/f0/f0/i0/f1/f1/{40#1}+	1
+m4-traced	Locker	SPEND #0	maps: map #5 (3 entries): its first key repeated last, same value	/f0/f2/i0/f1/{40#1}+	1
+m4-traced	Locker	SPEND #0	maps: map #6 (3 entries): its first key repeated last, same value	/f0/f2/i0/f1/{40#1}+	1
+m4-traced	Locker	SPEND #0	outputs: outputs 0 value: policy (lovelace) repeated	/f0/f2/i0/f1/{40#1}+	2
+m4-traced	Locker	SPEND #0	outputs: outputs 0 value: policy <policy> key replaced by an integer	/f0/f2/i0/f1/{26#0}+, /f0/f2/i0/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#0}-	2
+m4-traced	Locker	SPEND #0	outputs: outputs 0 value: policy <policy> key replaced by an integer	/f0/f2/i0/f1/{26#0}+, /f0/f2/i0/f1/{581c<own>#0}-	2
+m4-traced	Locker	SPEND #0	outputs: outputs 0 value: policy <policy> repeated	/f0/f2/i0/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#1}+	2
+m4-traced	Locker	SPEND #0	outputs: outputs 0 value: policy <policy> repeated	/f0/f2/i0/f1/{581c<own>#1}+	2
+m4-traced	Locker	SPEND #1	inputs: inputs 0: resolved value: policy (lovelace) repeated	/f0/f0/i0/f1/f1/{40#1}+	2
+m4-traced	Locker	SPEND #1	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	/f0/f0/i0/f1/f1/{26#0}+, /f0/f0/i0/f1/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#0}-	2
+m4-traced	Locker	SPEND #1	inputs: inputs 0: resolved value: policy <policy> key replaced by an integer	/f0/f0/i0/f1/f1/{26#0}+, /f0/f0/i0/f1/f1/{581c<own>#0}-	2
+m4-traced	Locker	SPEND #1	inputs: inputs 0: resolved value: policy <policy> repeated	/f0/f0/i0/f1/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#1}+	2
+m4-traced	Locker	SPEND #1	inputs: inputs 0: resolved value: policy <policy> repeated	/f0/f0/i0/f1/f1/{581c<own>#1}+	2
+m4-traced	Locker	SPEND #1	maps: map #0 (3 entries): its first key repeated last, same value	/f0/f0/i0/f1/f1/{40#1}+	2
+m4-traced	Locker	SPEND #1	maps: map #6 (3 entries): its first key repeated last, same value	/f0/f2/i0/f1/{40#1}+	2
+m4-traced	Locker	SPEND #1	outputs: outputs 0 value: policy (lovelace) repeated	/f0/f2/i0/f1/{40#1}+	2
+m4-traced	Locker	SPEND #1	outputs: outputs 0 value: policy <policy> key replaced by an integer	/f0/f2/i0/f1/{26#0}+, /f0/f2/i0/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#0}-	2
+m4-traced	Locker	SPEND #1	outputs: outputs 0 value: policy <policy> key replaced by an integer	/f0/f2/i0/f1/{26#0}+, /f0/f2/i0/f1/{581c<own>#0}-	2
+m4-traced	Locker	SPEND #1	outputs: outputs 0 value: policy <policy> repeated	/f0/f2/i0/f1/{581c5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e#1}+	2
+m4-traced	Locker	SPEND #1	outputs: outputs 0 value: policy <policy> repeated	/f0/f2/i0/f1/{581c<own>#1}+	2
+m4-traced	#edits	8b7c803e75f31ecbbd3589aaea171efd8a003431f687a5eb5d11d1d0b75cf120	48

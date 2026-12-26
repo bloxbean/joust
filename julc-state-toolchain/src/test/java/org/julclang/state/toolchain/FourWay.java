@@ -291,7 +291,20 @@ final class FourWay {
         return h;
     }
 
+    /**
+     * #262 C308: a native pass over a generated program (AikenRound1FourWayTest's two-map contract): while set, a harness is
+     * built on this script (the Aiken build's), so the transactions and the map verifier's claims are built for its own
+     * policy, with nothing renamed.
+     */
+    static final ThreadLocal<String> SCRIPT_OVERRIDE = new ThreadLocal<>();
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
     private static StateHarness<?> harnessOf(String name, org.julclang.state.runtime.ContractSpec<?> spec, Object javaParams) {
+        if (SCRIPT_OVERRIDE.get() != null) {
+            var a = new org.julclang.state.runtime.ContractSpec(spec.name(), spec.validatorClass(), spec.stateClass(), spec.minAda(),
+                    spec.maxDatumBytes(), spec.maxValidityMs(), spec.stakeSelf(), SCRIPT_OVERRIDE.get(), spec.mapFields(), spec.keyed());
+            return javaParams == null ? StateHarness.of(a) : StateHarness.of(a, javaParams);
+        }
         // #253 V601: in the native pass, an M3 contract's harness is its Aiken build's (no renaming anywhere).
         if (AikenLeg.NATIVE && AikenLeg.onM3() && AikenLeg.m3Name(spec) != null) return AikenLeg.nativeHarness(AikenLeg.m3Name(spec), spec, javaParams);
         if (!(AikenLeg.M3_TRACES && AikenLeg.onM3())) return javaParams == null ? StateHarness.of(spec) : StateHarness.of(spec, javaParams);
@@ -605,7 +618,7 @@ final class FourWay {
         var encoded = (org.julclang.core.PlutusData.ConstrData) StateHarness.data(redeemer);
         var fields = new ArrayList<>(encoded.fields());
         int offset = insert ? 2 : 0;
-        for (int i = 0; i < args.size(); i++) fields.set(offset + i, raw(args.get(i)));
+        for (int i = 0; i < args.size(); i++) fields.set(offset + i, rawArg(method, i, args.get(i)));
         redeemer = new org.julclang.core.PlutusData.ConstrData(encoded.constructorTag(), fields);
         BigInteger minAda = BigInteger.valueOf(harness.minAda());
         BigInteger upper = t == null ? BigInteger.ZERO : t.validTo();
@@ -1245,6 +1258,20 @@ final class FourWay {
         return e.data();
     }
 
+    /**
+     * #262 r12: argument {@code i} of {@code method}, as {@link #raw}, typed by the method's declared parameter type: a byte
+     * string the test built as the own policy is a reference only at a {@code Hash} position ({@link #rawType}).
+     */
+    org.julclang.core.PlutusData rawArg(String method, int i, Object v) {
+        String before = rawTop;
+        rawTop = interp.paramType(method, i);
+        try {
+            return raw(v);
+        } finally {
+            rawTop = before;
+        }
+    }
+
     /** #245 r4 C117: a top-level value's encoding, its own-script reference paths and the paths of its wire values naming the script. */
     record Encoded(org.julclang.core.PlutusData data, List<int[]> paths, List<int[]> wires) {
     }
@@ -1253,12 +1280,14 @@ final class FourWay {
     private Encoded encode(Object v) {
         rawFound = new ArrayList<>();
         rawWires = new ArrayList<>();
+        rawType = rawTop;
         try {
             var out = rawNode(v);
             return new Encoded(out, List.copyOf(rawFound), List.copyOf(rawWires));
         } finally {
             rawFound = null;
             rawWires = null;
+            rawType = null;
             rawAt.clear();
         }
     }
@@ -1347,14 +1376,55 @@ final class FourWay {
         rawFound.add(p);
     }
 
-    /** Child {@code i} of the current position, encoded. */
-    private org.julclang.core.PlutusData rawChild(int i, Object v) {
+    /**
+     * #262 r12: the declared type at the position being encoded (.jsc's form, {@link Interpreter#fieldType}), or null where no
+     * declaration types it (a value a test encodes on its own). A byte string built as the own policy ({@link #ownPolicy})
+     * is a reference at a {@code Hash} position, and (as before, by provenance alone) at an untyped one; at a position
+     * declared otherwise ({@code Bytes}, {@code Key}) it is ordinary bytes, so a mention of it is refused, never renamed.
+     */
+    private String rawType;
+    /** The declared type of the top-level value {@link #raw} encodes next ({@link #rawArg}), or null. */
+    private String rawTop;
+
+    /** Child {@code i} of the current position, encoded, whose declared type is {@code type} (null: untyped). */
+    private org.julclang.core.PlutusData rawChild(int i, Object v, String type) {
         rawAt.addLast(i);
+        String before = rawType;
+        rawType = type;
         try {
             return rawNode(v);
         } finally {
+            rawType = before;
             rawAt.removeLast();
         }
+    }
+
+    /** Child {@code i} of the current position, untyped (#262 r12: a value no declaration types). */
+    private org.julclang.core.PlutusData rawChild(int i, Object v) {
+        return rawChild(i, v, null);
+    }
+
+    /**
+     * #262 r12: the type argument {@code k} of declared type {@code t} when it is {@code <outer><...>}, else null:
+     * {@code Option<Hash>}, {@code List<Hash>}: 0; {@code Map<K, V>}: 0 the key, 1 the value.
+     */
+    static String typeArg(String t, String outer, int k) {
+        if (t == null || !t.startsWith(outer + "<") || !t.endsWith(">")) return null;
+        String in = t.substring(outer.length() + 1, t.length() - 1);
+        int depth = 0;
+        var parts = new ArrayList<String>();
+        int from = 0;
+        for (int i = 0; i < in.length(); i++) {
+            char ch = in.charAt(i);
+            if (ch == '<') depth++;
+            else if (ch == '>') depth--;
+            else if (ch == ',' && depth == 0) {
+                parts.add(in.substring(from, i).trim());
+                from = i + 1;
+            }
+        }
+        parts.add(in.substring(from).trim());
+        return k < parts.size() ? parts.get(k) : null;
     }
 
     private org.julclang.core.PlutusData rawNode(Object v) {
@@ -1364,25 +1434,33 @@ final class FourWay {
             case Bytes x -> {
                 // #245 r2 C101, r3 C106, r4 C115: a byte string the test built as this contract's own hash ({@link #ownPolicy},
                 // by identity: its provenance) is a typed own-script reference, at this position only.
-                if (harness != null && ownMarked.contains(x) && java.util.Arrays.equals(x.bytes(), harness.policy())) ownAt();
+                // #262 r12: typed: only at a Hash position (or an untyped one); never at a position declared Bytes or Key.
+                if (harness != null && ownMarked.contains(x) && java.util.Arrays.equals(x.bytes(), harness.policy())
+                        && (rawType == null || rawType.equals("Hash"))) ownAt();
                 yield org.julclang.core.PlutusData.bytes(x.bytes());
             }
-            case Opt o -> o.present() ? org.julclang.core.PlutusData.constr(0, rawChild(0, o.value())) : org.julclang.core.PlutusData.constr(1);
+            case Opt o -> o.present() ? org.julclang.core.PlutusData.constr(0, rawChild(0, o.value(), typeArg(rawType, "Option", 0)))
+                    : org.julclang.core.PlutusData.constr(1);
             case List<?> l -> {
                 var xs = new ArrayList<org.julclang.core.PlutusData>(l.size());
-                for (int i = 0; i < l.size(); i++) xs.add(rawChild(i, l.get(i)));
+                String elem = typeArg(rawType, "List", 0);
+                for (int i = 0; i < l.size(); i++) xs.add(rawChild(i, l.get(i), elem));
                 yield new org.julclang.core.PlutusData.ListData(xs);
             }
             case MapV m -> {
                 var pairs = new ArrayList<org.julclang.core.PlutusData.Pair>();
-                for (int i = 0; i < m.keys().size(); i++) pairs.add(new org.julclang.core.PlutusData.Pair(rawChild(2 * i, m.keys().get(i)), rawChild(2 * i + 1, m.values().get(i))));
+                String kt = typeArg(rawType, "Map", 0), vt = typeArg(rawType, "Map", 1);
+                for (int i = 0; i < m.keys().size(); i++) pairs.add(new org.julclang.core.PlutusData.Pair(rawChild(2 * i, m.keys().get(i), kt), rawChild(2 * i + 1, m.values().get(i), vt)));
                 yield new org.julclang.core.PlutusData.MapData(pairs);
             }
             case Rec r -> {
                 var fs = new ArrayList<org.julclang.core.PlutusData>(r.fields().size());
-                for (int i = 0; i < r.fields().size(); i++) fs.add(rawChild(i, r.fields().get(i)));
+                for (int i = 0; i < r.fields().size(); i++) fs.add(rawChild(i, r.fields().get(i), interp.fieldType(r.type(), i)));
                 yield new org.julclang.core.PlutusData.ConstrData(interp.tag(r.type()), fs);
             }
+            // #262 r12: a BigMap state field as the harness stores it (its root, no reads or writes): a state holding one has
+            // a data form, so its own-script references are declared (java(), OwnScope#state) as any state's are.
+            case BigMapV m -> StateHarness.data(new MerkleMap(root(m.now()), JulcList.empty(), JulcList.empty()));
             // M2c (D5): a value as data, in its wire form: each policy's token names by their encoding (shorter first, then
             // bytewise), as cardano-client-lib writes a datum; written here from the rule, independently of ValueAdapter.toWire.
             case ValueV x -> {
@@ -2002,8 +2080,12 @@ final class FourWay {
         // that outcome by the check itself (on the Aiken leg, a mutant without the check accepts it). The unmutated leg
         // evaluates the same would-be transactions a mutation run does, so a mutant's kill is a difference on a transaction
         // both unmutated validators are shown to refuse alike (I8).
-        if (!ok && o == null && unguardedNext == null && !hasMaps() && List.of("init", "action", "destroy").contains(kind)
-                && AikenLeg.attacks(this)) {
+        // #262 r12 (ADR-0026 D10 on M4): a contract with BigMaps too; its proposal's claims carry the would-be writes
+        // (proposalAfter), in each order they could have been made in (proposalOrders): a mutant without the check accepts
+        // the order the transition makes, and the unmutated validators refuse every order by the check.
+        boolean proposed = false;
+        if (!ok && o == null && unguardedNext == null && List.of("init", "action", "destroy").contains(kind)
+                && AikenLeg.proposals(this)) {
             // The mutant's own check, every time (a mutation run, AikenLegMutants), else the first failing check alone.
             var mutant = AikenLeg.MUTANT.get();
             int[] once = {1};
@@ -2011,12 +2093,40 @@ final class FourWay {
                 o = org.julclang.state.dsl.v2.InterpreterSkip.transition(interp,
                         mutant != null && mutant.skip() != null ? mutant.skip() : refusal -> once[0]-- > 0, method, state, args, t);
                 ok = true;
+                proposed = true;
                 nextJ = o.value() == null || kind.equals("destroy") ? null : java(o.value());
                 paysJ = payouts(o.payouts());
             } catch (RuntimeException notOne) {   // refused again (more than one check fails) or not computable
                 o = null;
             }
         }
+        if (!proposed || !hasMapsAnywhere(method)) return proposedScoped(method, state, args, t, signer, candidate, kind, ok, nextJ, paysJ, o);
+        // A proposal with BigMaps: one transaction per order of its writes; accepted when any is (the JuLC validator never
+        // accepts one: the JVM refused the call).
+        int orders = proposalOrders(o);
+        Boolean any = null;
+        StateHarness.Verdict accepting = null;
+        try {
+            for (int i = 0; i < orders; i++) {
+                proposal = o;
+                proposalOrder = i;
+                Boolean r = proposedScoped(method, state, args, t, signer, candidate, kind, ok, nextJ, paysJ, o);
+                if (r == null) continue;
+                any = (any != null && any) || r;
+                if (r && accepting == null) accepting = lastVerdict;
+            }
+        } finally {
+            proposal = null;
+            proposalOrder = 0;
+        }
+        if (accepting != null) lastVerdict = accepting;
+        return any;
+    }
+
+    /** The rest of {@link #validatorScoped}: the transaction of the outcome (or proposal) given, evaluated. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private Boolean proposedScoped(String method, Rec state, List<Object> args, Tx t, byte[] signer, Rec candidate, String kind,
+                                   boolean ok, Object nextJ, JulcList<Payout> paysJ, Interpreter.Outcome o) throws Exception {
         // M3 final pass (MD2): an init migrate's transaction is the test's adoption on either path (its Adopt carries no Funds).
         if (assets && !kind.equals("migrate")) return validatorAssets(method, state, args, t, signer, candidate, o);
         if (keyedType(method) != null) {
@@ -2064,7 +2174,7 @@ final class FourWay {
             var encoded = (org.julclang.core.PlutusData.ConstrData) StateHarness.data(redeemer);
             var fields = new ArrayList<>(encoded.fields());
             int offset = kind.equals("init") ? 1 : 0;
-            for (int i = 0; i < args.size(); i++) fields.set(offset + i, raw(args.get(i)));
+            for (int i = 0; i < args.size(); i++) fields.set(offset + i, rawArg(method, i, args.get(i)));
             redeemer = new org.julclang.core.PlutusData.ConstrData(encoded.constructorTag(), fields);
         }
         Ctx c = interp.usesTx(method) ? ctx(t) : null;
@@ -2118,7 +2228,9 @@ final class FourWay {
                     v = evaluate(method, t, signer, withReads(method, ok ? harness.act(live, redeemer, nextJ, paysJ, signer, c)
                             : harness.act(live, redeemer, unNext != null ? java(unNext) : before, JulcList.empty(), signer, c), t));
                 } else {
-                    Object after = ok ? nextState(run(ms, method, before, args, t)) : before;
+                    Object after = proposal != null ? proposalAfter(ms, method, before, args, t, (Class) stateClass)
+                            : ok ? nextState(run(ms, method, before, args, t)) : before;
+                    if (after == null) return null;   // no order of the proposal's writes the runtime could store
                     var p = ms.prepare(harness.policy(), (Class) stateClass, before, after, StateHarness.LIVE_REF);
                     v = evaluate(method, t, signer, harness.withClaims(harness.act(live, redeemer, p.stored(),
                             ok ? paysJ : JulcList.empty(), signer, c), p.claims()));
@@ -2151,7 +2263,7 @@ final class FourWay {
                 if (c != null) fs.add(c);
                 var adopt = (org.julclang.core.PlutusData.ConstrData) StateHarness.data(construct("Adopt", fs));
                 var rf = new ArrayList<>(adopt.fields());
-                for (int i = 0; i < args.size(); i++) rf.set(1 + i, raw(args.get(i)));
+                for (int i = 0; i < args.size(); i++) rf.set(1 + i, rawArg(method, i, args.get(i)));
                 mine.mintRedeemer = new org.julclang.core.PlutusData.ConstrData(adopt.constructorTag(), rf);
                 // The adopting transaction's window is the one its Ctx states (the previous version's destroy set its own).
                 if (c != null) mine.range = StateHarness.window(c.validFrom(), c.validTo());
@@ -2205,7 +2317,7 @@ final class FourWay {
         var encoded = (org.julclang.core.PlutusData.ConstrData) StateHarness.data(construct(variant, redeemerArgs));
         var fields = new ArrayList<>(encoded.fields());
         int offset = kind.equals("init") ? object ? 2 : 1 : move ? 1 : 0;
-        for (int i = 0; i < args.size(); i++) fields.set(offset + i, raw(args.get(i)));
+        for (int i = 0; i < args.size(); i++) fields.set(offset + i, rawArg(method, i, args.get(i)));
         // #245 r4 C117: the offered assets (a typed Value, its wire form) naming this contract's policy: declared as a wire.
         if (assetsIn && harness != null && fields.get(assetsAt) instanceof org.julclang.core.PlutusData.MapData m
                 && m.entries().stream().anyMatch(e -> e.key() instanceof org.julclang.core.PlutusData.BytesData b
@@ -2262,9 +2374,115 @@ final class FourWay {
 
     /** M3a2: the map claims of the honest JVM run of a call on {@code before} (null for a creation), owned by {@code ref}. */
     @SuppressWarnings({"unchecked", "rawtypes"})
+    /**
+     * #262 r12 (ADR-0026 D10 on M4): the refused call's proposal being evaluated (the interpreter's outcome without its
+     * failing check, AikenLeg.proposals only), and which order of its writes ({@link #proposalOrders}); null otherwise.
+     */
+    private Interpreter.Outcome proposal;
+    private int proposalOrder;
+
+    /** Whether the call's subject (the state, or the method's owned type) keeps BigMaps. */
+    private boolean hasMapsAnywhere(String method) throws Exception {
+        return owned(method) ? keepsMaps(ownedClass(method)) : hasMaps();
+    }
+
+    /** The keys of each BigMap of the proposal whose entry it changes, sorted (hex), the maps in field order. */
+    private static List<List<Bytes>> changedKeys(Interpreter.Outcome o) {
+        var out = new ArrayList<List<Bytes>>();
+        if (o == null || !(o.value() instanceof Rec r)) return out;
+        for (Object f : r.fields()) {
+            if (!(f instanceof BigMapV m)) continue;
+            var keys = new TreeMap<String, Bytes>();
+            var all = new java.util.HashSet<Bytes>(m.before().keySet());
+            all.addAll(m.now().keySet());
+            for (Bytes k : all) if (!java.util.Objects.equals(m.before().get(k), m.now().get(k))) keys.put(HEX.formatHex(k.bytes()), k);
+            out.add(new ArrayList<>(keys.values()));
+        }
+        return out;
+    }
+
+    /**
+     * How many orders a proposal's writes could have been made in: every order of its changed keys when they are at most
+     * three in all (a validator compares the claim's writes with its own, in order), else one (sorted).
+     */
+    private static int proposalOrders(Interpreter.Outcome o) {
+        int n = 0;
+        for (var ks : changedKeys(o)) n += ks.size();
+        return n <= 1 || n > 3 ? 1 : n == 2 ? 2 : 6;
+    }
+
+    /** The {@code i}-th permutation of {@code xs} (lexicographic over indexes). */
+    private static <T> List<T> permutation(List<T> xs, int i) {
+        var pool = new ArrayList<>(xs);
+        var out = new ArrayList<T>();
+        for (int n = pool.size(); n > 0; n--) {
+            int f = 1;
+            for (int k = 2; k < n; k++) f *= k;
+            out.add(pool.remove((i / f) % n));
+            i %= f;
+        }
+        return out;
+    }
+
+    /**
+     * #262 r12: the proposal's next value as the runtime stores a call's maps before it prepares their claims: each BigMap
+     * the input's (an init's: empty), with every key the proposal's map holds before or after read through {@code ms}
+     * (witnessed) and its changed entries written in the order {@link #proposalOrder} selects; the other fields the
+     * proposal's. The JVM's refused run is replayed first, so the reads it made before its refusal are witnessed too.
+     * Null when a write could not be stored (a negative integer, which BigMap.set refuses).
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private Object proposalAfter(MerkleSupport ms, String method, Object before, List<Object> callArgs, Tx t, Class<?> type) throws Exception {
+        Interpreter.Outcome o = proposal;
+        Object next = nextState(java(o.value()));
+        Rec rec = (Rec) o.value();
+        run(ms, method, before, callArgs, t);   // refused: the reads it made before its refusal stay witnessed
+        var changed = changedKeys(o);
+        var flat = new ArrayList<Bytes>();
+        for (var ks : changed) flat.addAll(ks);
+        List<Bytes> order = flat.size() <= 3 ? permutation(flat, proposalOrder) : flat;
+        var comps = type.getRecordComponents();
+        var types = new Class<?>[comps.length];
+        var vals = new Object[comps.length];
+        boolean[] storable = {true};
+        int mapAt = 0;
+        for (int i = 0; i < comps.length; i++) {
+            types[i] = comps[i].getType();
+            vals[i] = comps[i].getAccessor().invoke(next);
+            if (types[i] != MerkleMap.class) continue;
+            BigMapV bv = (BigMapV) rec.fields().get(i);
+            MerkleMap start = before == null ? MerkleMaps.empty() : (MerkleMap) comps[i].getAccessor().invoke(before);
+            var mine = new java.util.HashSet<>(changed.get(mapAt++));
+            var all = new TreeMap<String, Bytes>();
+            for (Bytes k : bv.before().keySet()) all.put(HEX.formatHex(k.bytes()), k);
+            for (Bytes k : bv.now().keySet()) all.put(HEX.formatHex(k.bytes()), k);
+            vals[i] = ms.run(() -> {
+                MerkleMap m = start;
+                for (Bytes k : all.values()) MerkleMaps.lookup(m, k.bytes());
+                for (Bytes k : order) {
+                    if (!mine.contains(k)) continue;
+                    Object v = bv.now().get(k);
+                    if (v == null) m = MerkleMaps.remove(m, k.bytes());
+                    else if (v instanceof BigInteger n && n.signum() < 0) storable[0] = false;
+                    else if (v instanceof BigInteger n) m = MerkleMaps.setInt(m, k.bytes(), n);
+                    else m = MerkleMaps.put(m, k.bytes(), ((Bytes) v).bytes());
+                }
+                return m;
+            });
+        }
+        return storable[0] ? type.getDeclaredConstructor(types).newInstance(vals) : null;
+    }
+
     private List<org.julclang.state.api.mpf.MapClaim> mapClaims(String method, Class<?> type, Object before, String kind, Tx t,
                                                                org.julclang.ledger.TxOutRef ref) throws Exception {
         var ms = new MerkleSupport(store);
+        if (proposal != null && !kind.equals("destroy")) {
+            // #262 r12: a refused call's proposal (the interpreter without its failing check): its would-be writes.
+            Object made = proposalAfter(ms, method, before, assetArgs, t, (Class) type);
+            if (made == null) return List.of();
+            return kind.equals("init") ? ms.prepareCreation(harness.policy(), (Class) type, made, ref).claims()
+                    : ms.prepare(harness.policy(), (Class) type, before, made, ref).claims();
+        }
         Object r = run(ms, method, before, assetArgs, t);
         if (kind.equals("init")) {
             return r == null ? List.of() : ms.prepareCreation(harness.policy(), (Class) type, nextState(r), ref).claims();
@@ -3010,7 +3228,7 @@ final class FourWay {
         var encoded = (org.julclang.core.PlutusData.ConstrData) StateHarness.data(redeemer);
         var fields = new ArrayList<>(encoded.fields());
         int offset = kind.equals("init") ? 2 : move ? 1 : 0;
-        for (int i = 0; i < args.size(); i++) fields.set(offset + i, raw(args.get(i)));
+        for (int i = 0; i < args.size(); i++) fields.set(offset + i, rawArg(method, i, args.get(i)));
         redeemer = new org.julclang.core.PlutusData.ConstrData(encoded.constructorTag(), fields);
         Ctx c = interp.usesTx(method) ? ctx(t) : null;
         Object shared = interp.takesShared(method) ? java(t.shared()) : null;
@@ -3564,6 +3782,30 @@ final class FourWay {
         } finally {
             AikenLeg.CALL.remove();
         }
+        // #262 r12 (ADR-0026 D10 on M4): with the M3/M4 leg on, an accepted transaction carrying map claims also meets the
+        // claims' old-root attack (mapClaimAttacks): each arm's mapsOpened and mapsCommitted decided by a verdict.
+        if (verdict.accepted() && tx.mapClaims != null && !tx.mapClaims.isEmpty() && AikenLeg.onM3() && AikenLeg.M3.contains(name)) {
+            for (var e : mapClaimAttacks(tx).entrySet()) {
+                var v = AikenLeg.within(name + "." + method, () -> eval(e.getValue()));
+                assertTrue(contractRefused(v), name + "." + method + ": " + e.getKey() + " accepted by the contract's validator\n" + v);
+                attacksRejected++;
+            }
+        }
+        // #262 r12 (ADR-0026 D10 on M4): the M4 legs keep M2's attack suite off (it waits for #245), but an accepted
+        // transaction there meets the registry claims' attacks and honest variants (#245 C81), so effects.made_all's and
+        // settle's refuses (no deposit into a call that receives none) are decided by a verdict on M4's contracts too.
+        if (verdict.accepted() && AikenLeg.onM4() && AikenLeg.M4.contains(name) && !AikenLeg.attacks(this)) {
+            for (var e : depositAttacks(tx, method).entrySet()) {
+                var v = AikenLeg.within(name + "." + method, () -> eval(e.getValue()));
+                assertFalse(v.accepted(), name + "." + method + ": " + e.getKey() + " accepted\n" + v);
+                attacksRejected++;
+            }
+            for (var e : depositVariants(tx).entrySet()) {
+                var v = AikenLeg.within(name + "." + method, () -> eval(e.getValue()));
+                assertTrue(v.accepted(), name + "." + method + ": " + e.getKey() + " refused\n" + v);
+                variantsAccepted++;
+            }
+        }
         // ADR-0026 M2: with the Aiken leg on, an accepted transaction (keyed and owned calls do not come here) also meets
         // the attack suite, so the instance checks (create, continue, burn) are decided on
         // both validators for every contract with an Aiken leg, as examples:dsl-aiken's harness tests decide them for M1.
@@ -3627,6 +3869,31 @@ final class FourWay {
             }
         }
         return verdict;
+    }
+
+    /**
+     * #262 r12: the map-claim attacks on an accepted transaction: every claim's old root replaced (the claims otherwise the
+     * honest ones), which open's and commit's old-root checks refuse (a creation's commit expects the empty root). Generic
+     * over every map call the four-way tests make, so each arm's mapsOpened (alone on a destroy, beside mapsCommitted on a
+     * continuing arm: their group) and each creation's mapsCommitted meet a verdict.
+     */
+    static Map<String, org.julclang.state.testkit.TxModel> mapClaimAttacks(org.julclang.state.testkit.TxModel tx) {
+        var out = new LinkedHashMap<String, org.julclang.state.testkit.TxModel>();
+        var forged = tx.copy();
+        var claims = new ArrayList<org.julclang.state.api.mpf.MapClaim>();
+        for (var c : tx.mapClaims) {
+            claims.add(new org.julclang.state.api.mpf.MapClaim(c.policy(), c.owner(), c.field(), StateHarness.fill(32, 0x9D), c.reads(),
+                    c.writes(), c.newRoot()));
+        }
+        forged.mapClaims = claims;
+        out.put("the map claims' old root forged", forged);
+        return out;
+    }
+
+    /** Whether a script other than the map verifier refused (the contract's validator decided the transaction). */
+    static boolean contractRefused(StateHarness.Verdict v) {
+        return v.results().entrySet().stream().anyMatch(e -> !e.getKey().equals("MAP VERIFIER") && !e.getKey().equals("OUTPUT VERIFIER")
+                && !e.getValue().isSuccess());
     }
 
     /** #245 C81: the honest deposit variants accepted ({@link #depositVariants}). */

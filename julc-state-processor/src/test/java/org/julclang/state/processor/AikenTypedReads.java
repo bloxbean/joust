@@ -29,7 +29,8 @@ final class AikenTypedReads {
     private AikenTypedReads() {}
 
     static final Map<String, Set<String>> NAMES = Map.of(
-            "state", Set.of("current", "s"),
+            // M4 (BigMap): `opened`, the own state with its maps opened (checked below as the one way it is bound).
+            "state", Set.of("current", "s", "opened"),
             "shared", Set.of("shared"),
             "into", Set.of("destination__"),
             "arriving", Set.of("arriving__"),
@@ -69,6 +70,22 @@ final class AikenTypedReads {
     static final Set<String> RESULTS = Set.of("initial", "made", "next");
 
     static final Pattern CALL = Pattern.compile("transitions\\.(\\w+)\\(");
+
+    /**
+     * M4 (BigMap): {@code l} binds {@code opened} as {@code current} with each map opened against current's own root and the
+     * map verifier's claim for own_ref: {@code let opened: T = T { ..current, f: bigmap.open(current.f.root,
+     * bigmap.claim_for(mc__, policy, own_ref, i)), … }}.
+     */
+    static boolean opened(String l) {
+        Matcher m = Pattern.compile("let opened: ([A-Z]\\w*) = \\1 \\{ \\.\\.current, (.*) \\}").matcher(l);
+        if (!m.matches()) return false;
+        String fields = m.group(2);
+        Matcher f = Pattern.compile("\\G(?:, )?([a-z_][a-z0-9_]*): bigmap\\.open\\(current\\.\\1\\.root, bigmap\\.claim_for\\(mc__, policy, own_ref, \\d+\\)\\)")
+                .matcher(fields);
+        int end = 0;
+        while (f.find()) end = f.end();
+        return end > 0 && end == fields.length();
+    }
 
     /** The problems found in {@code source} (empty: every typed read is in place); {@code reads} counts what was checked. */
     static List<String> check(String source, AikenBindingReader.Binding binding, int[] reads) {
@@ -141,6 +158,12 @@ final class AikenTypedReads {
                 out.add("binds held otherwise: " + l);
             }
             if (binds(l, "it") && !l.equals("expect it: Intent = d")) out.add("binds it otherwise: " + l);
+            // M4 (BigMap): `opened` is the own state with each map opened against its own root and the map verifier's claim
+            // for own_ref; `raw__` and `made__` are a transition's result before its maps are committed.
+            if (binds(l, "opened") && !opened(l)) out.add("binds opened otherwise: " + l);
+            for (String n : List.of("raw__", "made__")) {
+                if (binds(l, n) && !l.matches("let " + n + ": [\\w.]+ = (transitions\\.\\w+\\(.*|result\\.state)")) out.add("binds " + n + " otherwise: " + l);
+            }
         }
         // Review r4 C44 and r5 C49: each protected read resolved in its consuming transition's arm (its lexical scope): the
         // declared type is the consuming method's parameter's, the arriving object is the redeemer field that method's
@@ -240,7 +263,10 @@ final class AikenTypedReads {
             String l = raw.strip();
             for (String n : RESULTS) {
                 if (binds(l, n) && !l.matches("let " + n + "(: [\\w.]+)? = (transitions\\.\\w+\\(.*|result\\.state)")
-                        && !l.matches("let " + n + "_data: Data = " + n)) {
+                        && !l.matches("let " + n + "_data: Data = " + n)
+                        // M4 (BigMap): the result with its maps committed (AikenDslCorpusTest.committed).
+                        && !AikenDslCorpusTest.committed(l, n, "raw__", "current\\.%F%\\.root", "own_ref")
+                        && !AikenDslCorpusTest.committed(l, n, "made__", "bigmap\\.empty_root", "seed")) {
                     out.add("binds " + n + " otherwise: " + l);
                 }
             }

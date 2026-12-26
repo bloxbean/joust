@@ -36,6 +36,7 @@ import java.util.regex.Pattern;
  *  "results": {record: [{"name", "type"}, …], …},  (each result record's components, in order)
  *  "invariants": [{"name", "function", "params": [param, …]}, …],
  *  "foreign": [{"contract", "fqcn", "state"}, …],  (one per import contract)
+ *  "libraries": [{"fqcn", "source", "sha256"}, …], (M4, optional: the .jsc libraries, dependency-first)
  *  "methods": [{"method", "kind", "function",
  *               "params": [{"java", "javaType", "aiken", "type", "role"[, "reads", "contract"]}, …],
  *               "hasCtx", "returns": {"kind": state|payouts|value|record, "javaType", "type"[, "record"]}}, …]}
@@ -96,6 +97,13 @@ public final class AikenBindingReader {
     /** An imported contract: its name, its class, and the Aiken type of its state in this contract's types module. */
     public record Foreign(String contract, String fqcn, String state) {}
 
+    /**
+     * M4: a {@code .jsc} library the contract imports (transitively): its class, its file and the SHA-256 of the file as
+     * written. Its types and fns are in the contract's own modules; the hash makes an edit of the library change the
+     * binding, so the contract's mark, the build record and the manifest that names the contract's Java as written.
+     */
+    public record Library(String fqcn, String source, String sha256) {}
+
     /** A generated transition: the {@code .jsc} method, its kind, the Aiken function, its parameters, its result. */
     public record Method(String method, String kind, String function, List<Param> params, boolean hasCtx, Returns returns) {}
 
@@ -110,7 +118,16 @@ public final class AikenBindingReader {
                           Map<String, String> files, Map<String, String> types, List<Variant> variants, List<Method> methods,
                           Map<String, List<Field>> fields, Map<String, String> typeModules, TypeRef params, TypeRef events,
                           Map<String, List<Component>> results, List<Invariant> invariants, List<Foreign> foreign,
-                          List<TypeRef> owned) {
+                          List<TypeRef> owned, List<Library> libraries) {
+
+        /** A binding without .jsc libraries (M1 to M3's shape). */
+        public Binding(String contract, String source, String module, String typesModule, String transitionsModule,
+                       Map<String, String> files, Map<String, String> types, List<Variant> variants, List<Method> methods,
+                       Map<String, List<Field>> fields, Map<String, String> typeModules, TypeRef params, TypeRef events,
+                       Map<String, List<Component>> results, List<Invariant> invariants, List<Foreign> foreign, List<TypeRef> owned) {
+            this(contract, source, module, typesModule, transitionsModule, files, types, variants, methods, fields, typeModules, params,
+                    events, results, invariants, foreign, owned, List.of());
+        }
 
         /** The method {@code name}, or null. */
         public Method method(String name) {
@@ -128,9 +145,20 @@ public final class AikenBindingReader {
             return "lib/" + transitionsModule + ".ak";
         }
 
-        /** The validator's module and name: the module path's last segment ({@code counter2}). */
+        /** The validator's name in its module: the module path's last segment ({@code counter2}). */
         public String validatorName() {
             return module.substring(module.lastIndexOf('/') + 1);
+        }
+
+        /**
+         * The validator's module ({@code org/example/counter2/script}): below the contract's module path, beside its
+         * {@code types} and {@code transitions}, so derived from the qualified name as they are. Two contracts of one name in
+         * two packages have two validator modules (r28; before, {@code validators/<name>.ak} refused the second). Every
+         * module of a contract is a child of its path, so no contract's module is another's. Not {@code validator}: Aiken
+         * v1.1.23 fails, without a message, on a module of that name (a keyword).
+         */
+        public String validatorModule() {
+            return module + "/script";
         }
 
         /** The Aiken type the binding gives the Java type text {@code javaType} ({@code Counter2.State}), or null. */
@@ -311,11 +339,24 @@ public final class AikenBindingReader {
         } else if (m.containsKey("owned")) {
             throw new IllegalArgumentException("owned records in a " + SCHEMA + " binding");
         }
+        // M4: the .jsc libraries (absent: none), each once, with the SHA-256 of its file.
+        var libraries = new ArrayList<Library>();
+        if (m.containsKey("libraries")) {
+            var seen = new java.util.HashSet<String>();
+            for (Object o : list(m, "libraries")) {
+                var lm = obj(o, "a .jsc library");
+                var l = new Library(str(lm, "fqcn"), str(lm, "source"), str(lm, "sha256"));
+                if (!l.sha256().matches("[0-9a-f]{64}")) throw new IllegalArgumentException("library " + l.fqcn() + ": sha256 " + l.sha256());
+                if (!l.fqcn().matches("([A-Za-z_][A-Za-z0-9_]*\\.)*[A-Za-z_][A-Za-z0-9_]*")) throw new IllegalArgumentException("library " + l.fqcn());
+                if (!seen.add(l.fqcn())) throw new IllegalArgumentException("libraries names " + l.fqcn() + " twice");
+                libraries.add(l);
+            }
+        }
         return new Binding(str(m, "contract"), str(m, "source"), module, str(modules, "types"), str(modules, "transitions"),
                 Collections.unmodifiableMap(files), Collections.unmodifiableMap(types), List.copyOf(variants), List.copyOf(methods),
                 Collections.unmodifiableMap(fields), Collections.unmodifiableMap(typeModules), typeRef(m, "params"),
                 typeRef(m, "events"), Collections.unmodifiableMap(results), List.copyOf(invariants), List.copyOf(foreign),
-                List.copyOf(owned));
+                List.copyOf(owned), List.copyOf(libraries));
     }
 
     private static List<Param> params(List<?> raw, String what) {
@@ -565,9 +606,50 @@ public final class AikenBindingReader {
      * The Aiken name the dsl gives a type, enum or variant {@code simple} declared in the contract itself (AikenNames: its
      * own name; a decoded deposit {@code Deposit__M} is {@code Deposit_M}).
      */
-    public static String ownTypeName(String simple) {
-        return simple.startsWith("Deposit__") ? "Deposit_" + simple.substring("Deposit__".length()) : simple;
+    public static String ownTypeName(String simple, java.util.Set<String> generatedCtors) {
+        if (simple.startsWith("Deposit__")) return "Deposit_" + simple.substring("Deposit__".length());
+        // r27: a declared name the generated Aiken keeps for itself, or gives one of the contract's redeemer constructors,
+        // is written with "__" (the dsl's AikenNames.own).
+        return AIKEN_RESERVED_TYPES.contains(simple) || generatedCtors.contains(simple) ? simple + "__" : simple;
     }
+
+    /**
+     * The Aiken name the dsl gives a .jsc library's type, enum or variant {@code simple} (#262 C303, AikenNames.ownLibrary):
+     * the same in every importer, a reserved name or one of the generated constructors' shape ({@code Call<V>},
+     * {@code Init<V>}) written with {@code __}.
+     */
+    public static String ownLibraryTypeName(String simple) {
+        return AIKEN_RESERVED_TYPES.contains(simple) || simple.matches("(Call|Init)[A-Z][A-Za-z0-9]*") ? simple + "__" : simple;
+    }
+
+    /**
+     * The names AikenValidatorGenerator gives {@code c}'s redeemer constructors ({@code Call<Variant>} for an action or
+     * destroy, owned or not, and the migrating init; {@code Init<Variant>} for an owned init), less those with an
+     * underscore, which no declared name has. A declared type of one of these names is written with {@code __}
+     * ({@link #ownTypeName}); the dsl derives the same set from its IR ({@code AikenNames.generatedCtors}).
+     */
+    public static java.util.Set<String> generatedCtors(org.julclang.state.processor.ir.ContractIR c) {
+        var out = new java.util.TreeSet<String>();
+        var all = new ArrayList<>(c.allTransitions());
+        if (c.migrate() != null) all.add(c.migrate());
+        for (var t : all) {
+            String ctor = switch (t.kind()) {
+                case INIT -> null;
+                case OWNED_INIT -> "Init" + t.variant();
+                default -> "Call" + t.variant();
+            };
+            if (ctor != null && ctor.indexOf('_') < 0) out.add(ctor);
+        }
+        return java.util.Set.copyOf(out);
+    }
+
+    /**
+     * The type and constructor names the generated Aiken keeps for itself, which the dsl writes with {@code __} when a
+     * contract or library declares one: those no types module may declare ({@link AikenDeclarations#RESERVED}). The dsl's
+     * {@code AikenNames.RESERVED_TYPES}, exactly (AikenReservedTypesTest). The generated result records ({@code Received}, …)
+     * keep their names: a declared type cannot share one with them (the Java lowering's records of those names would clash).
+     */
+    public static final java.util.Set<String> AIKEN_RESERVED_TYPES = AikenDeclarations.RESERVED;
 
     /** The Aiken name the dsl gives a type, enum or variant {@code simple} of the imported contract {@code contract} ({@code Src_Inner}). */
     public static String foreignTypeName(String contract, String simple) {
@@ -803,7 +885,14 @@ public final class AikenBindingReader {
             } else {
                 java = null;
                 for (Variant v : b.variants()) if (v.constructor().equals(key)) java = v.java();
-                if (java == null) for (var t : b.types().entrySet()) if (t.getValue().equals(key)) java = t.getKey();
+                if (java == null) {
+                    // #262 C301: exactly one Java record maps to the Aiken type; two would make the reverse mapping ambiguous.
+                    var javas = new ArrayList<String>();
+                    for (var t : b.types().entrySet()) if (t.getValue().equals(key)) javas.add(t.getKey());
+                    if (javas.size() > 1) fail(b, "maps both " + String.join(" and ", javas) + " to " + key + ", so the fields of " + key
+                            + " name no single Java record");
+                    if (!javas.isEmpty()) java = javas.get(0);
+                }
                 if (java == null) fail(b, "has fields for " + key + ", which no Java record maps to");
             }
             var names = e.getValue().stream().map(Field::name).toList();

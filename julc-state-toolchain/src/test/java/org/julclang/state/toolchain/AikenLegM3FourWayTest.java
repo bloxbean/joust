@@ -216,14 +216,9 @@ class AikenLegM3FourWayTest {
             gate.addAll(AikenLeg.offLedgerProblems("m3"));
             // #253 r8 (ADR-0026 r36/r37 rule 8, F61, F63): every evaluated off-ledger context (each edit decided), its Aiken-only
             // refusals and both-refuse trace differences pinned per occurrence; the negative-quantity contexts' count pinned.
-            System.out.println("[aiken leg m3] off-ledger contexts: " + AikenLeg.OFF_LEDGER_CONTEXTS.evaluated().values().stream().mapToInt(Integer::intValue).sum()
-                    + " evaluated edits over " + AikenLeg.OFF_LEDGER_CONTEXTS.evaluated().size() + " arms, " + AikenLeg.OFF_LEDGER_CONTEXTS.size()
-                    + " pinned occurrences; " + AikenLeg.OFF_LEDGER_LEDGER_EDITS.values().stream().mapToInt(Integer::intValue).sum()
-                    + " edits of an off-ledger base judged as ledger contexts");
-            AikenLeg.offLedgerEditRows("m3").forEach(r -> System.out.println("[aiken leg m3]   OFF-LEDGER CONTEXT PIN\t" + r));
-            gate.addAll(AikenLeg.offLedgerEditProblems("m3"));
-            System.out.println("[aiken leg m3] negative-quantity contexts: " + AikenLeg.NEGATIVE_QUANTITY.get("m3").size() + " (no base; F63)");
-            if (AikenLeg.negativeQuantityProblem("m3") != null) gate.addAll(List.of(AikenLeg.negativeQuantityProblem("m3")));
+            // #262 r10 V715: one call prints the line the checker requires and gates the pins (as M4), so dropping the gate
+            // drops the line.
+            gate.addAll(AikenLeg.offLedgerContextGate("m3", "[aiken leg m3]", System.out::println));
             // #245 r7 (the coordinator's ruling): every excluded name proved unmintable on both builds, the proofs pinned.
             gate.addAll(AikenLeg.mintProofs("m3", x -> System.out.println("[aiken leg m3]   " + x)));
             gate.forEach(x -> System.out.println("[aiken leg m3]   RULE 8 GATE: " + x));
@@ -298,10 +293,13 @@ class AikenLegM3FourWayTest {
     // (JscV2M3IntentLegTest#burnTheInstance).
     static final java.util.Map<String, String> RAW_EXCLUDED = java.util.Map.ofEntries();
 
-    /** Bytes of a deployed script: its flat program in one CBOR byte string, as a reference script holds it. */
+    /**
+     * Bytes of a deployed script as the runtime measures it (#262 C320): the hand-off file's {@code cborHex} decoded, the
+     * double CBOR byte string StateContractHandle and the attach check ({@code ScriptHandOff.deployedBytes}) count, 6 bytes
+     * over the flat program at these sizes. The ledger's transaction envelope around a reference script is not counted.
+     */
     static int deployed(String cborHex) {
-        byte[] flat = AikenLeg.unwrap(HexFormat.of().parseHex(cborHex));
-        return flat.length + (flat.length < 24 ? 1 : flat.length < 256 ? 2 : flat.length < 65536 ? 3 : 5);
+        return HexFormat.of().parseHex(cborHex).length;
     }
 
     /**

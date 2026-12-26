@@ -379,54 +379,79 @@ public final class RawContextsExtra {
     /**
      * #244 r4 C42 (D10: every kind guard and tag check on every arm): on a spend, the own token (each token of the own policy
      * in the spent output) as a token of each other kind, every byte string equal to its name replaced (values, mints,
-     * datums, redeemers); and the spent output's inline datum under each other constructor 0..5, wherever it occurs (the
-     * input and the script info's datum).
+     * datums, redeemers); and the spent output's inline datum under each other constructor 0..5, in the spent input and the
+     * script info's datum argument, with and without the resolved continuing output's equal datum (ruling B).
+     *
+     * <p>#262 C319: only positions are taken here (the spent input's index, the own token's index among the own policy's
+     * tokens, the datum's tag); the edit resolves the token name and the datum in the context it edits ({@link Spent#of}),
+     * so a translated context (another policy, a datum holding the other script's hash) is edited as itself, and an
+     * output or datum elsewhere that happens to equal the spent datum is left alone (only the resolved continuing output's,
+     * in the family that carries the retag, ruling B).
      */
     private static void ownTokenAndDatum(List<RawContexts.Variant> out, ConstrData sc, ConstrData info) {
-        if (!(sc.fields().get(2) instanceof ConstrData si) || !tagIs(si, 1) || si.fields().isEmpty()) return;
-        if (info.fields().isEmpty() || !(info.fields().get(0) instanceof ListData ins)) return;
-        PlutusData ref = si.fields().get(0);
-        // #253 r6 C215: the spent input as both validators resolve it (the last under the out-ref, RawArm.spentAt).
-        int spent = RawArm.spentAt(sc);
-        for (int i = 0; i < ins.items().size(); i++) {
-            if (i != spent || !(ins.items().get(i) instanceof ConstrData in) || in.fields().size() != 2 || !RawTranslation.same(in.fields().get(0), ref)) continue;
-            if (!(in.fields().get(1) instanceof ConstrData o) || o.fields().size() != 4) return;
+        Spent at = Spent.of(sc);
+        if (at == null) return;
+        for (int j = 0; j < at.ownTokens().size(); j++) {
+            int own = kindOf(at.ownTokens().get(j));
+            final int index = j;
+            for (int k = 0; k < KINDS.length; k++) {
+                if (k == own) continue;
+                byte[] to = nameOfKind(k);
+                add(out, "own token", "the own token as " + KINDS[k] + " (" + to.length + " bytes)", c -> {
+                    Spent here = Spent.of((ConstrData) c);
+                    if (here == null || here.ownTokens().size() <= index) throw new IllegalStateException("the edited context has no own token " + index);
+                    return swap(c, here.ownTokens().get(index), to);
+                });
+            }
+        }
+        if (at.datum() != null) {
+            for (int t = 0; t <= 5; t++) {
+                if (tagIs(at.datum(), t)) continue;
+                // #253 r5 (the coordinator's ruling on Guild SPEND #1): the spent datum retagged (and the script info's
+                // datum argument), and the resolved continuing output's datum where it equals the spent one (the own state
+                // carried through), read from the context the edit is applied to (#265 C190). No longer every equal datum:
+                // which other datums equal the spent one is the fixture's coincidence, not a position.
+                final int input = at.input(), tag = t;
+                add(out, "inputs", "inputs " + input + ": resolved datum inner constructor " + t, c -> spentAndContinuingRetagged(c, input, tag));
+                // The same retag of the spent input's datum only, the continuing output untouched; the script info's datum
+                // argument alike where it is Some of that datum. #253 r8 F70: the label says what the edit does on this
+                // context: "and its datum argument" where it sets the argument too, "only" where it cannot (the argument
+                // is not that datum: such a context is off-ledger by (c), its base's own reason).
+                String twin = argumentIsDatum(sc, input, at.datum()) ? SPENT_AND_ARGUMENT : SPENT_ONLY;
+                add(out, "inputs", "inputs " + input + ": resolved datum inner constructor " + t + " (" + twin + ")", c -> spentRetagged(c, input, tag));
+            }
+        }
+    }
+
+    /**
+     * The spend in a script context: the spent input's index (#253 r6 C215: the spent input as both validators resolve it,
+     * the last under the out-ref, {@link RawArm#spentAt}), its own policy's token names in order (the policy is the spent
+     * output's script credential), and its inline datum (or null); null when the context is no spend of a script output
+     * with an inline datum or tokens to edit.
+     */
+    record Spent(int input, List<byte[]> ownTokens, ConstrData datum) {
+        static Spent of(ConstrData sc) {
+            if (sc.fields().size() < 3 || !(sc.fields().get(2) instanceof ConstrData si) || !tagIs(si, 1) || si.fields().isEmpty()) return null;
+            if (!(sc.fields().get(0) instanceof ConstrData info) || info.fields().isEmpty() || !(info.fields().get(0) instanceof ListData ins)) return null;
+            PlutusData ref = si.fields().get(0);
+            int spent = RawArm.spentAt(sc);
+            if (spent < 0 || spent >= ins.items().size()) return null;
+            if (!(ins.items().get(spent) instanceof ConstrData in) || in.fields().size() != 2 || !RawTranslation.same(in.fields().get(0), ref)) return null;
+            if (!(in.fields().get(1) instanceof ConstrData o) || o.fields().size() != 4) return null;
             if (!(o.fields().get(0) instanceof ConstrData address) || address.fields().isEmpty()
                     || !(address.fields().get(0) instanceof ConstrData cred) || !tagIs(cred, 1) || cred.fields().isEmpty()
-                    || !(cred.fields().get(0) instanceof BytesData hash)) return;
+                    || !(cred.fields().get(0) instanceof BytesData hash)) return null;
+            var names = new java.util.ArrayList<byte[]>();
             if (o.fields().get(1) instanceof MapData value) {
                 for (var e : value.entries()) {
                     if (!(e.key() instanceof BytesData policy) || !java.util.Arrays.equals(policy.value(), hash.value())
                             || !(e.value() instanceof MapData tokens)) continue;
-                    for (var t : tokens.entries()) {
-                        if (!(t.key() instanceof BytesData name)) continue;
-                        int own = kindOf(name.value());
-                        for (int k = 0; k < KINDS.length; k++) {
-                            if (k == own) continue;
-                            byte[] to = nameOfKind(k);
-                            add(out, "own token", "the own token as " + KINDS[k] + " (" + to.length + " bytes)", c -> swap(c, name.value(), to));
-                        }
-                    }
+                    for (var t : tokens.entries()) if (t.key() instanceof BytesData name) names.add(name.value());
                 }
             }
-            if (o.fields().get(2) instanceof ConstrData od && tagIs(od, 2) && od.fields().size() == 1 && od.fields().get(0) instanceof ConstrData d) {
-                for (int t = 0; t <= 5; t++) {
-                    if (tagIs(d, t)) continue;
-                    // #253 r5 (the coordinator's ruling on Guild SPEND #1): the spent datum retagged (and the script info's
-                    // datum argument), and the resolved continuing output's datum where it equals the spent one (the own state
-                    // carried through), read from the context the edit is applied to (#265 C190). No longer every equal datum:
-                    // which other datums equal the spent one is the fixture's coincidence, not a position.
-                    final int at = i, tag = t;
-                    add(out, "inputs", "inputs " + i + ": resolved datum inner constructor " + t, c -> spentAndContinuingRetagged(c, at, tag));
-                    // The same retag of the spent input's datum only, the continuing output untouched; the script info's datum
-                    // argument alike where it is Some of that datum. #253 r8 F70: the label says what the edit does on this
-                    // context: "and its datum argument" where it sets the argument too, "only" where it cannot (the argument
-                    // is not that datum: such a context is off-ledger by (c), its base's own reason).
-                    String twin = argumentIsDatum(sc, i, d) ? SPENT_AND_ARGUMENT : SPENT_ONLY;
-                    add(out, "inputs", "inputs " + i + ": resolved datum inner constructor " + t + " (" + twin + ")", c2 -> spentRetagged(c2, at, tag));
-                }
-            }
-            return;
+            ConstrData datum = o.fields().get(2) instanceof ConstrData od && tagIs(od, 2) && od.fields().size() == 1
+                    && od.fields().get(0) instanceof ConstrData d ? d : null;
+            return new Spent(spent, List.copyOf(names), datum);
         }
     }
 

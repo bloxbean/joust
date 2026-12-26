@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -313,8 +314,10 @@ class AikenBackendTest {
     }
 
     @Test
-    void aContractWithoutSpendArms_isJsc1400() throws Exception {
-        // Review C9: without a spend handler the state's type is not in the blueprint, so the wire check could not see it.
+    void aContractWithoutSpendArms_failsEverySpend() throws Exception {
+        // Review C9 refused it (without a spend handler the state's type is not in the blueprint, so the wire check could
+        // not see it). ADR-0026 r28 (M4b, item 7): its spend handler fails every spend, reading nothing, as JuLC's
+        // dispatch does without a SPEND entrypoint; its datum keeps the state's type (AikenActionlessContractTest).
         Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
         String java = AikenTestSupport.counter2(emitted);
         String viewOnly = java.replaceAll("(?s)    // Counter2.jsc:1[0-9]:3\n    @Action.*?\n    }\n", "")
@@ -322,9 +325,9 @@ class AikenBackendTest {
         ContractIR ir = AikenTestSupport.ir("t/aiken/Counter2.java", viewOnly);
         assertTrue(ir.spendTransitions().isEmpty(), viewOnly);
         var binding = AikenBindingReader.parse(Files.readAllBytes(emitted.resolve(AikenBindingReader.path("t.aiken.Counter2"))));
-        var e = assertThrows(AikenException.class, () -> AikenValidatorGenerator.generate(ir, binding, false));
-        assertEquals("JSC1400", e.code());
-        assertTrue(e.getMessage().contains("without actions or destroys"), e.getMessage());
+        String ak = AikenValidatorGenerator.generate(ir, binding, false).source();
+        assertTrue(ak.contains("  spend(\n    _datum: Option<State>,\n    _redeemer: Data,\n"), ak);
+        assertFalse(ak.contains("pub type Calls"), ak);
     }
 
     @Test
@@ -405,16 +408,13 @@ class AikenBackendTest {
     }
 
     @Test
-    void aRefusedComponent_isJsc1400NamingIt() {
-        // MerkleMap state is ADR-0026 M4's (BigMap).
+    void aMerkleMapComponent_isClassifiedSupported_sinceM4() {
+        // MerkleMap state (BigMap) was refused here until ADR-0026 M4 (its twins: mapsOpened, mapsCommitted, joust/bigmap).
         String mapped = COUNTER.replace("public record S(BigInteger n, byte[] owner) {}",
                 "public record S(BigInteger n, byte[] owner, MerkleMap m) {}")
                 .replace("return new S(BigInteger.ZERO, ctx.caller());", "return new S(BigInteger.ZERO, ctx.caller(), MerkleMaps.empty());")
                 .replace("return new S(s.n().add(by), s.owner());", "return new S(s.n().add(by), s.owner(), s.m());");
-        var e2 = assertThrows(AikenException.class, () -> AikenValidatorGenerator.classify(AikenTestSupport.ir("t/C.java", mapped)));
-        assertEquals("JSC1400", e2.code());
-        assertTrue(e2.getMessage().contains("MerkleMap") && e2.getMessage().contains("M4")
-                && e2.getMessage().contains("not supported by the Aiken backend yet"), e2.getMessage());
+        assertDoesNotThrow(() -> AikenValidatorGenerator.classify(AikenTestSupport.ir("t/C.java", mapped)));
     }
 
     @Test
@@ -494,8 +494,12 @@ class AikenBackendTest {
         assertFalse(Files.exists(r.out().resolve("META-INF/plutus/Counter2Validator.plutus.json")));
     }
 
+    /**
+     * ADR-0026 M4: a MerkleMap is built since M4, so a marked contract whose Java has one its binding does not declare (a
+     * field added after lowering) is refused by the binding check, never built.
+     */
     @Test
-    void markedContract_withAnUnsupportedFeature_isJsc1400() {
+    void markedContract_withAMerkleMapItsBindingLacks_isRefused() {
         Path emitted = AikenTestSupport.tempDir("joust-aiken-emitted-");
         String java = AikenTestSupport.counter2(emitted)
                 .replace("public record State(BigInteger count, byte[] owner) {}",
@@ -505,7 +509,7 @@ class AikenBackendTest {
                 .replace("return new State(s__.count().add(by), s__.owner());", "return new State(s__.count().add(by), s__.owner(), s__.m());")
                 .replace("return new State(BigInteger.valueOf(0L), s__.owner());", "return new State(BigInteger.valueOf(0L), s__.owner(), s__.m());");
         var r = compileCounter2(java, "-Ajoust.aiken.emitted=" + emitted, NO_COMPILER);
-        assertTrue(r.hasError("error[JSC1400]") && r.hasError("MerkleMap") && r.hasError("M4"), r.errors().toString());
+        assertTrue(r.hasError("JOUST internal error (ADR-0026 D3a)") && r.hasError("not [count, owner, m] in that order"), r.errors().toString());
     }
 
     @Test

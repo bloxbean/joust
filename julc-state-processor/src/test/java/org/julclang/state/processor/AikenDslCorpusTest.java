@@ -106,13 +106,14 @@ class AikenDslCorpusTest {
         Path dir = AikenTestSupport.tempDir("joust-aiken-all-");
         Path src = dir.resolve("src/org/julclang/state/examples/dsl");
         Files.createDirectories(src);
-        // The contracts the Aiken backend lowers: the dsl's golden set (one directory per contract); the others need M4
-        // (BigMap) or a Java library.
+        // The contracts the Aiken backend lowers: the dsl's golden set (one directory per contract); the others are refused
+        // (Guarded's java: import, StdMath's expMod). M4: fees.jsc, the library Shop imports, beside them.
         var all = new ArrayList<String>();
         try (Stream<Path> s = Files.list(GOLDEN)) {
             s.filter(Files::isDirectory).map(p -> p.getFileName().toString()).sorted().forEach(all::add);
         }
-        assertTrue(all.size() >= 54, "golden contracts: " + all.size());
+        assertTrue(all.size() >= 65, "golden contracts: " + all.size());
+        Files.copy(EXAMPLES.resolve("fees.jsc"), src.resolve("fees.jsc"));
         for (String c : all) {
             Files.copy(EXAMPLES.resolve(c + ".jsc"), src.resolve(c + ".jsc"));
             if (Files.exists(EXAMPLES.resolve(c + ".abi.json"))) Files.copy(EXAMPLES.resolve(c + ".abi.json"), src.resolve(c + ".abi.json"));
@@ -136,7 +137,13 @@ class AikenDslCorpusTest {
         try (Stream<Path> s = Files.walk(emitted)) {
             s.filter(p -> p.toString().endsWith(".aiken.json")).sorted().forEach(bindings::add);
         }
-        int purposes = 0;
+        int purposes = 0, ctorSets = 0;
+        var corpus = new java.util.LinkedHashMap<String, String>();
+        try (Stream<Path> s = Files.list(src)) {
+            for (Path p : s.filter(p -> p.toString().endsWith(".jsc")).toList()) {
+                corpus.put("org/julclang/state/examples/dsl/" + p.getFileName(), Files.readString(p));
+            }
+        }
         var untyped = new ArrayList<String>();
         int[] reads = {0};
         boolean sanity = false, priorSanity = false, arrivingSanity = false;
@@ -149,6 +156,10 @@ class AikenDslCorpusTest {
             assertTrue(Files.exists(r.out().resolve("META-INF/plutus/" + c + "Validator.plutus.json")), c);
             if (!ir.purposes().isEmpty()) purposes++;
             var gen = AikenValidatorGenerator.generate(ir, binding, false);
+            // r28: the dsl renames a declared type named like a redeemer constructor by the processor's own set.
+            assertEquals(AikenBindingReader.generatedCtors(ir), org.julclang.state.dsl.v2.JscV2.aikenRedeemerCtors(corpus,
+                    "org/julclang/state/examples/dsl/" + c + ".jsc"), c);
+            ctorSets++;
             var recorded = ValidatorGenerator.checks(ir);
             assertEquals(recorded.keySet(), gen.emitted().keySet(), c);
             for (var e : recorded.entrySet()) {
@@ -238,6 +249,7 @@ class AikenDslCorpusTest {
         System.out.println("[aiken] every example: " + bindings.size() + " bindings, " + purposes + " with purpose handlers");
         assertEquals(all.size(), bindings.size(), "a binding per contract");
         assertTrue(purposes >= 11, purposes + " with purposes");
+        assertEquals(bindings.size(), ctorSets, "every contract's redeemer constructor names compared");
         // Review r3 C23: the size bound of theCorpus_buildsWithAiken on every contract of this (default) build, each loaded
         // through its spec and scriptFor with the pin; a contract without a measurement fails.
         var sizes = AikenCorpusSizeReport.aikenSizes(r, all);
@@ -413,6 +425,13 @@ class AikenDslCorpusTest {
                 if (arg.equals("s") && step >= 0 && code.indexOf("\n}\n", step) > m.start() && code.startsWith("\nfn j__step(s: State,", step)) {
                     continue;
                 }
+                // M4 (BigMap): the own state with its maps opened (`opened`, bound over `current`: statesBound checks how).
+                if (arg.equals("opened")) {
+                    String opened = visibleBinding(code, block, parent, "opened", m.start());
+                    assertTrue(opened != null && opened.matches("let opened: [A-Z]\\w* = [A-Z]\\w* \\{ \\.\\.current, .*"),
+                            where + ": opened is the own state with its maps opened, not `" + opened + "`");
+                    continue;
+                }
                 assertEquals("current", arg, where + ": a spend transition takes the own state");
                 // M3: an owned object's or a keyed node's own state is the value of its typed Holding (m3StateBinding).
                 if (m3StateBinding(code, block, parent, "current", m.start())) continue;
@@ -423,7 +442,22 @@ class AikenDslCorpusTest {
     }
 
     /** The names a state, or the result a state is projected from, is bound to. */
-    static final List<String> PROTECTED = List.of("current", "next", "initial", "result");
+    static final List<String> PROTECTED = List.of("current", "next", "initial", "result", "raw__", "made__");
+
+    /**
+     * M4 (BigMap): {@code text} binds {@code name} as the state {@code base} with each map committed: its new root, from the
+     * map verifier's claim for {@code ref} against {@code root} (the field's own root, or the empty root for a creation).
+     */
+    static boolean committed(String text, String name, String base, String root, String ref) {
+        var m = java.util.regex.Pattern.compile("let " + name + ": ([A-Z]\\w*) = \\1 \\{ \\.\\." + base + ", (.*) \\}").matcher(text);
+        if (!m.matches()) return false;
+        String fields = m.group(2);
+        var field = java.util.regex.Pattern.compile("\\G(?:, )?([a-z_][a-z0-9_]*): bigmap\\.stored\\(bigmap\\.commit\\(" + root.replace("%F%", "\\1")
+                + ", " + base + "\\.\\1, bigmap\\.claim_for\\(mc__, policy, " + ref + ", -?\\d+\\)\\)\\)").matcher(fields);
+        int end = 0;
+        while (field.find()) end = field.end();
+        return end > 0 && end == fields.length();
+    }
 
     /**
      * Codex C27: a protected name is bound only in the generator's typed forms, and never by a pattern (a destructuring
@@ -445,8 +479,13 @@ class AikenDslCorpusTest {
                 boolean ok = switch (name) {
                     case "current" -> b.text().equals(OWN_STATE);
                     // M3: an owned object's next state has its own type.
-                    case "next" -> b.text().matches("let next: (State|[A-Z]\\w*) = (transitions\\.\\w+\\(.*|result\\.state)");
-                    case "initial" -> b.text().matches("let " + name + ": State = (transitions\\.\\w+\\(.*|result\\.state)");
+                    // M4: or the transition's result (raw__) with its maps committed against their roots.
+                    case "next" -> b.text().matches("let next: (State|[A-Z]\\w*) = (transitions\\.\\w+\\(.*|result\\.state)")
+                            || committed(b.text(), "next", "raw__", "current\\.%F%\\.root", "own_ref");
+                    case "initial" -> b.text().matches("let " + name + ": State = (transitions\\.\\w+\\(.*|result\\.state)")
+                            || committed(b.text(), "initial", "made__", "bigmap\\.empty_root", "seed");
+                    // M4: the transition's result before its maps are committed.
+                    case "raw__", "made__" -> b.text().matches("let " + name + ": [A-Z]\\w* = (transitions\\.\\w+\\(.*|result\\.state)");
                     default -> b.text().matches("let result(: [A-Za-z_][\\w.]*)? = transitions\\.\\w+\\(.*");
                 };
                 assertTrue(ok, where + " binds " + name + " only in its typed form");
@@ -687,6 +726,29 @@ class AikenDslCorpusTest {
     static boolean acceptedStateBinding(String code, int[] block, int[] parent, String binding, String arg, int at) {
         if (binding.equals("expect " + arg + ": State = instance.inline_datum(own.output)")) return true;
         if (binding.matches("let " + arg + "(: [A-Za-z_][\\w.]*)? = transitions\\.\\w+\\(.*")) return true;
+        // M4 (BigMap): a transition's result with its maps committed (`next` over `raw__` against the own state's roots and
+        // own_ref; `initial` over `made__` against the empty root and the seed), where that result is bound as a state is.
+        for (String[] c : new String[][]{{"raw__", "current\\.%F%\\.root", "own_ref"}, {"made__", "bigmap\\.empty_root", "seed"}}) {
+            if (committed(binding, arg, c[0], c[1], c[2])) {
+                String r = visibleBinding(code, block, parent, c[0], at);
+                return r != null && acceptedStateBinding(code, block, parent, r, c[0], at);
+            }
+        }
+        // M4 (BigMap): the arm's state with its maps opened, each against its own root and the map verifier's claim for this
+        // instance or object (`let opened: T = T { ..current, f: bigmap.open(current.f.root, bigmap.claim_for(mc__, policy,
+        // own_ref, i)), … }`), where `current` is itself bound as a state is (its typed decode, or an M3 Holding's value).
+        var opened = java.util.regex.Pattern.compile("let " + arg + ": ([A-Z]\\w*) = \\1 \\{ \\.\\.([a-z_][a-z0-9_]*), (.*) \\}").matcher(binding);
+        if (opened.matches()) {
+            String base = opened.group(2), fields = opened.group(3);
+            var field = java.util.regex.Pattern.compile("\\G(?:, )?([a-z_][a-z0-9_]*): bigmap\\.open\\(" + base
+                    + "\\.\\1\\.root, bigmap\\.claim_for\\(mc__, policy, own_ref, \\d+\\)\\)").matcher(fields);
+            int end = 0;
+            while (field.find()) end = field.end();
+            if (end == 0 || end != fields.length()) return false;
+            if (m3StateBinding(code, block, parent, base, at)) return true;
+            String b = visibleBinding(code, block, parent, base, at);
+            return b != null && !b.equals(binding) && acceptedStateBinding(code, block, parent, b, base, at);
+        }
         // The state of a transition's result record: the contract's State, or (M3) an owned object's own type.
         var record = java.util.regex.Pattern.compile("let " + arg + ": [A-Z]\\w* = ([a-z_][a-z0-9_]*)\\.state").matcher(binding);
         if (record.matches()) {
@@ -849,6 +911,45 @@ class AikenDslCorpusTest {
         org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class,
                 () -> statesBound("mutated", ARM_FNS, arms("expect current: State = instance.inline_datum(own.output)",
                         "let current: State = State { n: 0 }", "current")));
+    }
+
+    /** M4: an arm's state with its BigMap opened over the decoded state ({@link #acceptedStateBinding}). */
+    static String openedOver(String base, String root, String map) {
+        return "let current: State = State { .." + base + ", m: " + map.replace("%R%", root) + " }";
+    }
+
+    static final String OPEN = "bigmap.open(%R%.m.root, bigmap.claim_for(mc__, policy, own_ref, 0))";
+
+    @Test
+    void theStructuralCheck_acceptsMapsOpenedOverTheDecodedState_andNothingElse() {
+        String decoded = "expect decoded: State = instance.inline_datum(own.output)";
+        assertEquals(2, statesBound("ok", ARM_FNS, arms(decoded, openedOver("decoded", "decoded", OPEN), "decoded")));
+        // The base constructed, the map opened over another state's root, or a map that is not opened from a claim.
+        org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> statesBound("mutated", ARM_FNS,
+                arms("let decoded: State = State { n: 0 }", openedOver("decoded", "decoded", OPEN), "decoded")));
+        org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> statesBound("mutated", ARM_FNS,
+                arms(decoded + "\n    let other: State = State { n: 0 }", openedOver("decoded", "other", OPEN), "decoded")));
+        org.junit.jupiter.api.Assertions.assertThrows(AssertionError.class, () -> statesBound("mutated", ARM_FNS,
+                arms(decoded, openedOver("decoded", "decoded", "bigmap.empty()"), "decoded")));
+        // AikenTypedReads' line forms: opened over current, each map against its own root and own_ref's claim.
+        String open = "let opened: State = State { ..current, m: bigmap.open(current.m.root, bigmap.claim_for(mc__, policy, own_ref, 0)) }";
+        assertTrue(AikenTypedReads.opened(open));
+        assertTrue(AikenTypedReads.opened(open.replace(" }", ", n: bigmap.open(current.n.root, bigmap.claim_for(mc__, policy, own_ref, 1)) }")));
+        for (String bad : List.of(open.replace("..current", "..other"), open.replace("current.m.root", "current.n.root"),
+                open.replace("own_ref", "seed"), open.replace("State = State", "State = Other"), open.replace(" }", ", n: bigmap.empty() }"))) {
+            org.junit.jupiter.api.Assertions.assertFalse(AikenTypedReads.opened(bad), bad);
+        }
+        // And the committed forms: next over raw__ against current's roots and own_ref, initial over made__ from the seed.
+        String next = "let next: State = State { ..raw__, m: bigmap.stored(bigmap.commit(current.m.root, raw__.m, bigmap.claim_for(mc__, policy, own_ref, 0))) }";
+        assertTrue(committed(next, "next", "raw__", "current\\.%F%\\.root", "own_ref"));
+        String initial = "let initial: State = State { ..made__, m: bigmap.stored(bigmap.commit(bigmap.empty_root, made__.m, bigmap.claim_for(mc__, policy, seed, -1))) }";
+        assertTrue(committed(initial, "initial", "made__", "bigmap\\.empty_root", "seed"));
+        for (String bad : List.of(next.replace("raw__.m,", "current.m,"), next.replace("current.m.root", "current.n.root"), next.replace("own_ref", "seed"),
+                next.replace("bigmap.stored(", "("))) {
+            org.junit.jupiter.api.Assertions.assertFalse(committed(bad, "next", "raw__", "current\\.%F%\\.root", "own_ref"), bad);
+        }
+        org.junit.jupiter.api.Assertions.assertFalse(committed(initial.replace("bigmap.empty_root", "current.m.root"), "initial", "made__",
+                "bigmap\\.empty_root", "seed"));
     }
 
     static final String HANDED = """

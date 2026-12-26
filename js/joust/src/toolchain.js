@@ -1,7 +1,8 @@
 // The toolchain engine (ADR-0015 D1, D2): JOUST's processor and JuLC's compiler in Wasm (GraalVM Web Image). It
 // compiles .java and .jsc contracts exactly as the Gradle build does (I1), with no JVM.
 import { fileURLToPath } from 'node:url';
-import { fork } from 'node:child_process';
+import { fork, spawnSync } from 'node:child_process';
+import { outputKey } from './snapshot.js';
 import { heapProblem } from './toolchain-heap.js';
 
 let loading;
@@ -21,6 +22,24 @@ export function loadToolchain({ dir } = {}) {
     loading = import('@julclang/joust-runtime/load').then(({ loadImage }) => loadImage(where.replace(/\/?$/, '/') + 'joust-toolchain.js'));
   }
   return loading;
+}
+
+let loadingAiken;
+let aikenDir;
+
+/**
+ * The Node-only Aiken engine (ADR-0026 D11 r24: @julclang/joust-aiken's joust-toolchain-aiken), loaded once per thread
+ * from {@code dir}; a build worker loads it only for an "onchain": "aiken" build. Another directory in the same thread is
+ * refused (one engine per worker).
+ */
+export function loadAikenToolchain({ dir }) {
+  // buildInWorker replaces a worker bound to another engine directory (#254 C148), so this is only a guard.
+  if (loadingAiken && aikenDir !== dir) throw new Error(`the Aiken engine was loaded from ${aikenDir}, not ${dir}: one engine per worker`);
+  if (!loadingAiken) {
+    aikenDir = dir;
+    loadingAiken = import('@julclang/joust-runtime/load').then(({ loadImage }) => loadImage(dir.replace(/\/?$/, '/') + 'joust-toolchain-aiken.js'));
+  }
+  return loadingAiken;
 }
 
 /**
@@ -174,6 +193,8 @@ export function hostEnv(env = process.env, platform = process.platform) {
 
 let current = null;
 let seq = 0;
+/** #254 C180: per Aiken project parent, the settling of the last build queued there. */
+const aikenQueues = new Map();
 /** Every worker started and not yet exited. */
 const live = new Set();
 
@@ -191,13 +212,16 @@ export function liveWorkers() {
  */
 function spawn(limits) {
   const pending = new Map();
+  // #254 C154, C155: on POSIX the host leads a process group of its own (detached), and every process the build starts (the
+  // compiler's version check, the compiler, anything those start) inherits it. Stopping the host stops the whole group,
+  // so nothing depends on a process being reported first, and nothing outlives an expired build.
   const child = fork(HOST, [JSON.stringify(limits)], { execArgv: [], env: hostEnv(), serialization: 'advanced', stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
-    ...(HOST_EXEC ? { execPath: HOST_EXEC } : {}) });
+    detached: process.platform !== 'win32', ...(HOST_EXEC ? { execPath: HOST_EXEC } : {}) });
   const worker = {
     postMessage: (m) => child.send(m),
     ref: () => { child.ref(); child.channel?.ref(); },
     unref: () => { child.unref(); child.channel?.unref(); },
-    terminate: () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); },
+    terminate: () => stopHost(child),
   };
   const w = { worker, pending, key: `${limits.stackMb}/${limits.memoryMb}`, dead: false, retiring: false };
   live.add(child);
@@ -270,6 +294,69 @@ function spawn(limits) {
   return w;
 }
 
+/**
+ * #254 C154, C155: stops an engine host with every process its builds started. On POSIX the host leads their process
+ * group, which is killed whole, also after the host itself has exited (a group's id is not reused while any member
+ * lives); on Windows the process tree is killed (taskkill /T).
+ */
+function stopHost(child) {
+  if (child.pid === undefined) return;
+  if (process.platform === 'win32') {
+    // A host that has exited took its tree's links with it: what it started cannot be found from here (a limitation,
+    // docs/reference/aiken-backend.md).
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const problem = killTree(child.pid);
+    // #254 C165: never silently: the host's processes may survive.
+    if (problem) console.error(`warning: the toolchain engine's host ${child.pid} and the processes it started could not be stopped (${problem}): stop them by hand`);
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // Already gone.
+    }
+    return;
+  }
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    // The group is gone.
+  }
+}
+
+/**
+ * #254 C165: kills a Windows process tree (taskkill /T /F), with what went wrong, or null: taskkill that cannot be run,
+ * or exits other than 0, is a problem ({@code run} is spawnSync; a test passes its own).
+ */
+export function killTree(pid, run = spawnSync) {
+  let r;
+  try {
+    r = run('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, encoding: 'utf8' });
+  } catch (e) {
+    return `taskkill could not run: ${e.message}`;
+  }
+  if (r.error) return `taskkill could not run: ${r.error.message}`;
+  if (r.status !== 0) return `taskkill ${r.signal ? `ended by ${r.signal}` : `exited ${r.status}`}${r.stderr ? `: ${String(r.stderr).trim()}` : ''}`;
+  return null;
+}
+
+// A host leads its own process group, so the terminal's Ctrl-C does not reach it: whatever ends this process stops them,
+// its exit and the signals that end it by default (each raised again when nothing else here handles it).
+process.once('exit', () => {
+  for (const child of live) stopHost(child);
+});
+// Watched from the start (a signal handle needs a descriptor, which a build may find exhausted).
+if (process.platform !== 'win32') {
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    const onSignal = () => {
+      for (const child of live) stopHost(child);
+      if (process.listenerCount(sig) === 1) {
+        process.removeListener(sig, onSignal);
+        process.kill(process.pid, sig);
+      }
+    };
+    process.on(sig, onSignal);
+  }
+}
+
 /** A build of `w` is over: forget it; an idle worker no longer holds the process, and a replaced one is stopped. */
 function settle(w, id) {
   const p = w.pending.get(id);
@@ -289,11 +376,36 @@ function settle(w, id) {
  * build from when the worker starts it, after which the worker is stopped and its builds rejected. One worker per
  * process: a build with other stack or heap limits replaces it, and the replaced one is stopped once its builds settle.
  * A failure of the engine (its stack or heap exhausted, the time limit) is a rejected promise, never a crash. Invalid
- * limits throw before any build.
+ * limits throw before any build. With {@code aiken} ({ engineDir, binary, parent }: ADR-0026 D11 r24) the worker runs the
+ * Node-only Aiken engine's two phases and the pinned compiler between them, in one message.
  */
-export function buildInWorker({ files, options = {}, dir, limits, javaLibraries = {}, packages = {} } = {}) {
+export function buildInWorker({ files, options = {}, dir, limits, javaLibraries = {}, packages = {}, aiken } = {}) {
   const l = engineLimits(process.env, limits);
   const key = `${l.stackMb}/${l.memoryMb}`;
+  if (aiken) {
+    // #254 C148, C164: an Aiken build runs in a host of its own, stopped with its whole process group when the build
+    // settles (succeeded, failed or expired), so nothing the compiler started outlives the build; JuLC builds keep the
+    // shared host.
+    // #254 C180: and one at a time per project parent: a build that succeeds prunes the other working projects beside
+    // its own (aiken.js pruneProjects), so a build of the same project must not still need one. The time limit counts
+    // from when the build's host takes it, not its wait here.
+    // #254 C186: keyed by the parent's real path (that of its nearest existing ancestor while it does not exist yet), so
+    // equivalent spellings (/tmp and /private/tmp on macOS) share the queue.
+    const key = outputKey(String(aiken.parent ?? ''));
+    const before = aikenQueues.get(key) ?? Promise.resolve();
+    const mine = before.then(() => {
+      const own = spawn(l);
+      own.retiring = true;
+      own.aikenDir = aiken.engineDir;
+      return run(own, l, { files, options, dir, javaLibraries, packages, aiken });
+    });
+    const settled = mine.then(() => {}, () => {});
+    aikenQueues.set(key, settled);
+    settled.then(() => {
+      if (aikenQueues.get(key) === settled) aikenQueues.delete(key);
+    });
+    return mine;
+  }
   if (!current || current.dead || current.key !== key) {
     if (current && !current.dead) {
       // Replaced while it may still run a build (#80 review S4): stopped once that build settles, never left behind.
@@ -305,7 +417,11 @@ export function buildInWorker({ files, options = {}, dir, limits, javaLibraries 
     }
     current = spawn(l);
   }
-  const w = current;
+  return run(current, l, { files, options, dir, javaLibraries, packages });
+}
+
+/** Runs one build on worker {@code w}. */
+function run(w, l, message) {
   const id = ++seq;
   return new Promise((resolve, reject) => {
     w.pending.set(id, { resolve, reject, timer: null, timeoutS: l.timeoutS });
@@ -313,7 +429,7 @@ export function buildInWorker({ files, options = {}, dir, limits, javaLibraries 
     w.ready.then(() => {
       if (!w.pending.has(id)) return;
       try {
-        w.worker.postMessage({ id, files, options, dir, javaLibraries, packages });
+        w.worker.postMessage({ id, ...message });
       } catch (e) {
         // Not sent (files that cannot be cloned, say): the build fails, and a worker left with nothing to do is stopped
         // rather than kept alive by its reference until a timer (#80 review S4).

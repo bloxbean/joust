@@ -23,10 +23,47 @@ class LiteralFalseProofTest {
         }
         java.nio.file.Files.createSymbolicLink(root.resolve("lib/l.ak"), root.resolve("lib/a.ak"));
         java.nio.file.Files.createSymbolicLink(root.resolve("linked"), root.resolve("notes"));
-        assertEquals(List.of("<build/packages>", "<symlink> lib/l.ak", "<symlink> linked", "aiken.toml", "env/default.ak", "lib/a.ak", "notes/deep/n.ak", "validators/v.ak"),
+        assertEquals(List.of("<aiken.toml version>", "<build/packages>", "<symlink> lib/l.ak", "<symlink> linked", "aiken.toml", "env/default.ak", "lib/a.ak", "notes/deep/n.ak", "validators/v.ak"),
                 List.copyOf(LiteralFalseProof.files(root).keySet()));
         assertThrows(AikenMutationTest.Unprovable.class, () -> LiteralFalseProof.provedReach(LiteralFalseProof.files(root), "f"), "not the pinned project");
         assertTrue(LiteralFalseProof.files(root).get(LiteralFalseProof.PACKAGES).startsWith("build/packages"), "no stdlib: not the pinned packages");
+    }
+
+    /**
+     * #262 (#254 C141 on this branch): aiken.toml's version is {@code 0.0.0+<tree hash>} of the project as assembled
+     * (every file but plutus.json and build/ outside build/packages; aiken.toml with the placeholder): any other version,
+     * or a file changed after it, fails.
+     */
+    @Test
+    void theVersion_isTheProjectsOwnTreeHash(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+        var files = new TreeMap<String, String>(Map.of("lib/a.ak", "pub fn f() { True }\n", "build/packages/packages.toml", "x\n",
+                "aiken.lock", "y\n"));
+        String placeholder = "name = \"p/q\"\nversion = \"0.0.0+" + "0".repeat(64) + "\"\n";
+        var hashed = new TreeMap<String, byte[]>();
+        files.forEach((k, v) -> hashed.put(k, v.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        hashed.put("aiken.toml", placeholder.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String hash = org.julclang.state.aiken.AikenResources.treeHash(hashed);
+        for (var e : files.entrySet()) {
+            java.nio.file.Files.createDirectories(root.resolve(e.getKey()).getParent());
+            java.nio.file.Files.writeString(root.resolve(e.getKey()), e.getValue());
+        }
+        java.nio.file.Files.writeString(root.resolve("aiken.toml"), placeholder.replace("0".repeat(64), hash));
+        // The build output is no part of it.
+        java.nio.file.Files.writeString(root.resolve("plutus.json"), "{}\n");
+        java.nio.file.Files.writeString(root.resolve("build/aiken-compile.lock"), "");
+        assertNull(LiteralFalseProof.versionProblem(root));
+        assertEquals("version = \"0.0.0+<tree hash>\"", LiteralFalseProof.tomlPinned(placeholder.replace("0".repeat(64), hash)).lines().toList().get(1));
+        java.nio.file.Files.writeString(root.resolve("lib/a.ak"), "pub fn f() { False }\n");
+        assertNotNull(LiteralFalseProof.versionProblem(root), "a file changed after the version");
+        java.nio.file.Files.writeString(root.resolve("lib/a.ak"), files.get("lib/a.ak"));
+        java.nio.file.Files.writeString(root.resolve("build/packages/extra.ak"), "pub fn g() { True }\n");
+        assertNotNull(LiteralFalseProof.versionProblem(root), "a package file more");
+        java.nio.file.Files.delete(root.resolve("build/packages/extra.ak"));
+        assertNull(LiteralFalseProof.versionProblem(root));
+        java.nio.file.Files.writeString(root.resolve("aiken.toml"), placeholder.replace("0".repeat(64), "1".repeat(64)));
+        assertNotNull(LiteralFalseProof.versionProblem(root), "another hash");
+        java.nio.file.Files.writeString(root.resolve("aiken.toml"), "name = \"p/q\"\nversion = \"0.0.0\"\n");
+        assertNotNull(LiteralFalseProof.versionProblem(root), "no hash");
     }
 
     @Test

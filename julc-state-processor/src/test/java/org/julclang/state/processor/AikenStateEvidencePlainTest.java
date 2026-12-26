@@ -122,7 +122,7 @@ class AikenStateEvidencePlainTest {
             SIGS.put(k, sigs);
             PROBES.put(k, AikenStateEvidence.probes(AikenTestSupport.aiken(), project, "t/plainev/" + lower + "/transitions",
                     "t/plainev/" + lower + "/types", sigs));
-            VALIDATORS.put(k, Files.readString(project.resolve("validators/" + lower + ".ak")));
+            VALIDATORS.put(k, Files.readString(AikenTestSupport.validatorFile(project, lower)));
         }
     }
 

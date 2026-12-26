@@ -666,6 +666,25 @@ public final class Interpreter {
         return p.enumOf(name) != null;
     }
 
+    /**
+     * #262 r12: the declared type of record {@code record}'s field {@code i}, as written in .jsc ({@code Hash},
+     * {@code Option<Hash>}, {@code List<Bytes>}...), or null (no such record or field). The four-way legs' own-policy
+     * renaming takes a byte string as the contract's policy only at a {@code Hash} position (Ty.HASH: a script hash or
+     * policy id).
+     */
+    public String fieldType(String record, int i) {
+        Ir.RecordType r = p.record(record);
+        if (r == null || i < 0 || i >= r.fields().size()) return null;
+        return Ty.show(List.copyOf(r.fields().values()).get(i));
+    }
+
+    /** #262 r12: the declared type of method {@code method}'s parameter {@code i} ({@link #fieldType}'s form), or null. */
+    public String paramType(String method, int i) {
+        Ir.Method m = p.method(method);
+        if (m == null || i < 0 || i >= m.params().size()) return null;
+        return Ty.show(m.params().get(i).type);
+    }
+
     /** A record type's fields, in order. */
     public List<String> fields(String record) {
         return p.record(record).fieldNames();
@@ -1697,14 +1716,17 @@ public final class Interpreter {
             case "has" -> m.now().containsKey((Bytes) a.get(0));
             case "isEmpty" -> m.before().isEmpty() && !m.written();
             case "delete" -> {
-                if (((Bytes) a.get(0)).value.length > 64) throw Refused.domain("BigMap.delete", "BigMap.delete: a key has at most 64 bytes");
+                if (((Bytes) a.get(0)).value.length > 64 && !skip("domain:BigMap.delete")) {
+                    throw Refused.domain("BigMap.delete", "BigMap.delete: a key has at most 64 bytes");
+                }
                 var now = new java.util.HashMap<>(m.now());
                 now.remove((Bytes) a.get(0));
                 yield new BigMapV(m.before(), now, true);
             }
             case "set" -> {
                 Bytes k = (Bytes) a.get(0);
-                if (k.value.length > 64) throw Refused.domain("BigMap.set", "BigMap.set: a key has at most 64 bytes");
+                // #262 r12: the key limit passes only under the test-only skip hook (a mutation run's would-be outcome, SKIP).
+                if (k.value.length > 64 && !skip("domain:BigMap.set")) throw Refused.domain("BigMap.set", "BigMap.set: a key has at most 64 bytes");
                 var now = new java.util.HashMap<>(m.now());
                 if (ints) {
                     BigInteger v = integer(a.get(1));

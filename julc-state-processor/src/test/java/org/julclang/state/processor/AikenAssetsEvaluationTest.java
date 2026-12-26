@@ -65,7 +65,7 @@ class AikenAssetsEvaluationTest {
         var built = AikenBackendEndToEndTest.build("dex", true);
         assertTrue(built.result().success(), built.result().errors().toString());
         aiken = AikenEvaluationOrderTest.loadAiken(built.result().out(), "t.aiken.DexValidator");
-        String ak = Files.readString(built.project().resolve("validators/dex.ak"));
+        String ak = Files.readString(AikenTestSupport.validatorFile(built.project(), "dex"));
         var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(ak);
         assertTrue(m.find());
         minAda = Long.parseLong(m.group(1));

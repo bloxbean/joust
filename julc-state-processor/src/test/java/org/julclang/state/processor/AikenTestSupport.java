@@ -69,7 +69,17 @@ final class AikenTestSupport {
         args.addAll(options);
         var task = compiler.getTask(null, null, diags, args, null, sources);
         if (!processors.isEmpty()) task.setProcessors(processors);
-        boolean ok = task.call();
+        // #262 C305: an Aiken script over the runtime's 15,000-byte limit is refused at attach (JSC1400). A traced build of a
+        // test fixture (Registry, the dsl differential's programs) is evaluated only, never deployed, as JuLC's traced scripts
+        // over the bound are (#253 C126, StateHarness.forEvaluationOnly): its compile lifts the limit, unless the test set one.
+        boolean evaluationOnly = options.contains("-Ajoust.traces=true") && AikenContracts.DEPLOY_LIMIT_FOR_TESTS.get() == null;
+        if (evaluationOnly) AikenContracts.DEPLOY_LIMIT_FOR_TESTS.set(Integer.MAX_VALUE);
+        boolean ok;
+        try {
+            ok = task.call();
+        } finally {
+            if (evaluationOnly) AikenContracts.DEPLOY_LIMIT_FOR_TESTS.remove();
+        }
         var errors = diags.getDiagnostics().stream().filter(d -> d.getKind() == Diagnostic.Kind.ERROR)
                 .map(d -> d.getMessage(null)).collect(Collectors.toList());
         var warnings = diags.getDiagnostics().stream().filter(d -> d.getKind() == Diagnostic.Kind.WARNING
@@ -224,6 +234,21 @@ final class AikenTestSupport {
             return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * The validator module {@code module} of an Aiken project: {@code validators/<package path>/<module>/script.ak}
+     * (r28, Binding.validatorModule: one module per contract's qualified path), exactly one.
+     */
+    static Path validatorFile(Path project, String module) {
+        try (var files = Files.walk(project.resolve("validators"))) {
+            var found = files.filter(f -> f.getFileName().toString().equals("script.ak") && f.getParent().getFileName().toString().equals(module))
+                    .toList();
+            if (found.size() != 1) throw new IllegalStateException("validators/**/" + module + "/script.ak in " + project + ": " + found);
+            return found.get(0);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
     }
 

@@ -49,11 +49,20 @@ final class AikenLegRun {
             Files.write(in, part);
             outs.add(out);
             String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-            var pb = new ProcessBuilder(java, "-Xmx2g", "--enable-native-access=ALL-UNNAMED",
-                    "-Djoust.aiken.leg.classes=" + AikenLegs.prop("joust.aiken.classes"), "-Djoust.mapStore=memory",
-                    "-Djoust.aiken.leg.traces=" + AikenLegs.TRACES,
+            var cmd = new ArrayList<>(List.of(java, "-Xmx2g", "--enable-native-access=ALL-UNNAMED"));
+            if (AikenMutationTest.M4) {
+                // #262 r12: the M4 legs (the M3c observer over examples:dsl-aiken-m4's classes, AikenLegM4FourWayTest's classes),
+                // as the toolchain's aikenLegM4Test sets them; joust.aiken.classes and joust.aiken.work are that module's here.
+                cmd.add("-Djoust.aiken.leg.m4classes=" + AikenLegs.prop("joust.aiken.classes"));
+                cmd.add("-Djoust.aiken.m3work=" + AikenLegs.prop("joust.aiken.work"));
+                cmd.add("-Djoust.aiken.traces=" + AikenLegs.TRACES);
+            } else {
+                cmd.add("-Djoust.aiken.leg.classes=" + AikenLegs.prop("joust.aiken.classes"));
+            }
+            cmd.addAll(List.of("-Djoust.mapStore=memory", "-Djoust.aiken.leg.traces=" + AikenLegs.TRACES,
                     "-cp", AikenLegs.prop("joust.aiken.leg.classpath"), "org.julclang.state.toolchain.AikenLegMutants",
-                    in.toString(), out.toString(), "1")
+                    in.toString(), out.toString(), "1"));
+            var pb = new ProcessBuilder(cmd)
                     .directory(Path.of(AikenLegs.prop("joust.aiken.leg.dir")).toFile())
                     .redirectErrorStream(true).redirectOutput(work.resolve("log-" + k + ".txt").toFile());
             procs.add(pb.start());

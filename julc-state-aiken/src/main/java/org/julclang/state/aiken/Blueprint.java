@@ -143,6 +143,18 @@ public final class Blueprint {
         return definitions;
     }
 
+    /** The project's version ({@code preamble.version}, from its {@code aiken.toml}); null if absent. */
+    public String projectVersion() {
+        if (json.get("preamble") instanceof Map<?, ?> pre && pre.get("version") instanceof String v) return v;
+        return null;
+    }
+
+    /** The project's name ({@code preamble.title}, from its {@code aiken.toml}'s {@code name}); null if absent. */
+    public String projectTitle() {
+        if (json.get("preamble") instanceof Map<?, ?> pre && pre.get("title") instanceof String t) return t;
+        return null;
+    }
+
     /** The compiler that wrote it ({@code preamble.compiler.version}, such as {@code v1.1.23+8949565}); null if absent. */
     @SuppressWarnings("unchecked")
     public String compilerVersion() {

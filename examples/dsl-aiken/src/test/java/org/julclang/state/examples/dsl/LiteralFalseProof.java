@@ -60,14 +60,20 @@ final class LiteralFalseProof {
     static final String TARGET = "is_staked_state_address";
 
     /** The support library's files ({@code lib/joust/}), pinned: a file more or less fails the proof. */
-    static final List<String> SUPPORT_FILES = List.of("address", "auth", "bits", "bytes", "certs", "context", "crypto", "debug", "effects",
+    // #262 (the merge of #253 r12): bigmap, M4b's map support (MerkleMap claims), is a support module of this branch's project.
+    static final List<String> SUPPORT_FILES = List.of("address", "auth", "bigmap", "bits", "bytes", "certs", "context", "crypto", "debug", "effects",
             "funds", "instance", "intents", "keyed", "ledger", "list", "map", "math", "objects", "payout", "purposes", "reads", "time", "value");
 
-    /** The built contracts' modules (each with {@code validators/<m>.ak} and {@code <CONTRACTS_DIR>/<m>/types.ak, transitions.ak}), pinned. */
+    /**
+     * The built contracts' modules (each with its validator, {@code <VALIDATORS_DIR>/<m>/script.ak}, and
+     * {@code <CONTRACTS_DIR>/<m>/types.ak, transitions.ak}), pinned.
+     */
     static final List<String> CONTRACT_MODULES = List.of("addrs", "booth", "branches", "coins", "council", "counter2", "crowdfund", "dex",
             "escrow", "guards", "inbox", "kiosk", "oracle", "pledges", "pot", "probe", "ratio", "settle", "stall", "stash_reader", "stash",
             "std_bytes", "tipper", "tips", "treasury", "vault", "vectors", "wards");
     static final String CONTRACTS_DIR = "lib/org/julclang/state/examples/dsl";
+    /** #262 (r28's module layout, Binding.validatorModule): the validators' directory, {@code validators/<package path>}. */
+    static final String VALIDATORS_DIR = "validators/org/julclang/state/examples/dsl";
 
     /** The contracts' modules the relief is for (Coins and Dex). */
     static final Set<String> SCOPE = new TreeSet<>(AikenMutationTest.LITERAL_FALSE_CONTRACTS.stream().map(AikenParityTest::module).toList());
@@ -101,8 +107,9 @@ final class LiteralFalseProof {
             Map.entry("lib/joust/objects.ak :: test shared_state_reads_the_reference_input_of_the_instance", "1dc6f41e341cfd863588e149bf0d9236df8f1e7ba718303bd1a6528e20aeac23")));
 
     /** The contracts' reviewed sites ({@code file :: region}): only these may hold a tracked name, as the allowed calls. */
-    static final Set<String> PINNED_CONTRACT_SITES = new TreeSet<>(Set.of("validators/coins.ak :: fn j__settle", "validators/coins.ak :: validator coins",
-            "validators/dex.ak :: fn j__settle", "validators/dex.ak :: validator dex"));
+    static final Set<String> PINNED_CONTRACT_SITES = new TreeSet<>(Set.of(VALIDATORS_DIR + "/coins/script.ak :: fn j__settle",
+            VALIDATORS_DIR + "/coins/script.ak :: validator coins", VALIDATORS_DIR + "/dex/script.ak :: fn j__settle",
+            VALIDATORS_DIR + "/dex/script.ak :: validator dex"));
 
     /** A top-level region of a file: its kind and name, the names it declares, and its blanked text. */
     record Region(String file, String key, Set<String> declares, String text) {
@@ -133,7 +140,48 @@ final class LiteralFalseProof {
         // #253 r12 C381: build/packages is compiled too (a stdlib module may import a project module): its state is an entry.
         String packages = packagesProblem(project);
         out.put(PACKAGES, packages == null ? "ok" : packages);
+        // #262 (#254 C141 on this branch): aiken.toml's version names the project's tree hash; it must be this project's.
+        String version = versionProblem(project);
+        out.put(VERSION, version == null ? "ok" : version);
         return out;
+    }
+
+    /** The entry of {@link #files} for aiken.toml's version: {@code ok}, or why it is not the project's own tree hash. */
+    static final String VERSION = "<aiken.toml version>";
+
+    /** The version line of the generated aiken.toml (#254 C141): {@code 0.0.0+<the project's tree hash>}. */
+    static final Pattern VERSION_LINE = Pattern.compile("(?m)^version = \"0\\.0\\.0\\+([0-9a-f]{64})\"$");
+
+    /**
+     * #262: why {@code project}'s aiken.toml version is not {@code 0.0.0+<tree hash>} of the project as AikenProject
+     * assembled it, or null: every regular file but the build output (plutus.json, and build/ outside build/packages),
+     * aiken.toml with the version's placeholder ({@code AikenProject.build}). The version changes nothing compiled (Aiken
+     * copies it into the blueprint's preamble), so the pinned aiken.toml leaves its hash out ({@link #tomlPinned}); this
+     * check keeps it exact: it names the very files the proof reads.
+     */
+    static String versionProblem(Path project) {
+        try {
+            String toml = Files.readString(project.resolve(TOML), StandardCharsets.UTF_8);
+            Matcher m = VERSION_LINE.matcher(toml);
+            if (!m.find()) return "aiken.toml has no version 0.0.0+<tree hash>";
+            var tree = new TreeMap<String, byte[]>();
+            org.julclang.state.aiken.AikenResources.readDir(project).forEach((rel, bytes) -> {
+                if (rel.equals("plutus.json") || (rel.startsWith("build/") && !rel.startsWith("build/packages/"))) return;
+                tree.put(rel, bytes);
+            });
+            tree.put(TOML, (toml.substring(0, m.start(1)) + "0".repeat(64) + toml.substring(m.end(1))).getBytes(StandardCharsets.UTF_8));
+            String hash = org.julclang.state.aiken.AikenResources.treeHash(tree);
+            return hash.equals(m.group(1)) ? null : "aiken.toml's version " + m.group(1) + " is not the project's tree hash " + hash;
+        } catch (IOException e) {
+            return "aiken.toml cannot be read: " + e.getMessage();
+        } catch (RuntimeException e) {
+            return "the project's tree hash: " + e.getMessage();
+        }
+    }
+
+    /** aiken.toml's text as pinned ({@link #toml}), the version's tree hash replaced by {@code <tree hash>} ({@link #versionProblem}). */
+    static String tomlPinned(String text) {
+        return VERSION_LINE.matcher(toml(text)).replaceFirst("version = \"0.0.0+<tree hash>\"");
     }
 
     /** The entry of {@link #files} for the build's packages: {@code ok}, or why they are not the pinned ones. */
@@ -190,7 +238,7 @@ final class LiteralFalseProof {
      * The generated aiken.toml, its whole-line comments and blank lines left out (the same in both builds; the trace
      * level is a command-line flag). Any other text (a field, a dependency or a source more or changed) fails the proof.
      */
-    static final String PINNED_TOML = String.join("\n", "name = \"joust/contracts\"", "version = \"0.0.0\"", "compiler = \"v1.1.23\"",
+    static final String PINNED_TOML = String.join("\n", "name = \"joust/contracts\"", "version = \"0.0.0+<tree hash>\"", "compiler = \"v1.1.23\"",
             "plutus = \"v3\"", "[[dependencies]]", "name = \"aiken-lang/stdlib\"", "version = \"v3.0.0\"", "source = \"github\"", "[config]");
 
     static String toml(String text) {
@@ -215,9 +263,10 @@ final class LiteralFalseProof {
             less.removeAll(files.keySet());
             return "the files are not the pinned ones (more " + more + ", missing " + less + ")";
         }
-        if (!toml(files.get(TOML)).equals(PINNED_TOML)) return "aiken.toml is not the pinned one: " + toml(files.get(TOML)).replace("\n", " | ");
+        if (!tomlPinned(files.get(TOML)).equals(PINNED_TOML)) return "aiken.toml is not the pinned one: " + tomlPinned(files.get(TOML)).replace("\n", " | ");
         if (!toml(files.get(LOCK)).equals(PINNED_LOCK)) return "aiken.lock is not the pinned one: " + toml(files.get(LOCK)).replace("\n", " | ");
         if (!"ok".equals(files.get(PACKAGES))) return files.get(PACKAGES);
+        if (!"ok".equals(files.get(VERSION))) return files.get(VERSION);
         return null;
     }
 
@@ -230,7 +279,12 @@ final class LiteralFalseProof {
 
     /** The files a built contract's module owns: its validator, and its types and transitions. */
     static List<String> contractFiles(String module) {
-        return List.of("validators/" + module + ".ak", CONTRACTS_DIR + "/" + module + "/types.ak", CONTRACTS_DIR + "/" + module + "/transitions.ak");
+        return List.of(validatorFile(module), CONTRACTS_DIR + "/" + module + "/types.ak", CONTRACTS_DIR + "/" + module + "/transitions.ak");
+    }
+
+    /** A built contract's validator file (r28's layout): {@code <VALIDATORS_DIR>/<module>/script.ak}. */
+    static String validatorFile(String module) {
+        return VALIDATORS_DIR + "/" + module + "/script.ak";
     }
 
     /** The pinned file set: the support files and every built contract's own. */
@@ -241,6 +295,7 @@ final class LiteralFalseProof {
         out.add(TOML);
         out.add(LOCK);
         out.add(PACKAGES);
+        out.add(VERSION);
         return out;
     }
 

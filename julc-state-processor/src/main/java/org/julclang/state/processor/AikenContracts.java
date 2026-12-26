@@ -94,6 +94,7 @@ public final class AikenContracts {
         private final AikenBindingReader.Binding binding;
         private final Map<String, byte[]> libFiles;
         private final AikenValidatorGenerator.Output validator;
+        private boolean traced;
 
         Prepared(String packageName, String name, String holder, JoustGenerators.Generated generated, AikenBindingReader.Binding binding,
                  Map<String, byte[]> libFiles, AikenValidatorGenerator.Output validator) {
@@ -136,7 +137,12 @@ public final class AikenContracts {
         }
 
         public String fqcn() {
-            return packageName.isEmpty() ? name : packageName + "." + name;
+            return ContractKey.of(packageName, name);
+        }
+
+        /** Whether this is the traced build ({@code joust.traces}): its size is reported, not bounded (#262 C305). */
+        public boolean traced() {
+            return traced;
         }
 
         private static Map<String, byte[]> copy(Map<String, byte[]> m) {
@@ -158,6 +164,7 @@ public final class AikenContracts {
         private final BuildRecord record;
         private final String recordPath;
         private final String description;
+        private String sizeWarning;
 
         private Attached(Prepared prepared, ScriptHandOff handOff, BuildRecord record, String recordPath, String description) {
             this.prepared = prepared;
@@ -175,14 +182,38 @@ public final class AikenContracts {
             return record;
         }
 
+        /**
+         * #262 C305: the traced build's JSC9015 text when its script is over the runtime's limit, else null. The default
+         * build is the deployable one and is refused there (JSC1400); a traced build is for evaluation and is reported, as a
+         * JuLC script over the limit is (the runtime refuses to deploy either).
+         */
+        public String sizeWarning() {
+            return sizeWarning;
+        }
+
         public String recordPath() {
             return recordPath;
         }
 
         /** The resources to write ({@code META-INF/plutus/…plutus.json} and the build record), path to text. */
         public Map<String, String> resources() {
+            return resources(java.util.Set.of());
+        }
+
+        /**
+         * #262 C311: {@link #resources()}, without the simple-name alias ({@code META-INF/plutus/<Simple>.plutus.json}) when
+         * {@code ambiguous} holds this holder's simple name ({@link #ambiguousSimpleNames}: another holder of the build has
+         * it). The qualified copy is always written; the alias, which the runtime reads, only when it names one script. A
+         * runtime load of either holder then refuses (two classes of one simple name, no alias) rather than taking the other
+         * contract's script.
+         */
+        public Map<String, String> resources(java.util.Set<String> ambiguous) {
             var out = new TreeMap<String, String>();
-            for (String p : handOff.resourcePaths()) out.put(p, handOff.json());
+            String qualified = handOff.resourcePaths().get(0);
+            for (String p : handOff.resourcePaths()) {
+                if (!p.equals(qualified) && ambiguous.contains(handOff.simpleName())) continue;
+                out.put(p, handOff.json());
+            }
             out.put(recordPath, record.json());
             return out;
         }
@@ -210,6 +241,22 @@ public final class AikenContracts {
      * for that very attachment, and {@code a} must have been attached for this very {@code p} (review C53 on #242: the
      * same instance; an equal name, even an equal contract of another build, is refused with JSC1404).
      */
+    /**
+     * #262 C311: the simple names two or more of {@code contracts}' holders share (the validator classes' simple names,
+     * which name the runtime's script resource): their aliases are not written ({@link Attached#resources(java.util.Set)}).
+     */
+    public static java.util.Set<String> ambiguousSimpleNames(java.util.Collection<Prepared> contracts) {
+        var seen = new java.util.HashSet<String>();
+        var twice = new java.util.TreeSet<String>();
+        for (Prepared p : contracts) {
+            String h = p.holder();
+            String simple = h.substring(h.lastIndexOf('.') + 1);
+            simple = simple.substring(simple.lastIndexOf('$') + 1);
+            if (!seen.add(simple)) twice.add(simple);
+        }
+        return twice;
+    }
+
     public static String description(Prepared p, Attached a) {
         if (p == null || a == null || a.prepared != p) {
             throw new AikenException(AikenException.BUILD, "the attachment is not " + (p == null ? "this contract" : p.fqcn())
@@ -355,19 +402,39 @@ public final class AikenContracts {
             }
             foreign.put(f.contract(), fe);
         }
+        // M4: the .jsc libraries the contract imports, by their classes (their types are written into its types module under
+        // their own names). Each must resolve to exactly the class the binding names; two of one simple name are refused.
+        var libraries = new HashMap<String, TypeElement>();
+        for (var l : binding.libraries()) {
+            TypeElement le = elements.getTypeElement(l.fqcn());
+            String simple = l.fqcn().substring(l.fqcn().lastIndexOf('.') + 1);
+            if (le == null || !le.getSimpleName().contentEquals(simple)) {
+                throw new IllegalStateException("JOUST internal error (ADR-0026 D3a): the binding of " + binding.contract()
+                        + " imports the .jsc library " + l.fqcn() + ", which this build does not have");
+            }
+            if (libraries.containsKey(simple) || foreign.containsKey(simple) || type.getSimpleName().contentEquals(simple)) {
+                throw new AikenException(AikenValidatorGenerator.UNSUPPORTED, "two classes named " + simple + " among a contract, its"
+                        + " imported contracts and its .jsc libraries are not supported by the Aiken backend; rename one, or build with"
+                        + " onchain = julc");
+            }
+            libraries.put(simple, le);
+        }
         readsAreTheBindings(binding, ir, type);
         AikenBindingReader.verifyFields(binding, ir, java -> {
             String head = java.contains(".") ? java.substring(0, java.indexOf('.')) : java;
-            return components(foreign.getOrDefault(head, type), java);
+            TypeElement holder = foreign.containsKey(head) ? foreign.get(head) : libraries.getOrDefault(head, type);
+            return components(holder, java);
         });
         // The binding's fields against the types module's declarations (review V2 on #238), always (review C4/R4 on #242).
         String typesAk = new String(modules.get(binding.typesPath()), java.nio.charset.StandardCharsets.UTF_8);
         AikenBindingReader.verifyDeclarations(binding, typesAk);
-        AikenBindingReader.verifyStructure(binding, ir, reached(binding, ir, type, foreign.values()), typesAk);
+        AikenBindingReader.verifyStructure(binding, ir, reached(binding, ir, type, foreign.values(), libraries.values()), typesAk);
         AikenBindingReader.verifyModule(binding, typesAk);
         var out = AikenValidatorGenerator.generate(ir, binding, ValidatorGenerator.recorded(ir), traces);
-        String holder = ir.packageName().isEmpty() ? ir.validatorName() : ir.packageName() + "." + ir.validatorName();
-        return new Prepared(ir.packageName(), ir.name(), holder, g, binding, modules, out);
+        String holder = ContractKey.of(ir.packageName(), ir.validatorName());
+        var prepared = new Prepared(ir.packageName(), ir.name(), holder, g, binding, modules, out);
+        prepared.traced = traces;
+        return prepared;
     }
 
     /**
@@ -455,7 +522,7 @@ public final class AikenContracts {
      * javac's type by the dsl's naming rules (review N1, N2), independently of the binding.
      */
     private static AikenBindingReader.Reached reached(AikenBindingReader.Binding binding, ContractIR ir, TypeElement type,
-                                                      java.util.Collection<TypeElement> foreign) {
+                                                      java.util.Collection<TypeElement> foreign, java.util.Collection<TypeElement> libraries) {
         var names = new java.util.HashSet<String>();
         for (var m : binding.methods()) names.add(m.method());
         for (var i : binding.invariants()) names.add(i.name());
@@ -465,7 +532,7 @@ public final class AikenContracts {
             if (e instanceof TypeElement te && render(te.asType()).equals(ir.stateType())) state = te;
         }
         if (state == null) throw AikenBindingReader.bug(binding, "has the state " + ir.stateType() + ", which is no member of " + type.getQualifiedName());
-        var w = new Walk(binding, type, state, foreign);
+        var w = new Walk(binding, type, state, foreign, libraries, AikenBindingReader.generatedCtors(ir));
         w.walk(state.asType());
         for (Element e : type.getEnclosedElements()) {
             if (e instanceof TypeElement te && ir.paramsType() != null && render(te.asType()).equals(ir.paramsType())) w.walk(te.asType());
@@ -489,15 +556,22 @@ public final class AikenContracts {
         private final TypeElement owner;
         private final TypeElement state;
         private final java.util.Collection<TypeElement> foreign;
+        /** M4: the .jsc libraries' classes, whose records and sealed interfaces keep their own names in Aiken. */
+        private final java.util.Collection<TypeElement> libraries;
         final Map<String, AikenBindingReader.JavaType> out = new java.util.LinkedHashMap<>();
         final Map<String, String> texts = new java.util.LinkedHashMap<>();
         private final java.util.Set<String> visiting = new java.util.HashSet<>();
+        /** The validator's redeemer constructor names, which a declared type of the same name gives way to (r28). */
+        private final java.util.Set<String> generatedCtors;
 
-        Walk(AikenBindingReader.Binding binding, TypeElement owner, TypeElement state, java.util.Collection<TypeElement> foreign) {
+        Walk(AikenBindingReader.Binding binding, TypeElement owner, TypeElement state, java.util.Collection<TypeElement> foreign,
+             java.util.Collection<TypeElement> libraries, java.util.Set<String> generatedCtors) {
             this.binding = binding;
+            this.generatedCtors = generatedCtors;
             this.owner = owner;
             this.state = state;
             this.foreign = foreign;
+            this.libraries = libraries;
         }
 
         /** {@code t}'s Aiken type, derived from javac's type; its records and sealed interfaces recorded. */
@@ -569,9 +643,13 @@ public final class AikenContracts {
             if (!shape || !(te.getEnclosingElement() instanceof TypeElement outer)) return null;
             String simple = te.getSimpleName().toString();
             if (te.getQualifiedName().contentEquals(state.getQualifiedName())) return "State";
-            if (outer.getQualifiedName().contentEquals(owner.getQualifiedName())) return AikenBindingReader.ownTypeName(simple);
+            if (outer.getQualifiedName().contentEquals(owner.getQualifiedName())) return AikenBindingReader.ownTypeName(simple, generatedCtors);
             for (TypeElement f : foreign) {
                 if (outer.getQualifiedName().contentEquals(f.getQualifiedName())) return AikenBindingReader.foreignTypeName(f.getSimpleName().toString(), simple);
+            }
+            for (TypeElement l : libraries) {
+                // #262 C315: a library type owns its name in every importer (the dsl's AikenNames.ownLibrary, I1's reader).
+                if (outer.getQualifiedName().contentEquals(l.getQualifiedName())) return AikenBindingReader.ownLibraryTypeName(simple);
             }
             return null;
         }
@@ -706,7 +784,8 @@ public final class AikenContracts {
     /**
      * One compilation of a {@link Project} (reviews C20, C25, C31 on #242): the project, the tree hash of the sources the
      * compiler read (the project's), the trace level, the blueprint as read once ({@link BlueprintSnapshot}: bytes, their
-     * SHA-256, parsed from those bytes) and the build record. Made only by {@link #compile}; immutable, and nothing in it
+     * SHA-256, parsed from those bytes) and the build record. Made only by {@link #compile} (the JVM's run) and
+     * {@link #compiled} (a caller's checked report, the npm build); immutable, and nothing in it
      * is read from a directory later. {@link #attach} takes a contract and the compilation that built it, nothing else.
      */
     public static final class Compilation {
@@ -792,19 +871,81 @@ public final class AikenContracts {
             Prepared first = project.contracts().get(0);
             AikenBuild.Result r = AikenBuild.compile(compiler, dir, first.validator().blueprintName(), first.holder(), level);
             afterBuild.accept(dir);
-            String tree = treeHashIn(project, dir);
-            if (tree == null || !tree.equals(project.treeHash())) {
-                throw new AikenException(AikenException.BUILD, "the Aiken project in " + dir + " is not the one assembled after its build"
-                        + " (tree hash " + tree + ", assembled " + project.treeHash() + "): a file was changed or added while it was built");
-            }
-            if (!level.flag().equals(r.record().traceLevel())) {
-                throw new AikenException(AikenException.BUILD, "the Aiken project was built at the trace level " + r.record().traceLevel()
-                        + ", not " + level.flag());
-            }
-            return new Compilation(project, tree, level, r.snapshot(), r.record());
+            return finish(project, level, dir.toString(), treeHashIn(project, dir), r.snapshot(), r.record());
         } finally {
             setReadOnly(dir, false);
         }
+    }
+
+    /**
+     * What a caller that ran the pinned compiler itself reports of one build of {@code project} (ADR-0026 D11 r24: the npm
+     * build, which runs the compiler from JavaScript): the project's files as they were before the compiler ran
+     * ({@code before}) and after ({@code after}), each by its path in the project directory ({@code where} names it in
+     * messages); the blueprint's bytes as read once after the build; the version the compiler reported (already checked
+     * against the pin, {@link org.julclang.state.aiken.AikenVersion#check}) and the SHA-256 of its binary.
+     */
+    public record CompilerRun(String where, Map<String, byte[]> before, Map<String, byte[]> after, byte[] blueprint,
+                              String compilerVersion, String compilerSha256) {}
+
+    /**
+     * {@code project}'s compilation from what a caller that ran the pinned compiler reports ({@code run}), with the checks of
+     * {@link #compile} (the shared {@link org.julclang.state.aiken.ProjectChecks}): the stdlib and the support library
+     * before and after, the blueprint's compiler and Plutus versions, the project's sources after the build (they must be
+     * the project's, nothing changed or added under {@code lib/} or {@code validators/}) and the trace level. Throws
+     * {@link AikenException} (JSC1401, JSC1403, JSC1404). The caller is the build (trusted, ADR-0026 §2): what it reports
+     * is checked as the JVM's own run is, not proven to come from a compiler.
+     */
+    public static Compilation compiled(Project project, AikenCompiler.TraceLevel level, CompilerRun run) {
+        if (!AikenResources.treeHash(project.aikenProject().sources()).equals(project.treeHash())) {
+            throw new IllegalStateException("JOUST internal error (ADR-0026 D6): the Aiken project changed after it was hashed");
+        }
+        Prepared first = project.contracts().get(0);
+        // #254 C150: the sources the caller compiled are the project assembled, before the build as after it (finish).
+        String before = treeHashOf(project, run.before());
+        if (!before.equals(project.treeHash())) {
+            throw new AikenException(AikenException.BUILD, "the Aiken project in " + run.where() + " is not the one assembled before its build"
+                    + " (tree hash " + before + ", assembled " + project.treeHash() + ")");
+        }
+        String support = org.julclang.state.aiken.ProjectChecks.before(run.where(), run.before());
+        org.julclang.state.aiken.BlueprintSnapshot snapshot;
+        try {
+            snapshot = org.julclang.state.aiken.BlueprintSnapshot.of(run.blueprint());
+        } catch (IllegalArgumentException e) {
+            throw new AikenException(AikenException.BUILD, "the blueprint aiken build wrote in " + run.where() + " is malformed: " + e.getMessage(), e);
+        }
+        var checked = org.julclang.state.aiken.ProjectChecks.after(run.where(), run.after(), support, snapshot, run.compilerVersion(),
+                run.compilerSha256(), first.validator().blueprintName(), first.holder(), level);
+        return finish(project, level, run.where(), treeHashOf(project, run.after()), checked.snapshot(), checked.record());
+    }
+
+    /**
+     * The shared end of a build of {@code project} (the JVM's and a caller's): the sources after the build ({@code tree}, their
+     * tree hash, null when unreadable) must be the project's, and the build record's trace level {@code level}.
+     */
+    private static Compilation finish(Project project, AikenCompiler.TraceLevel level, String where, String tree,
+                                      org.julclang.state.aiken.BlueprintSnapshot snapshot, BuildRecord record) {
+        if (tree == null || !tree.equals(project.treeHash())) {
+            throw new AikenException(AikenException.BUILD, "the Aiken project in " + where + " is not the one assembled after its build"
+                    + " (tree hash " + tree + ", assembled " + project.treeHash() + "): a file was changed or added while it was built");
+        }
+        if (!level.flag().equals(record.traceLevel())) {
+            throw new AikenException(AikenException.BUILD, "the Aiken project was built at the trace level " + record.traceLevel()
+                    + ", not " + level.flag());
+        }
+        // #254 C141: the blueprint names the project it was compiled from (aiken.toml's version, AikenProject.version):
+        // one of another project, even with the same validators and wire types, is never attached.
+        String version = snapshot.blueprint().projectVersion();
+        if (!project.aikenProject().version().equals(version)) {
+            throw new AikenException(AikenException.BUILD, "the blueprint in " + where + " was compiled from the project version " + version
+                    + ", not this build's " + project.aikenProject().version() + ": it is another project's");
+        }
+        // #254 C161: and by its name (aiken.toml's name, the blueprint's preamble.title).
+        String title = snapshot.blueprint().projectTitle();
+        if (!project.aikenProject().name().equals(title)) {
+            throw new AikenException(AikenException.BUILD, "the blueprint in " + where + " names the project " + title + ", not this build's "
+                    + project.aikenProject().name() + ": it is another project's");
+        }
+        return new Compilation(project, tree, level, snapshot, record);
     }
 
     /**
@@ -827,6 +968,22 @@ public final class AikenContracts {
         } catch (java.io.IOException | RuntimeException e) {
             return null;
         }
+        return treeHashOf(project, files);
+    }
+
+    /**
+     * The tree hash of the project's sources in {@code tree} (paths in the project directory): every source file of
+     * {@code project} found there, and any other file under {@code lib/} and {@code validators/}.
+     */
+    static String treeHashOf(Project project, Map<String, byte[]> tree) {
+        var files = new TreeMap<String, byte[]>();
+        for (String p : project.aikenProject().sources().keySet()) {
+            byte[] b = tree.get(p);
+            if (b != null) files.put(p, b);
+        }
+        tree.forEach((p, b) -> {
+            if (p.startsWith("lib/") || p.startsWith("validators/")) files.putIfAbsent(p, b);
+        });
         return AikenResources.treeHash(files);
     }
 
@@ -906,6 +1063,33 @@ public final class AikenContracts {
      * JSC1404); {@code build} is the build's record (compiler, stdlib, support library, trace level), whose script hash is
      * replaced by the contract's. No check of where the blueprint came from: private, behind {@link #attach} only.
      */
+    /** A bound in place of {@link ScriptHandOff#DEPLOY_LIMIT} on this thread, for tests of both sides of it (#262 C305). */
+    public static final ThreadLocal<Integer> DEPLOY_LIMIT_FOR_TESTS = new ThreadLocal<>();
+
+    /**
+     * #262 C305 (ADR-0026 r28's measured limits): a script that the runtime could never deploy is refused before anything
+     * is handed off, on both build paths (the processor's AikenBackend and the toolchain's phase two attach through here):
+     * JSC1400 with its size and the bound, measured as StateContractHandle measures it ({@link ScriptHandOff#deployedBytes},
+     * the script before its params are applied; the runtime checks the applied script again).
+     */
+    public static void deployable(String fqcn, int deployedBytes) {
+        if (overLimit(deployedBytes)) {
+            throw new AikenException(org.julclang.state.processor.gen.AikenValidatorGenerator.UNSUPPORTED, "the Aiken script of " + fqcn
+                    + " is " + deployedBytes + " bytes as deployed (before its params are applied), over the runtime's " + limit()
+                    + "-byte reference-script limit (a reference script must fit a 16 KB transaction); split the contract or drop a"
+                    + " feature, or build with onchain = julc");
+        }
+    }
+
+    private static int limit() {
+        Integer test = DEPLOY_LIMIT_FOR_TESTS.get();
+        return test != null ? test : ScriptHandOff.DEPLOY_LIMIT;
+    }
+
+    private static boolean overLimit(int deployedBytes) {
+        return deployedBytes > limit();
+    }
+
     private static Attached attachRaw(Prepared p, Blueprint blueprint, BuildRecord build) {
         String name = p.validator().blueprintName();
         Blueprint.Validator v;
@@ -915,10 +1099,16 @@ public final class AikenContracts {
             throw new AikenException(AikenException.BUILD, "the blueprint has no validator " + name + " for " + p.fqcn() + ": " + e.getMessage(), e);
         }
         AikenWireCheck.check(blueprint, name, p.generated().descriptionJson(), p.binding(), p.validator().lifecycle(), p.validator().calls(),
-                p.validator().types());
+                p.validator().types(), p.validator().generatedCtors());
+        // M4: the .jsc libraries the binding names, each with the SHA-256 of its file (coordinator, #242 C160's rule for sources).
+        var libraries = new TreeMap<String, BuildRecord.Library>();
+        for (var l : p.binding().libraries()) libraries.put(l.fqcn(), new BuildRecord.Library(l.source(), l.sha256()));
         var record = new BuildRecord(build.compilerVersion(), build.compilerSha256(), build.stdlibVersion(), build.stdlibTreeHash(),
-                build.joustVersion(), build.supportTreeHash(), build.traceLevel(), v.hash());
+                build.joustVersion(), build.supportTreeHash(), build.traceLevel(), v.hash(), libraries);
         ScriptHandOff handOff = ScriptHandOff.of(p.holder(), v);
+        // The default build is refused over the limit; the traced build (evaluation only) is reported with JSC9015.
+        boolean over = overLimit(handOff.deployedBytes());
+        if (!p.traced()) deployable(p.fqcn(), handOff.deployedBytes());
         String description;
         try {
             // The final description (#230 final pass D38, D51; review C53): this contract's, with this verified script's
@@ -927,6 +1117,13 @@ public final class AikenContracts {
         } catch (RuntimeException e) {
             throw new AikenException(AikenException.BUILD, "the description of " + p.fqcn() + " cannot take its script hash: " + e.getMessage(), e);
         }
-        return new Attached(p, handOff, record, BuildRecord.resourcePath(p.packageName(), p.name()), description);
+        var attached = new Attached(p, handOff, record, BuildRecord.resourcePath(p.packageName(), p.name()), description);
+        if (over) {
+            attached.sizeWarning = p.name() + ": the traced Aiken script is " + handOff.deployedBytes() + " bytes as deployed (before its"
+                    + " params are applied), over the runtime's " + limit() + "-byte reference-script limit: it builds for evaluation,"
+                    + " but it can never be deployed (a reference script must fit a 16 KB transaction); a default build of this size is"
+                    + " refused (JSC1400)";
+        }
+        return attached;
     }
 }

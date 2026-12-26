@@ -72,7 +72,7 @@ class AikenDepositsEvaluationTest {
         var pot = AikenBackendEndToEndTest.build("pot", true);
         assertTrue(pot.result().success(), pot.result().errors().toString());
         aikenPot = AikenEvaluationOrderTest.loadAiken(pot.result().out(), "t.aiken.PotValidator");
-        String ak = Files.readString(pot.project().resolve("validators/pot.ak"));
+        String ak = Files.readString(AikenTestSupport.validatorFile(pot.project(), "pot"));
         var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(ak);
         assertTrue(m.find());
         minAda = Long.parseLong(m.group(1));

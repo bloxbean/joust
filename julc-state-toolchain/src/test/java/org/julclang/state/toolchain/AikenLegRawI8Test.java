@@ -73,6 +73,7 @@ class AikenLegRawI8Test {
         var ownRef = new TxOutRef(new TxId(new byte[32]), BigInteger.ZERO);
         var readRef = new TxOutRef(new TxId(StateHarness.fill(32, 0x01)), BigInteger.ONE);
         PlutusData state = PlutusData.constr(0, PlutusData.integer(7));
+        // #262 C323: the own state is the spent input at the own script holding exactly one own instance token.
         var own = new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(OWN)), Optional.empty()),
                 value, new OutputDatum.OutputDatumInline(state), Optional.empty());
         var r = new TxOut(new Address(new Credential.ScriptCredential(new ScriptHash(READ)), Optional.empty()),

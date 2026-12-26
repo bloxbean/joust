@@ -86,7 +86,7 @@ class AikenBuildModesParityTest {
     void theDefaultBuild_isCompact_andNamesNoCheck() throws Exception {
         var record = BuildRecord.parse(Files.readString(built.result().out().resolve(BuildRecord.resourcePath("t.aiken", "Feed"))));
         assertEquals("compact", record.traceLevel());
-        String ak = Files.readString(built.project().resolve("validators/feed.ak"));
+        String ak = Files.readString(AikenTestSupport.validatorFile(built.project(), "feed"));
         assertFalse(ak.contains("debug.check"), ak);
     }
 
