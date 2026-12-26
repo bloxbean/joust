@@ -39,7 +39,9 @@ class AikenLegM4FourWayTest {
     /** The test classes that build the M4 contracts of examples/dsl, with the attack suites of those that have one. */
     static final List<Class<?>> CLASSES = List.of(JscV2M4PointsFourWayTest.class, JscV2M1aFourWayTest.class, JscV2M1cFourWayTest.class,
             JscV2M3a2FourWayTest.class, JscV2M3a3FourWayTest.class, JscV2M3MatrixTest.class, JscV2LibraryFiveWayTest.class,
-            JscV2M2cFourWayTest.class, JscV2M3a2AttackTest.class, JscV2M3a3AttackTest.class, JscV2M4BurnLegTest.class);
+            JscV2M2cFourWayTest.class, JscV2M3a2AttackTest.class, JscV2M3a3AttackTest.class, JscV2M4BurnLegTest.class,
+            // #262 r12: the vectors the M4 mutation run's groups are killed on (ADR-0026 D10 on M4).
+            JscV2M4KillVectorsTest.class);
 
     /** Whether the four-way run below ran (rule 8's results are its by-products). */
     static volatile boolean ran;

@@ -5,5 +5,7 @@ m1m2	default	negative-quantity contexts	0
 m3	default	negative-quantity contexts	12
 m3	traced	negative-quantity contexts	12
 m1m2	traced	negative-quantity contexts	0
-m4	default	negative-quantity contexts	0
-m4	traced	negative-quantity contexts	0
+# #262 r12 (ADR-0026 D10 on M4): M4's are the burns of its destroys of a state or object holding a negative balance (the
+# #pay pairs' vectors, JscV2M4KillVectorsTest and the refused calls' proposals): the burn arm accepts, the spend refuses.
+m4	default	negative-quantity contexts	8
+m4	traced	negative-quantity contexts	8

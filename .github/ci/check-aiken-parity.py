@@ -36,6 +36,11 @@ skipped; every contract row has contexts and no mismatch; rule 8's line (RULE 8 
 untranslated edit, its totals line no acceptance by Aiken alone (M3) or no problem (M4), and no problem line is printed;
 the native pass's tests passed with none failed, aborted or skipped, and its total line has evaluations and no mismatch.
 
+With --m4-mutants --traced (#262 r12, ADR-0026 D10 on M4; --traced is required: the traced run is M4's D10 gate, as for
+M2, since trace kills count only in a traced run): `:examples:dsl-aiken:aikenMutantsM4`'s report has its one case
+run and passed, in scope M4 alone; the mutation summary and the D10 line hold as above; the four-way baseline reached
+every M4 contract; and every M4 contract and bigmap.ak has a row whose mutants are all killed or listed equivalent.
+
 With --milestone-exit (F22): no pending list (`d10-pending*.txt`, anywhere but build and node_modules) has an entry.
 
     check-aiken-parity.py [--traced] [--no-mutants] [--m2 | --m1] [--root DIR]
@@ -44,6 +49,7 @@ With --milestone-exit (F22): no pending list (`d10-pending*.txt`, anywhere but b
     check-aiken-parity.py --leg [--root DIR]
     check-aiken-parity.py --five-way [--root DIR]
     check-aiken-parity.py --m3 | --m4 [--traced] [--root DIR]
+    check-aiken-parity.py --m4-mutants --traced [--root DIR]   (:examples:dsl-aiken:aikenMutantsM4, the traced run)
 
 Its tests: scripts/test/aiken_parity_test.py.
 """
@@ -124,6 +130,91 @@ D10 = re.compile(r'\[aiken mutants\] D10: (\d+) killed by a verdict, (\d+) by a 
                  r' unit test alone \(F21 boundary\); (\d+) group mutants, (\d+) killed by a verdict')
 D10_PROBLEM = re.compile(r'D10 PROBLEM: (.*)')
 SCOPE = re.compile(r'\[aiken mutants\] scope: (M1\+M2|M1)\b')
+# #262 r12 (ADR-0026 D10 on M4): the M4 run's scope line, and its rows (one per M4 contract and support module).
+M4_SCOPE = re.compile(r'\[aiken mutants\] scope: (M4), (\d+) contracts \((\d+) on the toolchain\'s four-way tests\), (\d+) support modules')
+M4_ROW = re.compile(r'^\s*\[aiken mutants\] M4 row (\S+): (\d+) mutants, (\d+) killed \((\d+) by a verdict, (\d+) by a trace, (\d+) by a unit'
+                    r' test\), (\d+) equivalent, (\d+) of an exempt kind, (\d+) did not compile\s*$', re.M)
+M4_CONTRACTS = ('Points', 'Token', 'Ledger', 'Shelf', 'Bounds', 'Locker', 'Safes', 'Armory', 'MapInbox', 'MapVotes', 'Shop')
+M4_SUPPORT = ('bigmap.ak',)
+M4_RESULTS = 'examples/dsl-aiken/build/test-results/aikenMutantsM4'
+# #262 r12 (ruling 1): identity mutants. Each unmutated script's hashes, both builds (the run's -t compact; -t silent).
+M4_UNMUTATED = re.compile(r'^\s*\[aiken mutants\] unmutated script (\w+): compact ([0-9a-f]{56}) silent ([0-9a-f]{56})\s*$', re.M)
+# A mutant not made because its scripts are byte-identical to the unmutated ones: the hashes (joined with '+'), its row and
+# point, then per contract (tab-separated) both builds' mutant and unmutated hashes. Any line with the prefix must match.
+M4_IDENTITY_START = re.compile(r'^\s*\[aiken mutants\] not made: identical script', re.M)
+M4_IDENTITY = re.compile(r'^\s*\[aiken mutants\] not made: identical script ([0-9a-f+]+): (\S+) ([^\t\n]+)((?:\t[^\t\n]+)+)\s*$')
+M4_IDENTITY_PART = re.compile(r'^(\w+) compact ([0-9a-f]{56}) unmutated ([0-9a-f]{56}) silent ([0-9a-f]{56}) unmutated ([0-9a-f]{56})$')
+M4_IDENTITY_COUNT = re.compile(r'^\s*\[aiken mutants\] (\d+) identical scripts, not counted as mutants', re.M)
+M4_OUTCOME = re.compile(r'^\s*\[aiken mutants\]\s+outcome [a-z ]+: (.+)$', re.M)
+
+
+def check_identities(out):
+    """#262 r12 (ruling 1): the M4 run's identity lines. Each names a real point (a row of the run, the point its row's, never
+    also run as a mutant, once), and is backed by the hashes: for each contract, the mutant's hash equals the unmutated one in
+    both builds, the unmutated ones are the run's own (its 'unmutated script' lines), and the leading hash is the mutant's.
+    The count line equals the lines. Returns (problems, identities: {point: row})."""
+    problems = []
+    unmutated = {m.group(1): (m.group(2), m.group(3)) for m in M4_UNMUTATED.finditer(out)}
+    rows = {r.group(1) for r in M4_ROW.finditer(out)}
+    outcomes = [o.group(1) for o in M4_OUTCOME.finditer(out)]
+    identities = {}
+    starts = [m.start() for m in M4_IDENTITY_START.finditer(out)]
+    for start in starts:
+        line = out[start:].split('\n', 1)[0]
+        m = M4_IDENTITY.match(line)
+        if not m:
+            problems.append(f"M4 mutants: a malformed identity line: {line.strip()[:200]}")
+            continue
+        heads, row, point, rest = m.group(1), m.group(2), m.group(3), m.group(4)
+        if row not in rows or not (row in M4_CONTRACTS or row.endswith('.ak')):
+            problems.append(f"M4 mutants: an identity line names no row of the run: {row} {point}")
+            continue
+        own = point.startswith(row + ' ') if row in M4_CONTRACTS else point.startswith(row[:-len('.ak')] + '.')
+        if not own:
+            problems.append(f"M4 mutants: an identity line names no point of its row {row}: {point}")
+            continue
+        if point in identities:
+            problems.append(f"M4 mutants: the identity of {point} twice")
+        if any(o == point or o.startswith(point + ' on ') or o.startswith(point + ';') for o in outcomes):
+            problems.append(f"M4 mutants: {point} is both an identity and a mutant run")
+        parts = rest.split('\t')[1:]
+        mutant_hashes = []
+        contracts = []
+        for part in parts:
+            pm = M4_IDENTITY_PART.match(part.strip())
+            if not pm:
+                problems.append(f"M4 mutants: a malformed identity part of {point}: {part.strip()[:160]}")
+                mutant_hashes = None
+                break
+            c, mc, uc, ms, us = pm.groups()
+            contracts.append(c)
+            mutant_hashes.append(mc)
+            if mc != uc or ms != us:
+                problems.append(f"M4 mutants: {point} is listed as an identity, but its script on {c} differs"
+                                f" (compact {mc} vs {uc}, silent {ms} vs {us})")
+            if c not in unmutated:
+                problems.append(f"M4 mutants: {point}: {c} has no unmutated script line")
+            elif unmutated[c] != (uc, us):
+                problems.append(f"M4 mutants: {point}: the unmutated hashes of {c} are not the run's ({uc}, {us} vs {unmutated[c]})")
+        if mutant_hashes is None:
+            continue
+        if not parts:
+            problems.append(f"M4 mutants: the identity of {point} names no contract")
+        if row in M4_CONTRACTS and contracts != [row]:
+            problems.append(f"M4 mutants: the identity of {point} (row {row}) is over {contracts}, not its contract alone")
+        if heads != '+'.join(mutant_hashes):
+            problems.append(f"M4 mutants: the identity of {point}: its hash {heads} is not its scripts' ({'+'.join(mutant_hashes)})")
+        identities[point] = row
+    counts = M4_IDENTITY_COUNT.findall(out)
+    if len(counts) != 1:
+        problems.append(f"M4 mutants: {len(counts)} identity count lines (one expected)")
+    elif int(counts[0]) != len(starts):
+        problems.append(f"M4 mutants: {counts[0]} identical scripts counted, {len(starts)} identity lines")
+    missing = sorted(c for c in M4_CONTRACTS if c not in unmutated)
+    if missing:
+        problems.append(f"M4 mutants: no unmutated script line for {missing}")
+    return problems, identities
+
 # #245 r7 C232: the mutation test, and in the M1-only run (no -Pjoust.aiken.mutantsM2) the only tests that may skip: the
 # two that check what only the M2 corpus reaches (each assumes M2).
 MUTATION_TEST = 'org.julclang.state.examples.dsl.AikenMutationTest'
@@ -301,6 +392,68 @@ def check_non_injective(root, out, traced):
     return problems, f"{len(rows)} non-injective contexts no base ({len(set(rows) & pinned)} pinned)"
 
 
+def check_mutation(root, out):
+    """The mutation run's summary, its D10 line and its problems (shared by examples:dsl-aiken's test run and, #262 r12, the
+    M4 run): exactly one complete summary that adds up, every survivor equivalent (or a deferred pin), none that did not
+    compile, no broken run, no untranslated context, the non-injective line once, the baseline's untranslated line once and
+    zero; the D10 line, every group killed by a verdict, no D10 problem. Returns (problems, the summary's text)."""
+    problems, summary = [], ''
+    m = MUTATION.search(out)
+    # #253 r5 C198: exactly one summary, complete (a second line, good or bad, is refused, as the five-way's is).
+    starts, whole = len(MUTATION_START.findall(out)), len(MUTATION.findall(out))
+    if not m:
+        problems.append("the mutation summary is malformed or truncated" if MUTATION_START.search(out) else "the mutation summary is missing")
+    elif starts != 1 or whole != 1:
+        problems.append(f"mutants: {starts} mutation summaries ({whole} complete), not one")
+    else:
+        n, killed, survived, equivalent = (int(m.group(i)) for i in range(1, 5))
+        deferred, unexplained = int(m.group(5) or 0), int(m.group(6) or 0)
+        stillborn, broken = int(m.group(7)), int(m.group(8))
+        summary += f"; mutants: {n}, {killed} killed, {survived} survived ({equivalent} equivalent" \
+            + (f", {deferred} deferred to aikenLegM3NativeTest" if m.group(5) else "") + f"), {stillborn} did not compile"
+        if n == 0:
+            problems.append("no mutant")
+        if killed + survived + stillborn != n:
+            problems.append(f"mutants: {killed} killed + {survived} survived + {stillborn} did not compile != {n}")
+        if survived != equivalent + deferred or unexplained:
+            problems.append(f"mutants: {survived - equivalent - deferred} survivors not listed as equivalent or deferred"
+                            + (f" ({unexplained} unexplained)" if unexplained else ""))
+        problems += check_deferred(root, out, deferred)
+        if stillborn:
+            problems.append(f"mutants: {stillborn} did not compile")
+        if broken:
+            problems.append(f"mutants: {broken} broken runs")
+        problems += check_untranslated(out, 'mutants')
+        # #253 r7 C338 (b'): the mutant runs' skipped contexts no rule-8 base, on their own line, exactly once.
+        skipped_ni = MUTANT_NON_INJECTIVE.findall(out)
+        if len(skipped_ni) != 1:
+            problems.append(f"mutants: {len(skipped_ni)} non-injective lines ([aiken mutants] non-injective bases:), not one")
+        else:
+            summary += f"; mutants: {skipped_ni[0]} non-injective contexts skipped"
+        # #234 r12 C191: the mutation baseline's own skips, gated before any mutant ran, are in the report too.
+        # #234 r13 C195: exactly one baseline summary (a second could hide the first's skips, or carry its own).
+        bases = BASELINE_UNTRANSLATED.findall(out)
+        if not bases:
+            problems.append("mutants: the baseline's untranslated line is missing ([aiken mutants] baseline untranslated:)")
+        elif len(bases) > 1:
+            problems.append(f"mutants: {len(bases)} baseline untranslated lines, not one ({', '.join(bases)} contexts)")
+        for n in bases:
+            if int(n):
+                problems.append(f"mutants: {n} contexts the unmutated baseline could not compare")
+    d10 = D10.search(out)
+    if not d10:
+        problems.append("the D10 line is missing (kills by verdict and by trace, group mutants)")
+    else:
+        verdicts, traces, boundary, groups, groups_killed = (int(d10.group(i)) for i in range(1, 6))
+        summary += (f"; D10: {verdicts} verdict kills, {traces} trace kills, {boundary} unit-test kills, {groups_killed} of {groups}"
+                    " group mutants killed by a verdict")
+        if groups_killed != groups:
+            problems.append(f"D10: {groups - groups_killed} group mutants not killed by a verdict")
+    for p in D10_PROBLEM.finditer(out):
+        problems.append("D10: " + p.group(1).strip())
+    return problems, summary
+
+
 def check_parity(root, traced=False, mutants=True, m2=False, m1=False):
     """The problems of examples:dsl-aiken's run, and a one-line summary. With m1 (#245 r7 C232), the M1 mutants alone: the
     mutation test ran and passed in scope M1, and only the M2-only checks (M1_MAY_SKIP) skipped."""
@@ -362,59 +515,9 @@ def check_parity(root, traced=False, mutants=True, m2=False, m1=False):
         if int(r9.group(1)) == 0 or int(r9.group(3)):
             problems.append(f"rule 9: {r9.group(1)} reader sites, {r9.group(3)} problems")
     if mutants:
-        m = MUTATION.search(out)
-        # #253 r5 C198: exactly one summary, complete (a second line, good or bad, is refused, as the five-way's is).
-        starts, whole = len(MUTATION_START.findall(out)), len(MUTATION.findall(out))
-        if not m:
-            problems.append("the mutation summary is malformed or truncated" if MUTATION_START.search(out) else "the mutation summary is missing")
-        elif starts != 1 or whole != 1:
-            problems.append(f"mutants: {starts} mutation summaries ({whole} complete), not one")
-        else:
-            n, killed, survived, equivalent = (int(m.group(i)) for i in range(1, 5))
-            deferred, unexplained = int(m.group(5) or 0), int(m.group(6) or 0)
-            stillborn, broken = int(m.group(7)), int(m.group(8))
-            summary += f"; mutants: {n}, {killed} killed, {survived} survived ({equivalent} equivalent" \
-                + (f", {deferred} deferred to aikenLegM3NativeTest" if m.group(5) else "") + f"), {stillborn} did not compile"
-            if n == 0:
-                problems.append("no mutant")
-            if killed + survived + stillborn != n:
-                problems.append(f"mutants: {killed} killed + {survived} survived + {stillborn} did not compile != {n}")
-            if survived != equivalent + deferred or unexplained:
-                problems.append(f"mutants: {survived - equivalent - deferred} survivors not listed as equivalent or deferred"
-                                + (f" ({unexplained} unexplained)" if unexplained else ""))
-            problems += check_deferred(root, out, deferred)
-            if stillborn:
-                problems.append(f"mutants: {stillborn} did not compile")
-            if broken:
-                problems.append(f"mutants: {broken} broken runs")
-            problems += check_untranslated(out, 'mutants')
-            # #253 r7 C338 (b'): the mutant runs' skipped contexts no rule-8 base, on their own line, exactly once.
-            skipped_ni = MUTANT_NON_INJECTIVE.findall(out)
-            if len(skipped_ni) != 1:
-                problems.append(f"mutants: {len(skipped_ni)} non-injective lines ([aiken mutants] non-injective bases:), not one")
-            else:
-                summary += f"; mutants: {skipped_ni[0]} non-injective contexts skipped"
-            # #234 r12 C191: the mutation baseline's own skips, gated before any mutant ran, are in the report too.
-            # #234 r13 C195: exactly one baseline summary (a second could hide the first's skips, or carry its own).
-            bases = BASELINE_UNTRANSLATED.findall(out)
-            if not bases:
-                problems.append("mutants: the baseline's untranslated line is missing ([aiken mutants] baseline untranslated:)")
-            elif len(bases) > 1:
-                problems.append(f"mutants: {len(bases)} baseline untranslated lines, not one ({', '.join(bases)} contexts)")
-            for n in bases:
-                if int(n):
-                    problems.append(f"mutants: {n} contexts the unmutated baseline could not compare")
-        d10 = D10.search(out)
-        if not d10:
-            problems.append("the D10 line is missing (kills by verdict and by trace, group mutants)")
-        else:
-            verdicts, traces, boundary, groups, groups_killed = (int(d10.group(i)) for i in range(1, 6))
-            summary += (f"; D10: {verdicts} verdict kills, {traces} trace kills, {boundary} unit-test kills, {groups_killed} of {groups}"
-                        " group mutants killed by a verdict")
-            if groups_killed != groups:
-                problems.append(f"D10: {groups - groups_killed} group mutants not killed by a verdict")
-        for p in D10_PROBLEM.finditer(out):
-            problems.append("D10: " + p.group(1).strip())
+        mp, ms = check_mutation(root, out)
+        problems += mp
+        summary += ms
         scope = SCOPE.search(out)
         # #245 r7 C232: the mutation test itself ran and passed (an assumption may skip it: -PaikenMutants=false).
         state = testcases(os.path.join(root, 'examples/dsl-aiken/build/test-results/test'), MUTATION_TEST).get(MUTATION_CASE)
@@ -436,6 +539,85 @@ def check_parity(root, traced=False, mutants=True, m2=False, m1=False):
             if base and unreached:
                 problems.append(f"M2 contracts with no four-way test or evaluation for their mutants: {unreached}")
             summary += f"; M2: {len(M2_CONTRACTS) - len(unreached) if base else 0} of {len(M2_CONTRACTS)} contracts reached"
+    return problems, summary
+
+
+def check_m4_mutants(root):
+    """#262 r12 (ADR-0026 D10 on M4): the run of `:examples:dsl-aiken:aikenMutantsM4` (the M4 contracts, on the M4 leg's
+    four-way tests, and bigmap.ak). Its report holds AikenMutationTest's one case, run and passed, in scope M4 alone (11
+    contracts, every one on the four-way tests, one support module); the mutation summary and D10 line hold as for the M1/M2
+    run (check_mutation: no mutant, an unexplained survivor, one that did not compile, a broken run, a stale entry, a group
+    not killed each fail); the four-way baseline reached every M4 contract; and every contract and support module has its
+    row, with mutants, all of them killed or listed equivalent, none that did not compile. The traced run is the gate (as
+    for M2): trace kills count only in a traced run (AikenLeg's TRACES), so a default build's run fails D10 wherever a
+    kind's only kill is a trace kill, while its verdict kills equal the traced run's (#262 r12: 372 verdict outcomes and
+    108 group confirmations, identical). main refuses --m4-mutants without --traced."""
+    directory = os.path.join(root, M4_RESULTS)
+    try:
+        s = suites(directory)
+    except ValueError as e:
+        return [str(e)], "M4 mutants: ambiguous reports"
+    if not s:
+        return [f"M4 mutants: no report in {M4_RESULTS}"], "M4 mutants: no report"
+    problems = []
+    others = sorted(simple(c) for c in s if c != MUTATION_TEST)
+    if others:
+        problems.append(f"M4 mutants: other classes in the report: {others}")
+    state = testcases(directory, MUTATION_TEST).get(MUTATION_CASE)
+    if state != 'ran':
+        problems.append(f"M4 mutants: AikenMutationTest.{MUTATION_CASE} did not run and pass ({state or 'not reported'})")
+    tests, failed, skipped, out = s.get(MUTATION_TEST, (0, 0, [], ''))
+    if tests != 1 or failed or skipped:
+        problems.append(f"M4 mutants: {tests} tests, {failed} failed, {len(skipped)} skipped (one case expected, run and passed)")
+    scopes = M4_SCOPE.findall(out)
+    if len(scopes) != 1 or SCOPE.search(out):
+        problems.append(f"M4 mutants: the M4 scope did not run alone ({len(scopes)} 'scope: M4' lines"
+                        + (", an M1/M2 scope line" if SCOPE.search(out) else "") + ")")
+    else:
+        _, contracts, leg, modules = scopes[0]
+        if int(contracts) != len(M4_CONTRACTS) or int(leg) != len(M4_CONTRACTS) or int(modules) != len(M4_SUPPORT):
+            problems.append(f"M4 mutants: scope {contracts} contracts ({leg} on the four-way tests), {modules} support modules;"
+                            f" expected {len(M4_CONTRACTS)}, {len(M4_CONTRACTS)} and {len(M4_SUPPORT)}")
+    if '(traced validators' not in out:
+        problems.append("M4 mutants: not the traced build (-Pjoust.traces): the traced run is M4's D10 gate")
+    mp, ms = check_mutation(root, out)
+    problems += ["M4 " + p for p in mp]
+    ip, identities = check_identities(out)
+    problems += ip
+    base = BASELINE.search(out)
+    rows = {r.group(1): (int(r.group(2)), int(r.group(3))) for r in BASELINE_ROW.finditer(base.group(1))} if base else {}
+    if not base:
+        problems.append("M4 mutants: the four-way baseline is missing")
+    unreached = sorted(c for c in M4_CONTRACTS if rows.get(c, (0, 0))[0] == 0 or rows.get(c, (0, 0))[1] == 0)
+    if base and unreached:
+        problems.append(f"M4 mutants: contracts with no four-way test or evaluation for their mutants: {unreached}")
+    found = {}
+    for r in M4_ROW.finditer(out):
+        if r.group(1) in found:
+            problems.append(f"M4 mutants: the row of {r.group(1)} twice")
+        found[r.group(1)] = tuple(int(r.group(i)) for i in range(2, 10))
+    # The cited mutants of the M1/M2 modules (an M4 entry's citation or group member) have rows of their own module.
+    cited = sorted(k for k in found if k.endswith('.ak') and k not in M4_SUPPORT)
+    for name in M4_CONTRACTS + M4_SUPPORT + tuple(cited):
+        if name not in found:
+            problems.append(f"M4 mutants: no row for {name}")
+            continue
+        n, killed, verdict, trace, boundary, equivalent, _exempt, stillborn = found[name]
+        if n == 0:
+            problems.append(f"M4 mutants: {name}: no mutant")
+        if killed != verdict + trace + boundary:
+            problems.append(f"M4 mutants: {name}: {killed} killed != {verdict} + {trace} + {boundary}")
+        if killed + equivalent != n:
+            problems.append(f"M4 mutants: {name}: {n - killed - equivalent} of {n} mutants neither killed nor listed equivalent")
+        if stillborn:
+            problems.append(f"M4 mutants: {name}: {stillborn} did not compile")
+    extra = sorted(set(found) - set(M4_CONTRACTS) - set(M4_SUPPORT) - set(cited))
+    if extra:
+        problems.append(f"M4 mutants: rows outside M4: {extra}")
+    summary = ("M4 mutants (traced): " + ms.lstrip('; ')
+               + f"; {len(M4_CONTRACTS) - len(unreached) if base else 0} of {len(M4_CONTRACTS)} contracts reached; rows: "
+               + ", ".join(f"{k} {v[1]}/{v[0]} killed, {v[5]} equivalent" for k, v in found.items())
+               + f"; {len(identities)} identical scripts not counted")
     return problems, summary
 
 
@@ -1033,6 +1215,12 @@ def main(argv):
             root, 'julc-state-toolchain/build/test-results/aikenLegM3NativeTest')
         descriptions = argv[argv.index('--descriptions') + 1] if '--descriptions' in argv else os.path.join(root, M3_DESCRIPTIONS)
         problems, summary = check_m3_native(d, descriptions)
+    elif '--m4-mutants' in argv:
+        if '--traced' not in argv:
+            print("::error::--m4-mutants needs --traced: the traced run is M4's D10 gate (trace kills count only in a traced"
+                  " run; a default run's verdict kills equal the traced run's), as for M2")
+            return 1
+        problems, summary = check_m4_mutants(root)
     elif '--m3' in argv or '--m4' in argv:
         problems, summary = check_milestone(root, 'm3' if '--m3' in argv else 'm4', traced='--traced' in argv)
     else:

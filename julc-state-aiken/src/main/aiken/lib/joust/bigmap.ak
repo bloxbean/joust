@@ -672,3 +672,24 @@ test stored_is_the_root_only() {
     [builtin.b_data(root1), builtin.list_data([]), builtin.list_data([])],
   )
 }
+
+// #262 r12 (ADR-0026 D10 on M4): the boundary vectors of the conjuncts no M4 validator reaches (D10's M4 exemptions).
+
+test get_answers_otherwise_on_a_miss() {
+  let m = put(empty(), k1, #"01")
+  get(m, k2, #"ff") == #"ff" && get(m, k1, #"ff") == #"01"
+}
+
+test get_option_int_answers_none_on_a_miss() {
+  let m = set_int(empty(), k1, 5)
+  get_option_int(m, k2) == None && get_option_int(m, k1) == Some(5)
+}
+
+test is_empty_is_false_after_a_write() {
+  !is_empty(put(empty(), k1, #"01")) && !is_empty(remove(empty(), k1))
+}
+
+test commit_refuses_a_map_of_another_root() fail {
+  let c = claim(policy, owner(), 0, root1, [], [], #"02")
+  commit(root1, MerkleMap { root: #"03", reads: [], writes: [] }, c) == #"02" || True
+}

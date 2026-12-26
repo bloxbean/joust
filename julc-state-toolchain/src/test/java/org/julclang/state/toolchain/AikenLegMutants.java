@@ -82,10 +82,34 @@ public final class AikenLegMutants {
         };
     }
 
+    /** The four-way classes whose tests are the scenarios: M4's in a JVM with the M4 legs on (#262 r12), else M2's. */
+    static List<Class<?>> classes() {
+        return AikenLeg.onM4() ? AikenLegM4FourWayTest.CLASSES : AikenLegFourWayTest.CLASSES;
+    }
+
+    /**
+     * The exclusions of this JVM's run: {@link #INAPPLICABLE}; in an M4 run (#262 r12) those of its entries whose class the
+     * run selects, and {@link #INAPPLICABLE_M4}.
+     */
+    static Set<String> inapplicable() {
+        if (!AikenLeg.onM4()) return INAPPLICABLE;
+        var all = new TreeSet<String>();
+        for (String x : INAPPLICABLE) {
+            String cls = x.substring(0, x.indexOf('#'));
+            if (classes().stream().anyMatch(c -> c.getSimpleName().equals(cls))) all.add(x);
+        }
+        all.addAll(INAPPLICABLE_M4);
+        return all;
+    }
+
     public static void main(String[] args) throws Exception {
         Path in = Path.of(args[0]), out = Path.of(args[1]);
         int threads = Integer.parseInt(args[2]);
-        if (!AikenLeg.on()) throw new IllegalStateException("joust.aiken.leg.classes is not set");
+        // #262 r12: the M4 contracts' mutants run on the M4 legs (joust.aiken.leg.m4classes: AikenLegM4FourWayTest's classes,
+        // the M3c observer); the M2 contracts' on the M1/M2 leg (joust.aiken.leg.classes). Never both in one JVM.
+        if (AikenLeg.on() == AikenLeg.onM4()) {
+            throw new IllegalStateException("exactly one of joust.aiken.leg.classes (M2) and joust.aiken.leg.m4classes (M4) must be set");
+        }
         // The mutation run's one harness option (FourWay.MUTATION_RUN): a negative payout gets no output, so the validators,
         // not the ledger rule, decide a mutant's would-be transaction that pays one; the baseline runs with it too.
         FourWay.MUTATION_RUN = true;
@@ -97,7 +121,7 @@ public final class AikenLegMutants {
             var byContract = new TreeMap<String, Set<String>>();
             var baseline = new AikenLeg.Mutant(Map.of());
             var passed = ConcurrentHashMap.<String>newKeySet();
-            var failures = runStructured(AikenLegFourWayTest.CLASSES.stream().map(DiscoverySelectors::selectClass).map(s -> (DiscoverySelector) s).toList(),
+            var failures = runStructured(classes().stream().map(DiscoverySelectors::selectClass).map(s -> (DiscoverySelector) s).toList(),
                     baseline, byContract, passed);
             ObjectNode b = JSON.createObjectNode().put("id", "#baseline");
             var tests = b.putObject("tests");
@@ -110,9 +134,9 @@ public final class AikenLegMutants {
             // tests intentionally inapplicable here (the JavaScript leg's) are excluded before discovery (run's filter).
             baselineBroken(failures).forEach(broken::add);
             // #245 r3 C112: reconciled against the applicable method inventory before any mutant runs.
-            inventoryProblems(AikenLegFourWayTest.CLASSES, passed).forEach(x -> broken.add("baseline inventory: " + x));
-            for (String x : INAPPLICABLE) {
-                if (AikenLegFourWayTest.CLASSES.stream().noneMatch(c -> c.getSimpleName().equals(x.substring(0, x.indexOf('#'))))) {
+            inventoryProblems(classes(), passed).forEach(x -> broken.add("baseline inventory: " + x));
+            for (String x : inapplicable()) {
+                if (classes().stream().noneMatch(c -> c.getSimpleName().equals(x.substring(0, x.indexOf('#'))))) {
                     broken.add("baseline inventory: an exclusion of a class the run does not select: " + x);
                 }
             }
@@ -296,6 +320,15 @@ public final class AikenLegMutants {
             "JscV2M2bFourWayTest#fiveWay_theJavaScriptInterpreterAgrees",
             "JscV2M1eR2BuildTest#elseIfChains_onAllFourLegs");
 
+    /**
+     * #262 r12: the M4 run's own exclusions beyond {@link #INAPPLICABLE} (its classes are AikenLegM4FourWayTest's), each by
+     * exact class and method, as INAPPLICABLE's.
+     */
+    static final Set<String> INAPPLICABLE_M4 = Set.of(
+            // The JavaScript leg's check of Shop and its fees.jsc library (JsLeg: the .jsc interpreter's calls), as
+            // INAPPLICABLE's fiveWay_theJavaScriptInterpreterAgrees entries: a mutant changes no JavaScript.
+            "JscV2LibraryFiveWayTest#fiveWay_theJavaScriptInterpreterAgrees");
+
     /** A method source as {@code SimpleName#method} (a nested class by its own simple name). */
     static String methodKey(org.junit.platform.engine.support.descriptor.MethodSource ms) {
         String c = ms.getClassName();
@@ -315,13 +348,13 @@ public final class AikenLegMutants {
                 if (!m.isAnnotationPresent(org.junit.jupiter.api.Test.class)) continue;
                 String key = c.getSimpleName() + "#" + m.getName();
                 all.add(key);
-                if (!INAPPLICABLE.contains(key)) expected.add(key);
+                if (!inapplicable().contains(key)) expected.add(key);
             }
         }
         var problems = new ArrayList<String>();
         var names = new TreeSet<String>();
         for (Class<?> c : classes) names.add(c.getSimpleName());
-        for (String x : new TreeSet<>(INAPPLICABLE)) {
+        for (String x : new TreeSet<>(inapplicable())) {
             if (names.contains(x.substring(0, x.indexOf('#'))) && !all.contains(x)) problems.add("an exclusion naming no test method: " + x);
         }
         for (String x : expected) if (!passed.contains(x)) problems.add("an applicable test that did not pass: " + x);
@@ -337,7 +370,7 @@ public final class AikenLegMutants {
         LauncherDiscoveryRequest request = LauncherDiscoveryRequestBuilder.request().selectors(selectors)
                 .filters((org.junit.platform.launcher.PostDiscoveryFilter) d -> org.junit.platform.engine.FilterResult.includedIf(
                         !(d.getSource().orElse(null) instanceof org.junit.platform.engine.support.descriptor.MethodSource ms
-                                && INAPPLICABLE.contains(methodKey(ms)))))
+                                && inapplicable().contains(methodKey(ms)))))
                 .configurationParameter("junit.jupiter.execution.timeout.mode", "disabled").build();
         var summary = new SummaryGeneratingListener();
         Map<String, Set<String>> seen = new ConcurrentHashMap<>();

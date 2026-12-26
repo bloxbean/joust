@@ -12,7 +12,7 @@ import static org.julclang.state.examples.dsl.D10.Exempt.*;
 final class D10Lists {
     private D10Lists() {}
 
-    static final List<D10.Equivalent> EQUIVALENT = List.of(
+    static final List<D10.Equivalent> EQUIVALENT = D10ListsM4.with(D10ListsM4.EQUIVALENT, List.of(
             // #253 (r5, coordinator's decision): the pinned M3-only mutants M1 reaches only under a literal False.
             new D10.Equivalent("instance.is_staked_state_address: ledger.credential_is_script(credential)", "M2",
                     "compiled in but dead on Coins and Dex (the only M1/M2 contracts reaching it): AikenValidatorGenerator.byActionArm (julc-state-processor/.../gen/AikenValidatorGenerator.java:2744-2745) passes bool(c.stakeSelf()), the literal False, to effects.by_action, which forwards it to instance.is_state_address_of, whose `if staked` arm is is_staked_state_address's one call; so no context reaches the mutated conjunct, and no group can exist (nothing masks it: it never runs). The run re-proves this (AikenMutationTest.deadUnderLiteralFalse, by LiteralFalseProof, #253 r10 C367): every .ak file of the kept project, anywhere but build/ (env/ included), is a pinned one, aiken.toml and aiken.lock are the pinned ones, and build/packages holds only the pinned packages.toml and the vendored stdlib by its tree hash (#253 r11 C380, r12 C381); every occurrence of a name that can reach the target, in any top-level region (constants, code after the tests marker, types.ak included; comments and literals aside), is a reference, with no scope resolved; the support library's sites are exactly the pinned, reviewed ones, by digest (by_action forwards its staked flag to is_state_address_of, whose if-staked arm is the target's one call); only Coins and Dex have a site, and each occurrence there is effects.by_action(..., False), effects.mint_matches(...) or the file's own function (its own because no use in any file names a validator module: Aiken allows one validator module to import another, so the guard fails the proof when one does); both analyses' callers are exactly Coins and Dex, and no other M1 script changes (#253 r5 C193, V619). A True there, a new site, a changed site or another reaching contract voids the entry and fails the gate. Killed on StakedMint / M3 native: a verdict on StakedMint's ByAction mint (forge, melt: effects.by_action(..., True)), the staked state input moved off its staked state address (julc-state-toolchain's aikenLegM3NativeTest asserts it, AikenLeg.PINNED_M3_MUTANTS); confirmed under rule 7 by Fable at #253 r12 (6f882211, all three conjuncts), a confirmation that assumes the pinned stdlib, which the proof enforces since r12 C381 (and each mutant's build checks too)",
@@ -373,9 +373,9 @@ final class D10Lists {
                     List.of("bound:java:org.julclang.state.aiken.AikenDecodeBoundaryTest#aHandlersTypedRedeemer_isDecodedInFull_beforeItsBodyRuns", "bound:AikenMutationTest.typedOnlyAddressHelpers_takeOnlyDecodedInputs")),
             new D10.Equivalent("address.address_from_data: expect credential_ok(pay)", "M2",
                     "address_from_data's payment credential is credential_from_data's result, which has constructor 0 or 1 and a 28-byte hash, so credential_ok(pay) holds whenever it is reached: the expect only orders the payment part's refusal before the staking part's (#236 C4). Dead with the check that makes it dead: group addr-pay27-Inbox (an Inbox memo whose reply has a 27-byte payment hash is refused by each alone and accepted with both gone)",
-                    List.of("group:addr-pay27-Inbox")));
+                    List.of("group:addr-pay27-Inbox"))));
 
-    static final List<D10.Exemption> EXEMPT = List.of(
+    static final List<D10.Exemption> EXEMPT = D10ListsM4.with(D10ListsM4.EXEMPT, List.of(
             new D10.Exemption("#read", "M2", REDECODE,
                     "each #read check is followed by the generated decoder, which refuses the same read state with the identical key: no transaction separates them by verdict (Tipper and Kiosk: a same-key vector each, recorded by the run); StashReader's check answers True or fails, so it never refuses with its key: its equivalent names it individually under ADR-0026 r23, with the recorded vector on which it fails itself and both validators refuse untraced",
                     "java:org.julclang.state.toolchain.JscV2M2cHostileInputTest#readStates_ofAnotherShape_areRefusedByTheValidator"),
@@ -568,9 +568,9 @@ final class D10Lists {
                     "check: Aiken's compiler decode of the expected read state (no source line: no mutant removes it)"),
             new D10.Exemption("address.address_from_data: expect credential_ok(pay)", "M2", DEAD,
                     "address_from_data's payment credential is credential_from_data's result, which has constructor 0 or 1 and a 28-byte hash, so credential_ok(pay) holds whenever it is reached: the expect only orders the payment part's refusal before the staking part's (#236 C4). Dead with the check that makes it dead: group addr-pay27-Inbox (an Inbox memo whose reply has a 27-byte payment hash is refused by each alone and accepted with both gone)",
-                    "java:org.julclang.state.toolchain.JscV2M2cHostileInputTest#inboxMemos_everyDecoderBranch_refusedByTheTransitionProgramAndTheValidator"));
+                    "java:org.julclang.state.toolchain.JscV2M2cHostileInputTest#inboxMemos_everyDecoderBranch_refusedByTheTransitionProgramAndTheValidator")));
 
-    static final List<D10.Group> GROUPS = List.of(
+    static final List<D10.Group> GROUPS = D10ListsM4.with(D10ListsM4.GROUPS, List.of(
             new D10.Group("pay-Counter2-close", "M1", "Counter2", List.of(
                     "Counter2 require \"#pay:spend2.1\"",
                     "payout.paid: p.lovelace > 0"),
@@ -1072,5 +1072,5 @@ final class D10Lists {
                     "value.mintable: builtin.length_of_bytearray(name) <= 32",
                     "value.insert_raw: guard builtin.length_of_bytearray( n, ) > 32",
                     "value.check_tokens: guard builtin.length_of_bytearray(n) > 32"),
-                    "ADR-0026 r21 (#245 C84): a #mint check's name-length conjunct is masked by library checks, not a builtin: mint_add's insert_raw guard and check_tokens' guard each refuse a name over 32 bytes. Coins.forge(a 33-byte name, 1, 1) (julc-state-toolchain four-way JscV2M2FourWayTest.coins) is refused by each of the three alone; with all three gone the mint and the burn cancel, the mint is empty, and the validator accepts"));
+                    "ADR-0026 r21 (#245 C84): a #mint check's name-length conjunct is masked by library checks, not a builtin: mint_add's insert_raw guard and check_tokens' guard each refuse a name over 32 bytes. Coins.forge(a 33-byte name, 1, 1) (julc-state-toolchain four-way JscV2M2FourWayTest.coins) is refused by each of the three alone; with all three gone the mint and the burn cancel, the mint is empty, and the validator accepts")));
 }

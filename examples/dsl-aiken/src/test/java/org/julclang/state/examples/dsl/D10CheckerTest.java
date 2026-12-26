@@ -31,6 +31,29 @@ class D10CheckerTest {
                 Path.of("."), new ArrayList<>());
     }
 
+    /** #262 r12: the M4 run takes its own entries only, and the M1 and M2 runs never take an M4 entry. */
+    @Test
+    void theM4Run_takesTheM4EntriesAlone() {
+        for (boolean m2 : new boolean[]{false, true}) {
+            assertTrue(D10.inScope("M4", m2, true));
+            assertFalse(D10.inScope("M1", m2, true));
+            assertFalse(D10.inScope("M2", m2, true));
+            assertFalse(D10.inScope("M4", m2, false));
+        }
+        assertTrue(D10.inScope("M1", false, false));
+        assertFalse(D10.inScope("M2", false, false));
+        assertTrue(D10.inScope("M2", true, false));
+    }
+
+    /** #262 r12: a purpose arm's check (M4's MapVotes) has the check's kind, as a mint or spend arm's has. */
+    @Test
+    void aPurposeArmsCheck_hasTheChecksKind() {
+        assertEquals("check:allowed", D10.kind("MapVotes purpose:CERTIFY check:allowed"));
+        assertEquals("check:any", D10.kind("MapVotes purpose:VOTE check:any"));
+        assertEquals("purpose:propose", D10.kind("MapVotes purpose:PROPOSE purpose:propose"));
+        assertEquals("check:quorum", D10.kind("MapVotes purpose:VOTE check:quorum"));
+    }
+
     @Test
     void twoTraceKilledMutants_oneConfirmedMember_isARule3Problem() {
         var g = new D10.Group("pay-Alpha", "M1", "Alpha", List.of(A, LIB), "the pay pair on Alpha");
