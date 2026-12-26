@@ -59,8 +59,11 @@ final class AikenLegRun {
             } else {
                 cmd.add("-Djoust.aiken.leg.classes=" + AikenLegs.prop("joust.aiken.classes"));
             }
+            // #262 r13: the M4 run's class path also holds the M4 probe's JuLC build (examples:dsl-aiken-m4's probe classes).
+            String cp = AikenLegs.prop("joust.aiken.leg.classpath")
+                    + (AikenMutationTest.M4 ? System.getProperty("path.separator") + AikenLegs.prop("joust.aiken.m4.probe.classes") : "");
             cmd.addAll(List.of("-Djoust.mapStore=memory", "-Djoust.aiken.leg.traces=" + AikenLegs.TRACES,
-                    "-cp", AikenLegs.prop("joust.aiken.leg.classpath"), "org.julclang.state.toolchain.AikenLegMutants",
+                    "-cp", cp, "org.julclang.state.toolchain.AikenLegMutants",
                     in.toString(), out.toString(), "1"));
             var pb = new ProcessBuilder(cmd)
                     .directory(Path.of(AikenLegs.prop("joust.aiken.leg.dir")).toFile())

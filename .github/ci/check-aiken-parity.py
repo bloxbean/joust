@@ -135,7 +135,14 @@ M4_SCOPE = re.compile(r'\[aiken mutants\] scope: (M4), (\d+) contracts \((\d+) o
 M4_ROW = re.compile(r'^\s*\[aiken mutants\] M4 row (\S+): (\d+) mutants, (\d+) killed \((\d+) by a verdict, (\d+) by a trace, (\d+) by a unit'
                     r' test\), (\d+) equivalent, (\d+) of an exempt kind, (\d+) did not compile\s*$', re.M)
 M4_CONTRACTS = ('Points', 'Token', 'Ledger', 'Shelf', 'Bounds', 'Locker', 'Safes', 'Armory', 'MapInbox', 'MapVotes', 'Shop')
+# #262 r13 C403 (TEST ONLY): the M4 probe (examples:dsl-aiken-m4's src/probe/jsc), on the M4 legs and mutated as the M4
+# contracts are: a row of its own, reached by the four-way tests.
+M4_PROBES = ('Drawers',)
+M4_RUN_CONTRACTS = M4_CONTRACTS + M4_PROBES
 M4_SUPPORT = ('bigmap.ak',)
+# #262 r13 V718/C406: the reviewed identity points (point TAB row TAB contracts, comma-separated TAB reason): an identity the
+# run reports must be listed, with exactly its contracts, and a listed one must be reported (no operator stops mutating unseen).
+M4_IDENTITIES = 'examples/dsl-aiken/src/test/resources/d10-m4-identities.tsv'
 M4_RESULTS = 'examples/dsl-aiken/build/test-results/aikenMutantsM4'
 # #262 r12 (ruling 1): identity mutants. Each unmutated script's hashes, both builds (the run's -t compact; -t silent).
 M4_UNMUTATED = re.compile(r'^\s*\[aiken mutants\] unmutated script (\w+): compact ([0-9a-f]{56}) silent ([0-9a-f]{56})\s*$', re.M)
@@ -148,15 +155,58 @@ M4_IDENTITY_COUNT = re.compile(r'^\s*\[aiken mutants\] (\d+) identical scripts, 
 M4_OUTCOME = re.compile(r'^\s*\[aiken mutants\]\s+outcome [a-z ]+: (.+)$', re.M)
 
 
-def check_identities(out):
-    """#262 r12 (ruling 1): the M4 run's identity lines. Each names a real point (a row of the run, the point its row's, never
-    also run as a mutant, once), and is backed by the hashes: for each contract, the mutant's hash equals the unmutated one in
-    both builds, the unmutated ones are the run's own (its 'unmutated script' lines), and the leading hash is the mutant's.
-    The count line equals the lines. Returns (problems, identities: {point: row})."""
+def read_identities(path):
+    """#262 r13 V718: the reviewed identity list, {point: (row, (contracts...), reason)}, and its problems (a malformed row, a
+    point twice, no reason, a contract twice)."""
+    listed, problems = {}, []
+    try:
+        lines = open(path, encoding='utf-8').read().split('\n')
+    except OSError:
+        return {}, [f"M4 mutants: no identity list {M4_IDENTITIES}"]
+    for n, line in enumerate(lines, 1):
+        if not line.strip() or line == '#' or line.startswith('# '):
+            continue
+        cols = line.split('\t')
+        if len(cols) != 4 or not all(c.strip() for c in cols):
+            problems.append(f"M4 mutants: {M4_IDENTITIES}:{n}: not point, row, contracts and reason")
+            continue
+        point, row, contracts, reason = cols
+        cs = tuple(c.strip() for c in contracts.split(','))
+        if len(set(cs)) != len(cs):
+            problems.append(f"M4 mutants: {M4_IDENTITIES}:{n}: a contract twice in {contracts}")
+        if point in listed:
+            problems.append(f"M4 mutants: {M4_IDENTITIES}:{n}: {point} listed twice")
+        listed[point] = (row, cs, reason)
+    return listed, problems
+
+
+def outcome_point(rest):
+    """The mutant id of an outcome line's text: before ' on <contract>' (verdict, trace), ' by <test>' (boundary) or ';', else
+    the whole text (survived)."""
+    cut = len(rest)
+    for sep in (' on ', ' by ', ';'):
+        i = rest.find(sep)
+        if i >= 0:
+            cut = min(cut, i)
+    return rest[:cut]
+
+
+def check_identities(out, listed=None):
+    """#262 r12 (ruling 1), r13 (V718, C406): the M4 run's identity lines. Each names a listed point (the reviewed list,
+    `listed`, {point: (row, contracts, reason)}) of its listed row, over exactly its listed contracts, each once, never also
+    run as a mutant (any outcome format), once; and is backed by the hashes: for each contract, the mutant's hash equals the
+    unmutated one in both builds, the unmutated ones are the run's own (one 'unmutated script' line per contract of the run,
+    no other), and the leading hash is the mutant's. Every listed point is reported. The count line equals the lines.
+    Returns (problems, identities: {point: row})."""
     problems = []
-    unmutated = {m.group(1): (m.group(2), m.group(3)) for m in M4_UNMUTATED.finditer(out)}
+    listed = {} if listed is None else listed
+    unmutated = {}
+    for m in M4_UNMUTATED.finditer(out):
+        if m.group(1) in unmutated:
+            problems.append(f"M4 mutants: the unmutated script line of {m.group(1)} twice")
+        unmutated[m.group(1)] = (m.group(2), m.group(3))
     rows = {r.group(1) for r in M4_ROW.finditer(out)}
-    outcomes = [o.group(1) for o in M4_OUTCOME.finditer(out)]
+    outcomes = [outcome_point(o.group(1)) for o in M4_OUTCOME.finditer(out)]
     identities = {}
     starts = [m.start() for m in M4_IDENTITY_START.finditer(out)]
     for start in starts:
@@ -166,17 +216,22 @@ def check_identities(out):
             problems.append(f"M4 mutants: a malformed identity line: {line.strip()[:200]}")
             continue
         heads, row, point, rest = m.group(1), m.group(2), m.group(3), m.group(4)
-        if row not in rows or not (row in M4_CONTRACTS or row.endswith('.ak')):
+        if row not in rows or not (row in M4_RUN_CONTRACTS or row.endswith('.ak')):
             problems.append(f"M4 mutants: an identity line names no row of the run: {row} {point}")
             continue
-        own = point.startswith(row + ' ') if row in M4_CONTRACTS else point.startswith(row[:-len('.ak')] + '.')
+        own = point.startswith(row + ' ') if row in M4_RUN_CONTRACTS else point.startswith(row[:-len('.ak')] + '.')
         if not own:
             problems.append(f"M4 mutants: an identity line names no point of its row {row}: {point}")
             continue
         if point in identities:
             problems.append(f"M4 mutants: the identity of {point} twice")
-        if any(o == point or o.startswith(point + ' on ') or o.startswith(point + ';') for o in outcomes):
+        if point in outcomes:
             problems.append(f"M4 mutants: {point} is both an identity and a mutant run")
+        if point not in listed:
+            problems.append(f"M4 mutants: {point} is an identity not on the reviewed list ({M4_IDENTITIES}): a mutation that"
+                            " changes no script is reviewed, never silently uncounted")
+        elif listed[point][0] != row:
+            problems.append(f"M4 mutants: the identity of {point} is in row {row}, listed in {listed[point][0]}")
         parts = rest.split('\t')[1:]
         mutant_hashes = []
         contracts = []
@@ -200,7 +255,11 @@ def check_identities(out):
             continue
         if not parts:
             problems.append(f"M4 mutants: the identity of {point} names no contract")
-        if row in M4_CONTRACTS and contracts != [row]:
+        if len(set(contracts)) != len(contracts):
+            problems.append(f"M4 mutants: the identity of {point} names a contract twice: {contracts}")
+        if point in listed and sorted(contracts) != sorted(listed[point][1]):
+            problems.append(f"M4 mutants: the identity of {point} is over {sorted(contracts)}, listed over {sorted(listed[point][1])}")
+        if row in M4_RUN_CONTRACTS and contracts != [row]:
             problems.append(f"M4 mutants: the identity of {point} (row {row}) is over {contracts}, not its contract alone")
         if heads != '+'.join(mutant_hashes):
             problems.append(f"M4 mutants: the identity of {point}: its hash {heads} is not its scripts' ({'+'.join(mutant_hashes)})")
@@ -210,9 +269,15 @@ def check_identities(out):
         problems.append(f"M4 mutants: {len(counts)} identity count lines (one expected)")
     elif int(counts[0]) != len(starts):
         problems.append(f"M4 mutants: {counts[0]} identical scripts counted, {len(starts)} identity lines")
-    missing = sorted(c for c in M4_CONTRACTS if c not in unmutated)
+    missing = sorted(c for c in M4_RUN_CONTRACTS if c not in unmutated)
     if missing:
         problems.append(f"M4 mutants: no unmutated script line for {missing}")
+    stray = sorted(c for c in unmutated if c not in M4_RUN_CONTRACTS)
+    if stray:
+        problems.append(f"M4 mutants: unmutated script lines of contracts outside the run: {stray}")
+    gone = sorted(p for p in listed if p not in identities)
+    if gone:
+        problems.append(f"M4 mutants: listed identities the run did not report (stale, or no longer identical): {gone}")
     return problems, identities
 
 # #245 r7 C232: the mutation test, and in the M1-only run (no -Pjoust.aiken.mutantsM2) the only tests that may skip: the
@@ -440,9 +505,13 @@ def check_mutation(root, out):
         for n in bases:
             if int(n):
                 problems.append(f"mutants: {n} contexts the unmutated baseline could not compare")
-    d10 = D10.search(out)
-    if not d10:
+    d10s = list(D10.finditer(out))
+    d10 = d10s[0] if len(d10s) == 1 else None
+    if not d10s:
         problems.append("the D10 line is missing (kills by verdict and by trace, group mutants)")
+    elif len(d10s) > 1:
+        # #262 r13 C410: exactly one D10 summary (a second could contradict the first, or hide it).
+        problems.append(f"{len(d10s)} D10 lines, not one")
     else:
         verdicts, traces, boundary, groups, groups_killed = (int(d10.group(i)) for i in range(1, 6))
         summary += (f"; D10: {verdicts} verdict kills, {traces} trace kills, {boundary} unit-test kills, {groups_killed} of {groups}"
@@ -545,10 +614,12 @@ def check_parity(root, traced=False, mutants=True, m2=False, m1=False):
 def check_m4_mutants(root):
     """#262 r12 (ADR-0026 D10 on M4): the run of `:examples:dsl-aiken:aikenMutantsM4` (the M4 contracts, on the M4 leg's
     four-way tests, and bigmap.ak). Its report holds AikenMutationTest's one case, run and passed, in scope M4 alone (11
-    contracts, every one on the four-way tests, one support module); the mutation summary and D10 line hold as for the M1/M2
-    run (check_mutation: no mutant, an unexplained survivor, one that did not compile, a broken run, a stale entry, a group
-    not killed each fail); the four-way baseline reached every M4 contract; and every contract and support module has its
-    row, with mutants, all of them killed or listed equivalent, none that did not compile. The traced run is the gate (as
+    contracts and the test-only probe Drawers (#262 r13), every one on the four-way tests, one support module); the mutation
+    summary and its one D10 line hold as for the M1/M2 run (check_mutation: no mutant, an unexplained survivor, one that did
+    not compile, a broken run, a stale entry, a group not killed each fail), with the M4 groups run (r13 C410); the identity
+    lines are exactly the reviewed list's (r13 V718, C406: check_identities); the four-way baseline reached every M4 contract;
+    and every contract and support module has its row, with mutants, all of them killed or listed equivalent, none that did
+    not compile. The traced run is the gate (as
     for M2): trace kills count only in a traced run (AikenLeg's TRACES), so a default build's run fails D10 wherever a
     kind's only kill is a trace kill, while its verdict kills equal the traced run's (#262 r12: 372 verdict outcomes and
     108 group confirmations, identical). main refuses --m4-mutants without --traced."""
@@ -575,20 +646,26 @@ def check_m4_mutants(root):
                         + (", an M1/M2 scope line" if SCOPE.search(out) else "") + ")")
     else:
         _, contracts, leg, modules = scopes[0]
-        if int(contracts) != len(M4_CONTRACTS) or int(leg) != len(M4_CONTRACTS) or int(modules) != len(M4_SUPPORT):
+        if int(contracts) != len(M4_RUN_CONTRACTS) or int(leg) != len(M4_RUN_CONTRACTS) or int(modules) != len(M4_SUPPORT):
             problems.append(f"M4 mutants: scope {contracts} contracts ({leg} on the four-way tests), {modules} support modules;"
-                            f" expected {len(M4_CONTRACTS)}, {len(M4_CONTRACTS)} and {len(M4_SUPPORT)}")
+                            f" expected {len(M4_RUN_CONTRACTS)}, {len(M4_RUN_CONTRACTS)} and {len(M4_SUPPORT)}")
     if '(traced validators' not in out:
         problems.append("M4 mutants: not the traced build (-Pjoust.traces): the traced run is M4's D10 gate")
     mp, ms = check_mutation(root, out)
     problems += ["M4 " + p for p in mp]
-    ip, identities = check_identities(out)
+    listed, lp = read_identities(os.path.join(root, M4_IDENTITIES))
+    problems += lp
+    ip, identities = check_identities(out, listed)
     problems += ip
+    # #262 r13 C410: the M4 run's groups ran (the D10 line's group mutants, all killed by a verdict, are at least one).
+    d10s = D10.findall(out)
+    if len(d10s) == 1 and int(d10s[0][3]) == 0:
+        problems.append("M4 mutants: the D10 line reports no group mutant (the M4 groups did not run)")
     base = BASELINE.search(out)
     rows = {r.group(1): (int(r.group(2)), int(r.group(3))) for r in BASELINE_ROW.finditer(base.group(1))} if base else {}
     if not base:
         problems.append("M4 mutants: the four-way baseline is missing")
-    unreached = sorted(c for c in M4_CONTRACTS if rows.get(c, (0, 0))[0] == 0 or rows.get(c, (0, 0))[1] == 0)
+    unreached = sorted(c for c in M4_RUN_CONTRACTS if rows.get(c, (0, 0))[0] == 0 or rows.get(c, (0, 0))[1] == 0)
     if base and unreached:
         problems.append(f"M4 mutants: contracts with no four-way test or evaluation for their mutants: {unreached}")
     found = {}
@@ -598,7 +675,7 @@ def check_m4_mutants(root):
         found[r.group(1)] = tuple(int(r.group(i)) for i in range(2, 10))
     # The cited mutants of the M1/M2 modules (an M4 entry's citation or group member) have rows of their own module.
     cited = sorted(k for k in found if k.endswith('.ak') and k not in M4_SUPPORT)
-    for name in M4_CONTRACTS + M4_SUPPORT + tuple(cited):
+    for name in M4_RUN_CONTRACTS + M4_SUPPORT + tuple(cited):
         if name not in found:
             problems.append(f"M4 mutants: no row for {name}")
             continue
@@ -611,11 +688,11 @@ def check_m4_mutants(root):
             problems.append(f"M4 mutants: {name}: {n - killed - equivalent} of {n} mutants neither killed nor listed equivalent")
         if stillborn:
             problems.append(f"M4 mutants: {name}: {stillborn} did not compile")
-    extra = sorted(set(found) - set(M4_CONTRACTS) - set(M4_SUPPORT) - set(cited))
+    extra = sorted(set(found) - set(M4_RUN_CONTRACTS) - set(M4_SUPPORT) - set(cited))
     if extra:
         problems.append(f"M4 mutants: rows outside M4: {extra}")
     summary = ("M4 mutants (traced): " + ms.lstrip('; ')
-               + f"; {len(M4_CONTRACTS) - len(unreached) if base else 0} of {len(M4_CONTRACTS)} contracts reached; rows: "
+               + f"; {len(M4_RUN_CONTRACTS) - len(unreached) if base else 0} of {len(M4_RUN_CONTRACTS)} contracts reached; rows: "
                + ", ".join(f"{k} {v[1]}/{v[0]} killed, {v[5]} equivalent" for k, v in found.items())
                + f"; {len(identities)} identical scripts not counted")
     return problems, summary

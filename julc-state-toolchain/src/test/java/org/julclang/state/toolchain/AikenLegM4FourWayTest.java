@@ -41,7 +41,9 @@ class AikenLegM4FourWayTest {
             JscV2M3a2FourWayTest.class, JscV2M3a3FourWayTest.class, JscV2M3MatrixTest.class, JscV2LibraryFiveWayTest.class,
             JscV2M2cFourWayTest.class, JscV2M3a2AttackTest.class, JscV2M3a3AttackTest.class, JscV2M4BurnLegTest.class,
             // #262 r12: the vectors the M4 mutation run's groups are killed on (ADR-0026 D10 on M4).
-            JscV2M4KillVectorsTest.class);
+            JscV2M4KillVectorsTest.class,
+            // #262 r13 C403 (TEST ONLY): the M4 probe's scenarios (examples:dsl-aiken-m4's Drawers).
+            JscV2M4ProbeFourWayTest.class);
 
     /** Whether the four-way run below ran (rule 8's results are its by-products). */
     static volatile boolean ran;
@@ -356,8 +358,9 @@ class AikenLegM4FourWayTest {
         coverage.forEach(x -> System.out.println("[aiken leg m4]   RAW COVERAGE: " + x));
         assertEquals(List.of(), coverage, "ADR-0026 D10 rule 8 over M4 (coverage per arm and arm kind, against the inventory)");
         // #262 C329: the complete inventory of the eleven M4 descriptions is 64 arms (61 before C329, without BurnInstance on
-        // Bounds, MapInbox and MapVotes), none excluded.
-        assertEquals(64, AikenLeg.RAW_COVERAGE.expectedArms(), "rule 8 over M4: the complete arm inventory of the M4 descriptions");
+        // Bounds, MapInbox and MapVotes), none excluded; #262 r13: 68 with the probe Drawers' four (CreateInstance,
+        // BurnInstance, Open; Close).
+        assertEquals(68, AikenLeg.RAW_COVERAGE.expectedArms(), "rule 8 over M4: the complete arm inventory of the M4 descriptions");
         assertEquals(AikenLeg.RAW_COVERAGE.expectedArms(), (int) AikenLeg.RAW_DONE.stream().filter(a -> AikenLeg.M4.contains(a.split(" ")[0])).count(),
                 "rule 8 over M4: the edited arms are the inventory's");
         assertEquals(List.of(), AikenLeg.RAW_PROBLEMS.stream().sorted().toList(), "ADR-0026 D10 rule 8 (raw-context differential) over M4");
@@ -393,6 +396,7 @@ class AikenLegM4FourWayTest {
         System.out.println("[aiken size m4] " + (traces ? "traced" : "default") + " builds, unapplied, as deployed (bytes):");
         System.out.println("[aiken size m4] | contract | params | JuLC | Aiken | Aiken / JuLC | bound |");
         for (String c : new TreeSet<>(AikenLeg.M4)) {
+            if (AikenLeg.M4_PROBES.contains(c)) continue;   // #262 r13: a test-only probe is never in the size table
             String rel = "META-INF/plutus/org/julclang/state/examples/dsl/" + c + "Validator.plutus.json";
             int a = AikenLegM3FourWayTest.deployed(json.readTree(Files.readString(aiken.resolve(rel))).get("cborHex").asText());
             int j = AikenLegM3FourWayTest.deployed(json.readTree(Files.readString(julc.resolve(rel))).get("cborHex").asText());

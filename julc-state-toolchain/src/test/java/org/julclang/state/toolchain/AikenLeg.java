@@ -70,7 +70,12 @@ final class AikenLeg {
      * contracts and classes instead (the two tasks never share a JVM).
      */
     static final Set<String> M4 = Set.of("Points", "Token", "Ledger", "Shelf", "Bounds", "Locker", "Safes", "Armory", "MapInbox",
-            "MapVotes", "Shop");
+            "MapVotes", "Shop", "Drawers");
+    /**
+     * TEST ONLY (#262 r13 C403): the M4 probe among {@link #M4} (examples:dsl-aiken-m4's src/probe/jsc, its JuLC build that
+     * module's probe source set): on the M4 legs as the M4 contracts are, never in the size table or the DevKit runs.
+     */
+    static final Set<String> M4_PROBES = Set.of("Drawers");
     static final String M4_CLASSES = System.getProperty("joust.aiken.leg.m4classes");
     /** Whether this JVM runs the M4 legs ({@code aikenLegM4Test}, {@code aikenLegM4NativeTest}). */
     static boolean onM4() {
@@ -862,6 +867,8 @@ final class AikenLeg {
 
     /** examples/dsl's generated validator sources: the JuLC programs the M3 leg evaluates (#253 r6 C216). */
     static final Path JULC_GENERATED = Path.of("../examples/dsl/build/generated/sources/annotationProcessor/java/main/org/julclang/state/examples/dsl");
+    /** #262 r13: the M4 probe's generated validator sources (examples:dsl-aiken-m4's probe source set, its JuLC build). */
+    static final Path JULC_M4_PROBE_GENERATED = Path.of("../examples/dsl-aiken-m4/build/generated/sources/annotationProcessor/java/probe/org/julclang/state/examples/dsl");
 
     /**
      * #245 r5 C123 over M3 (#253): the same for a built contract, its message map the build's {@code <Contract>.jscmap.json}
@@ -883,7 +890,7 @@ final class AikenLeg {
         // build's holder class of the same name (which has no handlers). Every purpose handler the description lists must
         // be found there (fail closed: an inventory without its purpose's conjuncts would silently admit nothing).
         var conjuncts = M3_CONJUNCTS.computeIfAbsent(contract, c -> {
-            Path src = JULC_GENERATED.resolve(c + "Validator.java");
+            Path src = (M4_PROBES.contains(c) ? JULC_M4_PROBE_GENERATED : JULC_GENERATED).resolve(c + "Validator.java");
             try {
                 return purposeConjunctsOf(c, java.nio.file.Files.readString(src), description(c, null));
             } catch (IOException e) {
@@ -2370,7 +2377,20 @@ final class AikenLeg {
      * </ul>
      */
     static final class OwnScope {
-        private record Enc(PlutusData value, List<int[]> paths, List<int[]> wires) {
+        /**
+         * #262 r13 C405: an argument's place, as its encoder built it (M4 only): the redeemer constructor {@code tag} and the
+         * field {@code field} of the redeemer the argument is. An encoding with a place binds only there: the field
+         * {@code field} of a redeemer (a spend, mint or withdrawal redeemer, or the evaluated purpose's) whose constructor is
+         * {@code tag}; anywhere else (another argument, another constructor, inside another value) it declares nothing, so
+         * a mention of the own policy there is refused, never renamed.
+         */
+        record Place(int tag, int field) {
+        }
+
+        private record Enc(PlutusData value, List<int[]> paths, List<int[]> wires, Place place) {
+            Enc(PlutusData value, List<int[]> paths, List<int[]> wires) {
+                this(value, paths, wires, null);
+            }
         }
 
         private final java.util.IdentityHashMap<PlutusData, Enc> encoded = new java.util.IdentityHashMap<>();
@@ -2382,7 +2402,12 @@ final class AikenLeg {
         }
 
         synchronized void encoded(PlutusData value, List<int[]> paths, List<int[]> wires) {
-            if (!paths.isEmpty() || !wires.isEmpty()) encoded.put(value, new Enc(value, List.copyOf(paths), List.copyOf(wires)));
+            encoded(value, paths, wires, null);
+        }
+
+        /** #262 r13 C405: an encoding bound only at {@code place} (null: wherever the very data object sits, as before). */
+        synchronized void encoded(PlutusData value, List<int[]> paths, List<int[]> wires, Place place) {
+            if (!paths.isEmpty() || !wires.isEmpty()) encoded.put(value, new Enc(value, List.copyOf(paths), List.copyOf(wires), place));
         }
 
         synchronized void state(PlutusData value, List<int[]> paths, List<int[]> wires) {
@@ -2502,6 +2527,18 @@ final class AikenLeg {
             return n.length == 32 || n.length == 29 && (n[0] == 0x4F || n[0] == 0x49 || n[0] == 0x4B);
         }
 
+        /**
+         * #262 r13 C405: whether an encoding with {@code place} sits there: {@code payload} a redeemer (slot spend, mint,
+         * withdrawal or current) whose constructor is the place's, the value its field {@code place.field()} itself. No
+         * place: anywhere (the encodings before C405, and every one outside M4).
+         */
+        static boolean placed(Place place, PlutusData payload, String slot, int[] path) {
+            if (place == null) return true;
+            if (!List.of(Site.SPEND, Site.MINT, Site.WITHDRAWAL, Site.CURRENT).contains(slot)) return false;
+            return path.length == 1 && path[0] == place.field() && payload instanceof PlutusData.ConstrData c
+                    && c.constructorTag().intValueExact() == place.tag();
+        }
+
         /** Every encoded value in {@code payload} (by identity), and, in a state's place, every subtree equal to a state. */
         private void bind(PlutusData payload, String slot, PlutusData key, boolean stateSlot, List<OwnRef> out) {
             var stack = new java.util.ArrayDeque<Map.Entry<PlutusData, int[]>>();
@@ -2511,7 +2548,7 @@ final class AikenLeg {
                 PlutusData node = top.getKey();
                 int[] path = top.getValue();
                 Enc e = encoded.get(node);
-                if (e != null) out.add(new OwnRef(node, e.paths(), e.wires(), new Site(slot, key, path)));
+                if (e != null && placed(e.place(), payload, slot, path)) out.add(new OwnRef(node, e.paths(), e.wires(), new Site(slot, key, path)));
                 // #245 r5 C122: a state only as the whole datum of its slot (a wrapper the harness uses is declared as a state
                 // of its own, OwnScope#wrapped), never an equal subtree found inside a datum.
                 if (stateSlot && path.length == 0) {
@@ -3246,7 +3283,7 @@ final class AikenLeg {
                 if (RAW && ordered && !ledger) {
                     var nk = org.julclang.state.testkit.DataKey.of(julcContext);
                     NEGATIVE_QUANTITY.get(M4.contains(contract) ? "m4" : "m3").add(nk);   // #253 r8 F63
-                    if (M4.contains(contract)) NEGATIVE_QUANTITY_WHERE.putIfAbsent(nk, contract + " " + key + " in " + scenario());
+                    if (M4.contains(contract)) NEGATIVE_QUANTITY_WHERE.putIfAbsent(nk, contract + " " + key + " in " + (scenario().isEmpty() ? testOf(currentTest) : scenario()));
                 }
                 String off = ledger ? org.julclang.state.testkit.LedgerShape.offLedger(description(contract, null), julcContext) : null;
                 if (ledger) MINT_DESCRIPTIONS.putIfAbsent(contract, description(contract, null));
@@ -5314,6 +5351,15 @@ final class AikenLeg {
     /** The current scenario ({@link #scenario(String, java.util.concurrent.Callable)}), or "" outside one. */
     static String scenario() {
         return String.join(" > ", SCENARIO.get());
+    }
+
+    /**
+     * #262 r13 V721: a JUnit unique id as {@code <class simple name>#<method>} (the four-way tests set no scenario), the id
+     * itself when it has no class and method segments.
+     */
+    static String testOf(String uniqueId) {
+        var m = java.util.regex.Pattern.compile("\\[class:(?:[\\w.]*\\.)?([\\w$]+)\\]/\\[method:(\\w+)").matcher(uniqueId);
+        return m.find() ? m.group(1) + "#" + m.group(2) : uniqueId;
     }
     /** Debugging #253 C130: {@code -Djoust.aiken.leg.vectorDump=<dir>} writes each masked context by its vector id. */
     static final String VECTOR_DUMP = System.getProperty("joust.aiken.leg.vectorDump");

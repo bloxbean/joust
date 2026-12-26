@@ -618,7 +618,7 @@ final class FourWay {
         var encoded = (org.julclang.core.PlutusData.ConstrData) StateHarness.data(redeemer);
         var fields = new ArrayList<>(encoded.fields());
         int offset = insert ? 2 : 0;
-        for (int i = 0; i < args.size(); i++) fields.set(offset + i, rawArg(method, i, args.get(i)));
+        for (int i = 0; i < args.size(); i++) fields.set(offset + i, rawArg(method, i, args.get(i), encoded.constructorTag(), offset + i));
         redeemer = new org.julclang.core.PlutusData.ConstrData(encoded.constructorTag(), fields);
         BigInteger minAda = BigInteger.valueOf(harness.minAda());
         BigInteger upper = t == null ? BigInteger.ZERO : t.validTo();
@@ -1252,24 +1252,41 @@ final class FourWay {
      * key, reaches the transition program and the validator as an attacker would send it (J15).
      */
     org.julclang.core.PlutusData raw(Object v) {
+        return raw(v, null);
+    }
+
+    /** {@link #raw}, the encoding bound only at {@code place} when given (#262 r13 C405). */
+    private org.julclang.core.PlutusData raw(Object v, AikenLeg.OwnScope.Place place) {
         if (rawFound != null) return rawNode(v);   // inside a top-level value's encoding
         var e = encode(v);
-        own.encoded(e.data(), e.paths(), e.wires());   // #245 r4 C115: bound where this very data object sits in a transaction
+        own.encoded(e.data(), e.paths(), e.wires(), place);   // #245 r4 C115: bound where this very data object sits in a transaction
         return e.data();
     }
 
     /**
      * #262 r12: argument {@code i} of {@code method}, as {@link #raw}, typed by the method's declared parameter type: a byte
-     * string the test built as the own policy is a reference only at a {@code Hash} position ({@link #rawType}).
+     * string the test built as the own policy is a reference only at a {@code Hash} position ({@link #rawType}). #262 r13
+     * C405: it is field {@code field} of a redeemer of constructor {@code tag}; on an M4 contract ({@link #strictOwn}) its
+     * references bind only there, so the encoding moved into another argument (or anywhere else) declares nothing.
      */
-    org.julclang.core.PlutusData rawArg(String method, int i, Object v) {
+    org.julclang.core.PlutusData rawArg(String method, int i, Object v, java.math.BigInteger tag, int field) {
         String before = rawTop;
         rawTop = interp.paramType(method, i);
         try {
-            return raw(v);
+            return raw(v, strictOwn() ? new AikenLeg.OwnScope.Place(tag.intValueExact(), field) : null);
         } finally {
             rawTop = before;
         }
+    }
+
+    /**
+     * #262 r13 C405: whether this FourWay's own-script references are M4's strict ones: an M4 contract of examples/dsl
+     * ({@link AikenLeg#M4}). There a byte string built as the own policy is a reference only at a position declared
+     * {@code Hash} (an untyped position declares nothing), and an argument's references bind only at its own place in its
+     * redeemer. The earlier legs keep their reviewed provenance rule (an untyped position by provenance alone).
+     */
+    boolean strictOwn() {
+        return PKG.equals(pkg) && AikenLeg.M4.contains(name);
     }
 
     /** #245 r4 C117: a top-level value's encoding, its own-script reference paths and the paths of its wire values naming the script. */
@@ -1435,8 +1452,9 @@ final class FourWay {
                 // #245 r2 C101, r3 C106, r4 C115: a byte string the test built as this contract's own hash ({@link #ownPolicy},
                 // by identity: its provenance) is a typed own-script reference, at this position only.
                 // #262 r12: typed: only at a Hash position (or an untyped one); never at a position declared Bytes or Key.
+                // #262 r13 C405: on an M4 contract (strictOwn) an untyped position declares nothing.
                 if (harness != null && ownMarked.contains(x) && java.util.Arrays.equals(x.bytes(), harness.policy())
-                        && (rawType == null || rawType.equals("Hash"))) ownAt();
+                        && (rawType == null ? !strictOwn() : rawType.equals("Hash"))) ownAt();
                 yield org.julclang.core.PlutusData.bytes(x.bytes());
             }
             case Opt o -> o.present() ? org.julclang.core.PlutusData.constr(0, rawChild(0, o.value(), typeArg(rawType, "Option", 0)))
@@ -2174,7 +2192,7 @@ final class FourWay {
             var encoded = (org.julclang.core.PlutusData.ConstrData) StateHarness.data(redeemer);
             var fields = new ArrayList<>(encoded.fields());
             int offset = kind.equals("init") ? 1 : 0;
-            for (int i = 0; i < args.size(); i++) fields.set(offset + i, rawArg(method, i, args.get(i)));
+            for (int i = 0; i < args.size(); i++) fields.set(offset + i, rawArg(method, i, args.get(i), encoded.constructorTag(), offset + i));
             redeemer = new org.julclang.core.PlutusData.ConstrData(encoded.constructorTag(), fields);
         }
         Ctx c = interp.usesTx(method) ? ctx(t) : null;
@@ -2263,7 +2281,7 @@ final class FourWay {
                 if (c != null) fs.add(c);
                 var adopt = (org.julclang.core.PlutusData.ConstrData) StateHarness.data(construct("Adopt", fs));
                 var rf = new ArrayList<>(adopt.fields());
-                for (int i = 0; i < args.size(); i++) rf.set(1 + i, rawArg(method, i, args.get(i)));
+                for (int i = 0; i < args.size(); i++) rf.set(1 + i, rawArg(method, i, args.get(i), adopt.constructorTag(), 1 + i));
                 mine.mintRedeemer = new org.julclang.core.PlutusData.ConstrData(adopt.constructorTag(), rf);
                 // The adopting transaction's window is the one its Ctx states (the previous version's destroy set its own).
                 if (c != null) mine.range = StateHarness.window(c.validFrom(), c.validTo());
@@ -2317,7 +2335,7 @@ final class FourWay {
         var encoded = (org.julclang.core.PlutusData.ConstrData) StateHarness.data(construct(variant, redeemerArgs));
         var fields = new ArrayList<>(encoded.fields());
         int offset = kind.equals("init") ? object ? 2 : 1 : move ? 1 : 0;
-        for (int i = 0; i < args.size(); i++) fields.set(offset + i, rawArg(method, i, args.get(i)));
+        for (int i = 0; i < args.size(); i++) fields.set(offset + i, rawArg(method, i, args.get(i), encoded.constructorTag(), offset + i));
         // #245 r4 C117: the offered assets (a typed Value, its wire form) naming this contract's policy: declared as a wire.
         if (assetsIn && harness != null && fields.get(assetsAt) instanceof org.julclang.core.PlutusData.MapData m
                 && m.entries().stream().anyMatch(e -> e.key() instanceof org.julclang.core.PlutusData.BytesData b
@@ -3228,7 +3246,7 @@ final class FourWay {
         var encoded = (org.julclang.core.PlutusData.ConstrData) StateHarness.data(redeemer);
         var fields = new ArrayList<>(encoded.fields());
         int offset = kind.equals("init") ? 2 : move ? 1 : 0;
-        for (int i = 0; i < args.size(); i++) fields.set(offset + i, rawArg(method, i, args.get(i)));
+        for (int i = 0; i < args.size(); i++) fields.set(offset + i, rawArg(method, i, args.get(i), encoded.constructorTag(), offset + i));
         redeemer = new org.julclang.core.PlutusData.ConstrData(encoded.constructorTag(), fields);
         Ctx c = interp.usesTx(method) ? ctx(t) : null;
         Object shared = interp.takesShared(method) ? java(t.shared()) : null;

@@ -308,13 +308,18 @@ def aikenMutantsM4 = tasks.register('aikenMutantsM4', Test) {
     def m4Build = m4Module.layout.buildDirectory
     [aikenM4Classes: m4Build.dir('classes/java/main'), aikenM4Jsc: m4Build.dir('generated/sources/jsc/java/main'),
      aikenM4Emitted: m4Build.dir('generated/aiken'), aikenM4Work: m4Build.dir('aiken'),
-     aikenM4Generated: m4Build.dir('generated/sources/annotationProcessor/java/main')].each { name, tree ->
+     aikenM4Generated: m4Build.dir('generated/sources/annotationProcessor/java/main'),
+     aikenM4ProbeClasses: m4Build.dir('classes/java/probe')].each { name, tree ->
         inputs.files(tree).withPropertyName(name).withPathSensitivity(PathSensitivity.RELATIVE)
     }
     systemProperty 'joust.aiken.mutants.m4', 'true'
     systemProperty 'joust.aiken.mutants.m2', 'false'
     systemProperty 'joust.aiken.mutants', 'true'
     systemProperty 'joust.aiken.contracts', m4Module.ext.aikenContracts.join(',')
+    // #262 r13 C403 (TEST ONLY): the M4 probe, mutated as the M4 contracts are, and its JuLC build on the legs' class path.
+    systemProperty 'joust.aiken.m4probes', m4Module.ext.aikenProbes.join(',')
+    systemProperty 'joust.aiken.m4.probe.classes', m4Build.dir('classes/java/probe').get().asFile.absolutePath
+    dependsOn ':examples:dsl-aiken-m4:probeClasses'
     systemProperty 'joust.aiken.classes', m4Build.dir('classes/java/main').get().asFile.absolutePath
     systemProperty 'joust.aiken.generated', m4Build.dir('generated/sources/annotationProcessor/java/main').get().asFile.absolutePath
     systemProperty 'joust.aiken.jsc', m4Build.dir('generated/sources/jsc/java/main').get().asFile.absolutePath

@@ -404,6 +404,11 @@ class JscV2M1aFourWayTest {
         assertTrue(f.check("write", s, List.of(n(63), n(0)), null, null).startsWith("ok:"));
         assertEquals("refused", f.check("discarded", s, List.of(n(64), n(0)), null, null), "a discarded write fails where it is made");
         assertTrue(f.check("discarded", s, List.of(n(64), n(1)), null, null).startsWith("ok:"));
+        // #262 r13 (C404, V716): a negative value, which write and discarded compute with no require before it (1 - 2 = -1):
+        // refused by BigMap.set's own check ("BigMap.set: a value cannot be negative") on every leg, a stored write and a
+        // write read through and discarded alike.
+        assertEquals("refused", f.check("write", s, List.of(n(0), n(2)), null, null), "1 - 2 = -1, a negative write");
+        assertEquals("refused", f.check("discarded", s, List.of(n(0), n(2)), null, null), "a negative write read through and discarded");
         report(f);
     }
 

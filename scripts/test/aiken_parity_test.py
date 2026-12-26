@@ -1139,12 +1139,12 @@ class MilestoneLegTest(unittest.TestCase):
 class M4MutantsTest(unittest.TestCase):
     """#262 r12 (ADR-0026 D10 on M4): --m4-mutants, the run of :examples:dsl-aiken:aikenMutantsM4."""
     ROWS = ''.join(f'[aiken mutants] M4 row {c}: 30 mutants, 28 killed (20 by a verdict, 8 by a trace, 0 by a unit test), 2 equivalent,'
-                   ' 0 of an exempt kind, 0 did not compile\n' for c in check.M4_CONTRACTS) \
+                   ' 0 of an exempt kind, 0 did not compile\n' for c in check.M4_RUN_CONTRACTS) \
         + '[aiken mutants] M4 row bigmap.ak: 40 mutants, 40 killed (30 by a verdict, 6 by a trace, 4 by a unit test), 0 equivalent,' \
           ' 0 of an exempt kind, 0 did not compile\n'
-    SCOPE = "[aiken mutants] scope: M4, 11 contracts (11 on the toolchain's four-way tests), 1 support modules (bigmap in full; 3 cited mutants of the M1/M2 modules)\n"
+    SCOPE = "[aiken mutants] scope: M4, 12 contracts (12 on the toolchain's four-way tests), 1 support modules (bigmap in full; 3 cited mutants of the M1/M2 modules)\n"
     INVENTORY = '[aiken mutants] 370 mutants: 280 validator checks, 40 support-library checks, 50 transition requires (traced validators, -t compact)\n'
-    BASE = '[aiken mutants] four-way scenarios (toolchain), unmutated: ' + ', '.join(f'{c} 4 tests/90 evaluations' for c in check.M4_CONTRACTS) + '\n'
+    BASE = '[aiken mutants] four-way scenarios (toolchain), unmutated: ' + ', '.join(f'{c} 4 tests/90 evaluations' for c in check.M4_RUN_CONTRACTS) + '\n'
     SUMMARY = '[aiken mutants] 370 mutants, 348 killed, 22 survived (22 equivalent, 0 deferred to aikenLegM3NativeTest as pinned M3-only,' \
               ' 0 unexplained), 0 did not compile, 0 broken runs\n' \
               '[aiken mutants] baseline untranslated: 0 contexts skipped in the unmutated run (retarget refuses them)\n' \
@@ -1153,23 +1153,115 @@ class M4MutantsTest(unittest.TestCase):
               '[aiken mutants] D10: 300 killed by a verdict, 44 by a trace class alone (I8), 4 by a support-library unit test alone' \
               ' (F21 boundary); 2 group mutants, 2 killed by a verdict\n'
 
-    # #262 r12 (ruling 1): the unmutated scripts' hashes, and one identity (a MapVotes point, identical in both builds).
-    H = dict((c, f'{i + 1:02x}' * 28) for i, c in enumerate(check.M4_CONTRACTS))
-    S = dict((c, f'{i + 0x41:02x}' * 28) for i, c in enumerate(check.M4_CONTRACTS))
+    # #262 r12 (ruling 1): the unmutated scripts' hashes, and two identities (a MapVotes point and a bigmap point, identical in
+    # both builds); #262 r13 (V718): both on the reviewed list (LISTED, written as d10-m4-identities.tsv).
+    H = dict((c, f'{i + 1:02x}' * 28) for i, c in enumerate(check.M4_RUN_CONTRACTS))
+    S = dict((c, f'{i + 0x41:02x}' * 28) for i, c in enumerate(check.M4_RUN_CONTRACTS))
     UNMUTATED = ''.join(f'[aiken mutants] unmutated script {c}: compact {h} silent {u}\n'
-                        for c, h, u in zip(check.M4_CONTRACTS, H.values(), S.values()))
+                        for c, h, u in zip(check.M4_RUN_CONTRACTS, H.values(), S.values()))
     POINT = 'MapVotes purpose:CERTIFY check:allowed'
     IDENTITY = (f"[aiken mutants] not made: identical script {H['MapVotes']}: MapVotes {POINT}\tMapVotes compact {H['MapVotes']}"
                 f" unmutated {H['MapVotes']} silent {S['MapVotes']} unmutated {S['MapVotes']}\n")
-    COUNT = '[aiken mutants] 1 identical scripts, not counted as mutants (#262 r12)\n'
+    LIB_POINT = 'bigmap.get: if entry_present(e) { -> if True {'
+    LIB_CONTRACTS = [c for c in check.M4_RUN_CONTRACTS if c != 'Shop']
+
+    @classmethod
+    def lib_identity(cls, contracts=None, point=None):
+        cs = cls.LIB_CONTRACTS if contracts is None else contracts
+        return (f"[aiken mutants] not made: identical script {'+'.join(cls.H[c] for c in cs)}: bigmap.ak {point or cls.LIB_POINT}"
+                + ''.join(f"\t{c} compact {cls.H[c]} unmutated {cls.H[c]} silent {cls.S[c]} unmutated {cls.S[c]}" for c in cs) + '\n')
+
+    COUNT = '[aiken mutants] 2 identical scripts, not counted as mutants (#262 r12)\n'
+
+    @classmethod
+    def listed(cls, extra=''):
+        return ('# the reviewed identity points\n'
+                f"{cls.POINT}\tMapVotes\tMapVotes\tregister is the literal True\n"
+                f"{cls.LIB_POINT}\tbigmap.ak\t{','.join(cls.LIB_CONTRACTS)}\tno validator calls bigmap.get\n" + extra)
 
     def out(self):
-        return self.SCOPE + self.UNMUTATED + self.INVENTORY + self.BASE + self.SUMMARY + self.IDENTITY + self.COUNT + self.ROWS
+        return (self.SCOPE + self.UNMUTATED + self.INVENTORY + self.BASE + self.SUMMARY + self.IDENTITY + self.lib_identity()
+                + self.COUNT + self.ROWS)
 
     def test_an_identity_line_is_accepted_and_reported(self):
         problems, summary = self.run_with()
         self.assertEqual([], problems)
-        self.assertIn('1 identical scripts not counted', summary)
+        self.assertIn('2 identical scripts not counted', summary)
+
+    # #262 r13 (V718): the reviewed list pins the identity set.
+    def test_an_identity_not_on_the_reviewed_list_fails(self):
+        # Fable's neutered operator: a mutation of `continues` that changes nothing would be an unlisted identity.
+        point = 'Points spend:Award continues:in'
+        neutered = (f"[aiken mutants] not made: identical script {self.H['Points']}: Points {point}\tPoints compact {self.H['Points']}"
+                    f" unmutated {self.H['Points']} silent {self.S['Points']} unmutated {self.S['Points']}\n")
+        out = self.out().replace(self.COUNT, neutered + self.COUNT.replace('2 identical', '3 identical'))
+        problems, _ = self.run_with(out=out)
+        self.assertTrue(any(f'{point} is an identity not on the reviewed list' in p for p in problems), problems)
+
+    def test_a_listed_identity_the_run_did_not_report_fails(self):
+        out = self.out().replace(self.IDENTITY, '').replace(self.COUNT, self.COUNT.replace('2 identical', '1 identical'))
+        problems, _ = self.run_with(out=out)
+        self.assertTrue(any('listed identities the run did not report' in p and self.POINT in p for p in problems), problems)
+
+    def test_a_malformed_identity_list_fails(self):
+        problems, _ = self.run_with(identities=self.listed(f"{self.POINT}\tMapVotes\tMapVotes\ttwice\n"))
+        self.assertTrue(any('listed twice' in p for p in problems), problems)
+        problems, _ = self.run_with(identities=self.listed("Points spend:X ok\tPoints\n"))
+        self.assertTrue(any('not point, row, contracts and reason' in p for p in problems), problems)
+        problems, _ = self.run_with(identities=None)
+        self.assertTrue(any('no identity list' in p for p in problems), problems)
+
+    # #262 r13 (C406): Codex's altered reports, each accepted by r12's checker.
+    def test_an_identity_over_fewer_contracts_than_listed_fails(self):
+        out = self.out().replace(self.lib_identity(), self.lib_identity(['Points']))
+        problems, _ = self.run_with(out=out)
+        self.assertTrue(any(f'the identity of {self.LIB_POINT} is over' in p and 'listed over' in p for p in problems), problems)
+
+    def test_an_identity_repeating_one_contracts_evidence_fails(self):
+        out = self.out().replace(self.lib_identity(), self.lib_identity(['Points'] * len(self.LIB_CONTRACTS)))
+        problems, _ = self.run_with(out=out)
+        self.assertTrue(any('names a contract twice' in p for p in problems), problems)
+
+    def test_an_identity_of_a_fictitious_point_fails(self):
+        fake = 'MapVotes purpose:FAKE check:FAKE'
+        problems, _ = self.run_with(out=self.out().replace(self.POINT, fake))
+        self.assertTrue(any(f'{fake} is an identity not on the reviewed list' in p for p in problems), problems)
+
+    def test_an_identity_renamed_to_a_point_that_ran_by_a_unit_test_fails(self):
+        ran = 'bigmap.commit: expect after.root == root'
+        out = self.out().replace(self.lib_identity(), self.lib_identity(point=ran)) \
+            + f'[aiken mutants]   outcome boundary: {ran} by commit_refuses_a_map_of_another_root\n'
+        problems, _ = self.run_with(out=out)
+        self.assertTrue(any(f'{ran} is both an identity and a mutant run' in p for p in problems), problems)
+        self.assertTrue(any(f'{ran} is an identity not on the reviewed list' in p for p in problems), problems)
+
+    def test_a_second_unmutated_declaration_fails(self):
+        first = f"[aiken mutants] unmutated script MapVotes: compact {'9a' * 28} silent {'9b' * 28}\n"
+        problems, _ = self.run_with(out=first + self.out())
+        self.assertTrue(any('the unmutated script line of MapVotes twice' in p for p in problems), problems)
+        problems, _ = self.run_with(out=self.out() + f"[aiken mutants] unmutated script Nowhere: compact {'9a' * 28} silent {'9b' * 28}\n")
+        self.assertTrue(any('outside the run' in p for p in problems), problems)
+
+    def test_every_outcome_format_counts_as_a_run(self):
+        for line in (f'[aiken mutants]   outcome verdict: {self.POINT} on MapVotes\n',
+                     f'[aiken mutants]   outcome verdict: {self.POINT} on MapVotes; members confirmed 2 of 2\n',
+                     f'[aiken mutants]   outcome trace: {self.POINT} on MapVotes (trace) [x]\n',
+                     f'[aiken mutants]   outcome boundary: {self.POINT} by some_test\n',
+                     f'[aiken mutants]   outcome survived: {self.POINT}\n'):
+            problems, _ = self.run_with(out=self.out() + line)
+            self.assertTrue(any('both an identity and a mutant run' in p for p in problems), (line, problems))
+
+    # #262 r13 (C410): exactly one D10 summary, with the M4 groups run.
+    def test_a_second_d10_summary_fails(self):
+        second = ('[aiken mutants] D10: 300 killed by a verdict, 44 by a trace class alone (I8), 4 by a support-library unit test alone'
+                  ' (F21 boundary); 2 group mutants, 1 killed by a verdict\n')
+        problems, _ = self.run_with(out=self.out() + second)
+        self.assertTrue(any('2 D10 lines, not one' in p for p in problems), problems)
+
+    def test_a_d10_summary_with_no_group_fails(self):
+        out = self.out().replace('2 group mutants, 2 killed by a verdict', '0 group mutants, 0 killed by a verdict')
+        problems, _ = self.run_with(out=out)
+        self.assertTrue(any('reports no group mutant' in p for p in problems), problems)
 
     def test_an_identity_line_whose_script_differs_fails(self):
         other = '9a' * 28
@@ -1211,19 +1303,23 @@ class M4MutantsTest(unittest.TestCase):
     def test_an_identity_that_also_ran_or_repeats_fails(self):
         problems, _ = self.run_with(out=self.out() + f'[aiken mutants]   outcome verdict: {self.POINT} on MapVotes\n')
         self.assertTrue(any('both an identity and a mutant run' in p for p in problems), problems)
-        problems, _ = self.run_with(out=self.out().replace(self.IDENTITY, self.IDENTITY * 2).replace(self.COUNT, self.COUNT.replace('1 identical', '2 identical')))
+        problems, _ = self.run_with(out=self.out().replace(self.IDENTITY, self.IDENTITY * 2).replace(self.COUNT, self.COUNT.replace('2 identical', '3 identical')))
         self.assertTrue(any('twice' in p for p in problems), problems)
 
     def test_the_identity_count_must_match(self):
-        problems, _ = self.run_with(out=self.out().replace(self.COUNT, self.COUNT.replace('1 identical', '0 identical')))
-        self.assertTrue(any('0 identical scripts counted, 1 identity lines' in p for p in problems), problems)
+        problems, _ = self.run_with(out=self.out().replace(self.COUNT, self.COUNT.replace('2 identical', '1 identical')))
+        self.assertTrue(any('1 identical scripts counted, 2 identity lines' in p for p in problems), problems)
         problems, _ = self.run_with(out=self.out().replace(self.COUNT, ''))
         self.assertTrue(any('0 identity count lines' in p for p in problems), problems)
 
-    def run_with(self, out=None, case='ran', extra=None, tests=None):
+    def run_with(self, out=None, case='ran', extra=None, tests=None, identities=''):
         with tempfile.TemporaryDirectory() as root:
             d = Path(root) / check.M4_RESULTS
             d.mkdir(parents=True)
+            if identities is not None:
+                listed = Path(root) / check.M4_IDENTITIES
+                listed.parent.mkdir(parents=True, exist_ok=True)
+                listed.write_text(identities or self.listed())
             text = self.out() if out is None else out
             suite(d, 'state.examples.dsl.AikenMutationTest', out=text, cases={'everyAikenCheckIsKilledBySomeScenario()': case})
             if extra:
@@ -1252,8 +1348,8 @@ class M4MutantsTest(unittest.TestCase):
     def test_another_scope_fails(self):
         problems, _ = self.run_with(out=self.out().replace(self.SCOPE, '[aiken mutants] scope: M1+M2, 40 contracts\n'))
         self.assertTrue(any('M4 scope did not run alone' in p for p in problems), problems)
-        problems, _ = self.run_with(out=self.out().replace("11 on the toolchain's", "10 on the toolchain's"))
-        self.assertTrue(any('expected 11, 11 and 1' in p for p in problems), problems)
+        problems, _ = self.run_with(out=self.out().replace("12 on the toolchain's", "11 on the toolchain's"))
+        self.assertTrue(any('expected 12, 12 and 1' in p for p in problems), problems)
 
     def test_the_traced_build_is_required(self):
         problems, _ = self.run_with(out=self.out().replace(' (traced validators, -t compact)', ''))
@@ -1266,6 +1362,9 @@ class M4MutantsTest(unittest.TestCase):
             d = Path(root) / check.M4_RESULTS
             d.mkdir(parents=True)
             suite(d, 'state.examples.dsl.AikenMutationTest', out=self.out(), cases={'everyAikenCheckIsKilledBySomeScenario()': 'ran'})
+            listed = Path(root) / check.M4_IDENTITIES
+            listed.parent.mkdir(parents=True, exist_ok=True)
+            listed.write_text(self.listed())
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 self.assertEqual(1, check.main(['--m4-mutants', '--root', root]))

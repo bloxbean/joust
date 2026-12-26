@@ -238,16 +238,50 @@ class JscV2M4KillVectorsTest {
             var e = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> translated.apply(untyped));
             assertTrue(e.getMessage().contains("not translated"), e.getMessage());
         }
-        // Arguments, by the method's declared parameter types: init(tokenPolicy: Hash, tokenName: Bytes).
+        // Arguments, by the method's declared parameter types: init(tokenPolicy: Hash, tokenName: Bytes), each at its own field
+        // of CreateInstance (seed, tokenPolicy, tokenName, ...: fields 1 and 2).
+        var seed = org.julclang.core.PlutusData.bytes(new byte[32]);
         for (int i : new int[]{0, 1}) {
             f.own.clear();
             var tx = new TxModel(TxModel.Kind.CREATE);
-            tx.mintRedeemer = org.julclang.core.PlutusData.constr(0, f.rawArg("init", i, f.ownPolicy()));
+            var args = new org.julclang.core.PlutusData[]{org.julclang.core.PlutusData.bytes(foreign), org.julclang.core.PlutusData.bytes(ab)};
+            args[i] = f.rawArg("init", i, f.ownPolicy(), BigInteger.ZERO, 1 + i);
+            tx.mintRedeemer = org.julclang.core.PlutusData.constr(0, seed, args[0], args[1]);
             var refs = f.own.place(tx, List.of(), own).refs();
             long declared = refs.stream().mapToLong(r -> r.paths().size()).sum();
             assertEquals(i == 0 ? 1 : 0, declared, "init's parameter " + i + (i == 0 ? " (Hash)" : " (Bytes)"));
             f.own.clear();
         }
+        // #262 r13 C405 (Codex's relocations, Locker's init with a foreign tokenPolicy): the own policy placed in tokenName
+        // (Bytes, field 2) declares nothing, however it was encoded: typed as tokenName itself, untyped (raw: provenance
+        // alone, no declaration), or typed as tokenPolicy (argument 0, field 1) and moved into field 2. A context holding it
+        // is refused as untranslated, never renamed. (Each context is the retargeted one ownScript is given: its purpose the
+        // other build's policy.)
+        java.util.List<java.util.function.Supplier<org.julclang.core.PlutusData>> relocated = List.of(
+                () -> f.rawArg("init", 1, f.ownPolicy(), BigInteger.ZERO, 2),
+                () -> f.raw(f.ownPolicy()),
+                () -> f.rawArg("init", 0, f.ownPolicy(), BigInteger.ZERO, 1));
+        for (int k = 0; k < relocated.size(); k++) {
+            f.own.clear();
+            var tx = new TxModel(TxModel.Kind.CREATE);
+            tx.mintRedeemer = org.julclang.core.PlutusData.constr(0, seed, org.julclang.core.PlutusData.bytes(foreign), relocated.get(k).get());
+            var refs = f.own.place(tx, List.of(), own);
+            assertEquals(0, refs.refs().stream().mapToLong(r -> r.paths().size()).sum(), "relocation " + k + " declares no reference");
+            var ctx = org.julclang.testkit.ScriptContextTestBuilder.minting(new org.julclang.ledger.PolicyId(to)).redeemer(tx.mintRedeemer).buildPlutusData();
+            var e = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> AikenLeg.ownScript(ctx, own, to, refs));
+            assertTrue(e.getMessage().contains("not translated"), "relocation " + k + ": " + e.getMessage());
+            f.own.clear();
+        }
+        // The control: the same encoding at its own place (tokenPolicy, field 1) is renamed there.
+        f.own.clear();
+        var tx = new TxModel(TxModel.Kind.CREATE);
+        tx.mintRedeemer = org.julclang.core.PlutusData.constr(0, seed, f.rawArg("init", 0, f.ownPolicy(), BigInteger.ZERO, 1), org.julclang.core.PlutusData.bytes(ab));
+        var refs = f.own.place(tx, List.of(), own);
+        var ctx = org.julclang.testkit.ScriptContextTestBuilder.minting(new org.julclang.ledger.PolicyId(to)).redeemer(tx.mintRedeemer).buildPlutusData();
+        var r = AikenLeg.ownScript(ctx, own, to, refs);
+        assertEquals(0, AikenLegOwnScriptTest.payloads(r).stream().mapToLong(d -> AikenLegOwnScriptTest.count(d, own)).sum(), "the own policy at its place: renamed");
+        assertTrue(AikenLegOwnScriptTest.payloads(r).stream().mapToLong(d -> AikenLegOwnScriptTest.count(d, to)).sum() > 0, "the other build's policy there");
+        f.own.clear();
     }
 
     static final byte[] OTHER_INSTANCE = StateHarness.fill(32, 0x3C);   // another instance's token name under the own policy
@@ -330,6 +364,23 @@ class JscV2M4KillVectorsTest {
         armory.defaultShared = FourWay.rec("State", Bytes.of(ADMIN), true);
         Rec vault = FourWay.rec("Vault", Bytes.of(ANN), n(0), bigmap());
         refused(armory.check("stash", vault, List.of(Bytes.of(LONG), n(2)), null, ANN), "stashing a 65-byte item");
+    }
+
+    /**
+     * #262 r13 (C404, V716): a negative BigMap value where no require of the contract refuses it first: Safes.note writes
+     * any integer (its value -1, under a short key), and Bounds' write and discarded compute one (JscV2M1aFourWayTest).
+     * BigMap.set's own check refuses it ("BigMap.set: a value cannot be negative") on every leg; without that check the
+     * write still fails, in integer_to_bytearray (untraced): bigmap.set_int's mutant is killed by its trace (rule 2).
+     */
+    @Test
+    void negativeBigMapWrites() throws Exception {
+        var safes = LEGS.get("Safes");
+        safes.defaultShared = FourWay.rec("State", Bytes.of(ADMIN), true);
+        Rec made = FourWay.rec("Safe", Bytes.of(ANN), Bytes.of(POLICY), Bytes.of(GOLD), n(70), bigmap(GOLD, 70));
+        refused(safes.check("note", made, List.of(Bytes.of("k".getBytes()), n(-1)), safes.objectFunds(at(ANN, 0, 0), ValueV.NONE, gold(70)), ANN),
+                "a safe's note of -1");
+        refused(safes.check("note", made, List.of(Bytes.of(GOLD), n(-1)), safes.objectFunds(at(ANN, 0, 0), ValueV.NONE, gold(70)), ANN),
+                "a safe's note of -1 over a key the map holds");
     }
 
     /** MapVotes: a vote with no votes under its voter (check:any); creations under ill-formed params (#params, paramsQuorum). */
@@ -451,6 +502,12 @@ class JscV2M4KillVectorsTest {
         h.assertAccepted(destroy(h, Ledger.State.class, s, held, LedgerValidator.Settle::new, new LedgerValidator.BurnInstance(), pays, ADMIN));
         h.assertRejected(destroy(h, Ledger.State.class, s, negative(h), LedgerValidator.Settle::new, new LedgerValidator.BurnInstance(),
                 JulcList.empty(), ADMIN), "Ledger.settle (closed): a negative balance");
+        // #262 r13 (V717, C409): a balance of -1. The closer's half, quot(-1, 2), is 0 (quotient_integer rounds toward zero), so
+        // #pay:spend5.1 passes and the admin's -1 - 0 = -1 meets #pay:spend5.2 alone; without it, payout.paid's positive-amount
+        // check refuses it under its own trace (#pay:spend5.2's trace kill), and with both gone (and #pay:spend5.1) the group
+        // pay-Ledger-settle-closed accepts it.
+        h.assertRejected(destroy(h, Ledger.State.class, s, BigInteger.valueOf(-1), LedgerValidator.Settle::new, new LedgerValidator.BurnInstance(),
+                JulcList.empty(), ADMIN), "Ledger.settle (closed): a balance of -1");
     }
 
     /** Shop.close with no lines pays the owner the balance: the close vectors; with one line, the line's cut and the rest. */

@@ -121,6 +121,8 @@ tasks.named('test') {
         excludeTestsMatching 'org.julclang.state.toolchain.AikenToolchainM4ParityTest'
         // TEST ONLY (#245): examples:dsl-aiken's M2 probes, whose JuLC classes only aikenLegTest puts on the class path.
         excludeTestsMatching 'org.julclang.state.toolchain.AikenProbeFourWayTest'
+        // TEST ONLY (#262 r13): examples:dsl-aiken-m4's probe, whose JuLC classes only the M4 tasks put on the class path.
+        excludeTestsMatching 'org.julclang.state.toolchain.JscV2M4ProbeFourWayTest'
     }
     fourWayInputs(it)
     dependsOn ':examples:counter:classes', ':examples:bank:classes', ':examples:vault:classes', ':examples:escrow:classes',
@@ -246,11 +248,14 @@ tasks.named('check') { dependsOn aikenLegM3Test }
 // two phases against the Gradle path (AikenToolchainM4ParityTest), then the native pass (AikenLegM4NativeTest). Their own
 // JVMs: joust.aiken.leg.m4classes makes AikenLeg's extended legs M4's. Part of check.
 def aikenM4Classes = project(':examples:dsl-aiken-m4').layout.buildDirectory.dir('classes/java/main')
+// TEST ONLY (#262 r13 C403): the JuLC build of examples:dsl-aiken-m4's probe (its probe source set), for
+// JscV2M4ProbeFourWayTest (one of AikenLegM4FourWayTest's classes).
+def aikenM4ProbeClasses = project(':examples:dsl-aiken-m4').layout.buildDirectory.dir('classes/java/probe')
 def aikenLegM4Records = layout.buildDirectory.dir("aikenLegM4/${(project.hasProperty('joust.traces') && project.property('joust.traces').toString() != 'false') ? 'traced' : 'default'}")
 def aikenLegM4Common = { Test t ->
     t.group = 'verification'
     t.testClassesDirs = sourceSets.test.output.classesDirs
-    t.classpath = sourceSets.test.runtimeClasspath
+    t.classpath = sourceSets.test.runtimeClasspath + files(aikenM4ProbeClasses)
     t.useJUnitPlatform()
     t.jvmArgs '--enable-native-access=ALL-UNNAMED'
     t.maxHeapSize = '2g'
@@ -261,7 +266,7 @@ def aikenLegM4Common = { Test t ->
     if (project.hasProperty('joust.aiken.leg.dump')) t.systemProperty 'joust.aiken.leg.dump', project.property('joust.aiken.leg.dump').toString()
     t.inputs.dir(aikenM4Classes).withPropertyName('aikenM4Classes').withPathSensitivity(PathSensitivity.RELATIVE)
     fourWayInputs(t)
-    t.dependsOn ':examples:dsl-aiken-m4:classes'
+    t.dependsOn ':examples:dsl-aiken-m4:classes', ':examples:dsl-aiken-m4:probeClasses'
     t.dependsOn tasks.named('test').get().dependsOn
     t.testLogging { showStandardStreams = true; events 'passed', 'failed', 'skipped' }
     def records = new File(aikenM4Classes.get().asFile, 'META-INF/joust/onchain')

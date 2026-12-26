@@ -15,7 +15,9 @@ import java.util.List;
  *   <li>{@code d10-m4-equivalents.tsv}: {@code <mutant id> TAB <reason> TAB <citations, " ;; " between>};</li>
  *   <li>{@code d10-m4-groups.tsv}: {@code <group> TAB <contract> TAB <members, " ;; " between> TAB <why>};</li>
  *   <li>{@code d10-m4-exemptions.tsv}: {@code <kind> TAB <LEDGER|BUILTIN|DEAD|REDECODE> TAB <reason> TAB <boundary vector>
- *   TAB <mask, or empty>}: entries of the existing categories (D10.Exempt) only.</li>
+ *   TAB <mask, or empty>}: entries of the existing categories (D10.Exempt) only;</li>
+ *   <li>{@code d10-m4-identities.tsv} (#262 r13 V718): {@code <point> TAB <row> TAB <contracts, ","> TAB <reason>}: the
+ *   reviewed identity points ({@link AikenMutationTest#identityProblems}).</li>
  * </ul>
  * Blank lines, a lone {@code #} and lines starting with {@code "# "} are comments (a row may start with a generated kind, {@code #read}). The M1 and M2 runs never take these entries (D10.inScope),
  * nor the M4 run theirs.
@@ -24,7 +26,14 @@ final class D10ListsM4 {
     private D10ListsM4() {}
 
     static final String SEP = " ;; ";
-    static final String EQUIVALENTS_FILE = "d10-m4-equivalents.tsv", GROUPS_FILE = "d10-m4-groups.tsv", EXEMPTIONS_FILE = "d10-m4-exemptions.tsv";
+    static final String EQUIVALENTS_FILE = "d10-m4-equivalents.tsv", GROUPS_FILE = "d10-m4-groups.tsv", EXEMPTIONS_FILE = "d10-m4-exemptions.tsv",
+            IDENTITIES_FILE = "d10-m4-identities.tsv";
+
+    /** #262 r13 V718: a reviewed identity point: its row, the exact contracts it is identical on, and why. */
+    record Identity(String point, String row, List<String> contracts, String reason) {}
+
+    static final List<Identity> IDENTITIES = read(IDENTITIES_FILE, 4).stream()
+            .map(r -> new Identity(r[0], r[1], Arrays.stream(r[2].split(",")).map(String::strip).toList(), r[3])).toList();
 
     static final List<D10.Equivalent> EQUIVALENT = read(EQUIVALENTS_FILE, 3).stream()
             .map(r -> new D10.Equivalent(r[0], "M4", r[1], split(r[2]))).toList();

@@ -400,6 +400,38 @@ class AikenMutationTest {
         return identityLine(rowOf(m), m.id(), m.contracts(), scripts, baseCompact, build(cc, m, "silent"), baseSilent);
     }
 
+    /**
+     * #262 r13 (V718, C406): the run's identities ({@code found}: point -> its row and the contracts it is identical on)
+     * against the reviewed list: an identity not listed (a mutation operator that stops mutating would otherwise only shrink
+     * the counts), a listed one in another row or over other contracts, a listed point the run did not find identical (stale),
+     * and a list naming a point twice each give a problem.
+     */
+    static List<String> identityProblems(Map<String, Map.Entry<String, List<String>>> found, List<D10ListsM4.Identity> listed) {
+        var problems = new ArrayList<String>();
+        var byPoint = new LinkedHashMap<String, D10ListsM4.Identity>();
+        for (var i : listed) {
+            if (byPoint.put(i.point(), i) != null) problems.add("identity listed twice: " + i.point());
+            if (new java.util.HashSet<>(i.contracts()).size() != i.contracts().size()) problems.add("identity " + i.point() + ": a contract listed twice");
+            if (i.reason().isBlank()) problems.add("identity " + i.point() + ": no reason");
+        }
+        found.forEach((point, e) -> {
+            var l = byPoint.get(point);
+            if (l == null) {
+                problems.add("an identity not on the reviewed list (d10-m4-identities.tsv): " + point + " (row " + e.getKey() + ", " + e.getValue()
+                        + "): a mutation that changes no script is reviewed, never silently uncounted");
+                return;
+            }
+            if (!l.row().equals(e.getKey())) problems.add("identity " + point + ": row " + e.getKey() + ", listed " + l.row());
+            if (!new java.util.TreeSet<>(l.contracts()).equals(new java.util.TreeSet<>(e.getValue())) || e.getValue().size() != new java.util.HashSet<>(e.getValue()).size()) {
+                problems.add("identity " + point + ": identical on " + e.getValue() + ", listed on " + l.contracts());
+            }
+        });
+        for (var i : listed) {
+            if (!found.containsKey(i.point())) problems.add("a listed identity the run did not find identical (stale): " + i.point());
+        }
+        return problems;
+    }
+
     /** The unmutated scripts' hashes of contract {@code c}, both builds; the checker compares each identity line with them. */
     static String unmutatedLine(String c, Map<String, String> compact, Map<String, String> silent) {
         return "[aiken mutants] unmutated script " + c + ": compact " + scriptHash(compact.get(c)) + " silent " + scriptHash(silent.get(c));
@@ -430,10 +462,10 @@ class AikenMutationTest {
         }
         // ADR-0026 M2: the contracts whose scenarios are the toolchain's four-way tests (AikenLegMutants, in its own JVMs).
         // TEST ONLY: the M2 probes (#245) are mutated with them, on the same four-way tests.
-        var legContracts = M4 ? List.copyOf(AikenParityTest.CONTRACTS)
+        var legContracts = M4 ? java.util.stream.Stream.concat(AikenParityTest.CONTRACTS.stream(), M4_PROBES.stream()).toList()
                 : M2 ? java.util.stream.Stream.concat(AikenParityTest.CONTRACTS.stream().filter(c -> !contracts.contains(c)),
                 AikenLegs.LEG_PROBES.stream()).toList() : List.<String>of();
-        if (M4) assertEquals(new java.util.TreeSet<>(M4_CONTRACTS), new java.util.TreeSet<>(legContracts), "the M4 contracts (joust.aiken.contracts)");
+        if (M4) assertEquals(new java.util.TreeSet<>(M4_RUN_CONTRACTS), new java.util.TreeSet<>(legContracts), "the M4 contracts (joust.aiken.contracts) and probes (joust.aiken.m4probes)");
         var all = new ArrayList<>(contracts);
         all.addAll(legContracts);
         var mutants = enumerate(all);
@@ -564,6 +596,7 @@ class AikenMutationTest {
             var survivors = new ArrayList<String>();
             var stillborn = new ArrayList<String>();
             var identical = new java.util.LinkedHashSet<String>();   // #262 r12: identity mutants, not counted
+            var identityFound = new LinkedHashMap<String, Map.Entry<String, List<String>>>();   // #262 r13 V718: point -> row, contracts
             var identityLines = new ArrayList<String>();
             var broken = new ArrayList<String>();
             var texts = new java.util.HashMap<String, String>();
@@ -601,6 +634,7 @@ class AikenMutationTest {
                 }
                 if (r[0] == IDENTICAL) {
                     identical.add(m.id());
+                    identityFound.put(m.id(), Map.entry(rowOf(m), m.contracts()));
                     identityLines.add((String) r[1]);
                     continue;
                 }
@@ -715,6 +749,9 @@ class AikenMutationTest {
             d10.removeIf(x -> M3_ONLY.keySet().stream().anyMatch(id -> deadUnderLiteralFalse(id) && survivors.contains(id)
                     && x.equals("F21: the kind " + id + " has no kill (1 mutants)")));
             MISSING_GROUPS.forEach(g -> d10.add("group not generated: " + g));
+            // #262 r13 V718: every identity is a reviewed one, and every reviewed one is still an identity (a filtered run is
+            // no evidence and fails below anyway).
+            if (IDENTITY && filter == null) d10.addAll(identityProblems(identityFound, D10ListsM4.IDENTITIES));
             d10report.forEach(x -> System.out.println("[aiken mutants]   kind " + x));
             d10.forEach(x -> System.out.println("[aiken mutants]   D10 PROBLEM: " + x));
             assertNull(filter, "a run filtered by -PaikenMutantFilter (debugging only) is never a mutation run's evidence");
@@ -1714,11 +1751,19 @@ class AikenMutationTest {
         var out = new LinkedHashMap<String, Integer>();
         String[] where = {"?", "?"};
         int armIndent = -1;
+        boolean single = false;
         for (int i = 0; i < lines.length; i++) {
             String before = where[1];
             armOf(lines[i], where);
-            if (!where[1].equals(before)) armIndent = lines[i].strip().endsWith("-> {") ? indentOf(lines[i]) : -1;
-            if (armIndent >= 0 && where[0].equals("spend") && indentOf(lines[i]) == armIndent + 2 && ARM_KIND.matcher(lines[i]).matches()) {
+            // #262 r13 (the M4 probe Drawers): a spend handler of one redeemer constructor has no `when` (its fields are bound
+            // by `let CallX { .. } = redeemer`), and an owned type's arm tests its object kind next, at the same indentation
+            // (an instance's test there is the dispatch's, KIND, as before).
+            if (!where[1].equals(before)) {
+                single = lines[i].strip().endsWith("= redeemer") && lines[i].strip().startsWith("let ");
+                armIndent = lines[i].strip().endsWith("-> {") ? indentOf(lines[i]) : single ? indentOf(lines[i]) - 2 : -1;
+            }
+            if (armIndent >= 0 && where[0].equals("spend") && indentOf(lines[i]) == armIndent + 2 && ARM_KIND.matcher(lines[i]).matches()
+                    && !(single && lines[i].contains("instance.is_instance_token"))) {
                 assertNull(out.put(where[1], i), where[1] + ": two kind tests");
                 armIndent = -1;
             }
@@ -1734,7 +1779,7 @@ class AikenMutationTest {
     static List<String> m4Rows(List<Mutant> mutants, java.util.Set<String> verdict, java.util.Set<String> trace, java.util.Set<String> boundary,
                                List<String> equivalent, java.util.Set<String> stillborn) {
         var rows = new java.util.LinkedHashMap<String, int[]>();   // mutants, verdict, trace, boundary, equivalent, exempt kind, stillborn
-        for (String c : M4_CONTRACTS) rows.put(c, new int[7]);
+        for (String c : M4_RUN_CONTRACTS) rows.put(c, new int[7]);
         rows.put(M4_MODULE + ".ak", new int[7]);   // the cited mutants of other modules get their rows as they come
         var exempt = new java.util.HashSet<String>();
         for (var x : D10.EXEMPT) if (D10.inScope(x.scope(), M2)) exempt.add(x.kind());
@@ -1929,6 +1974,12 @@ class AikenMutationTest {
     /** The M4 contracts (ADR-0026 §8 M4: examples:dsl-aiken-m4's list, AikenLeg.M4). */
     static final List<String> M4_CONTRACTS = List.of("Points", "Token", "Ledger", "Shelf", "Bounds", "Locker", "Safes", "Armory", "MapInbox",
             "MapVotes", "Shop");
+    /**
+     * TEST ONLY (#262 r13 C403): the M4 probe (examples:dsl-aiken-m4's src/probe/jsc, joust.aiken.m4probes), mutated as the M4
+     * contracts are, with a row of its own, on the toolchain's M4 four-way tests (JscV2M4ProbeFourWayTest).
+     */
+    static final List<String> M4_PROBES = M4 ? List.of(AikenLegs.prop("joust.aiken.m4probes").split(",")) : List.of();
+    static final List<String> M4_RUN_CONTRACTS = java.util.stream.Stream.concat(M4_CONTRACTS.stream(), List.of("Drawers").stream()).toList();
     /** M1's support modules: every line-wise rewrite of theirs compiles (the review rounds of #234 checked them). */
     static final java.util.Set<String> M1_MODULES = java.util.Set.of("context", "instance", "payout", "time", "bytes", "math", "crypto", "list");
     static final List<String> M2_SUPPORT_MODULES = List.of("context", "instance", "payout", "time", "bytes", "math", "crypto", "list",

@@ -24,9 +24,23 @@ def m4 = ['Points', 'Token', 'Ledger', 'Shelf', 'Bounds', 'Locker', 'Safes', 'Ar
 def imported = ['Oracle']
 def libraries = ['fees']
 ext.aikenContracts = m4
+// TEST ONLY (ADR-0026 D10 on M4, #262 r13 C403): the M4 probe, whose scenarios are the toolchain's four-way tests
+// (JscV2M4ProbeFourWayTest, in aikenLegM4Test and the M4 mutation run), never this module's: Drawers (a destroy reading
+// isEmpty on a BigMap written in it, through a constructed owned record's field). Built as examples:dsl-aiken's probes are
+// (Aiken in main, JuLC in the probe source set below); mutated as the M4 contracts are; never in the size table, the DevKit
+// runs or the toolchain parity (joust.aiken.contracts stays the M4 list).
+def probes = ['Drawers']
+ext.aikenProbes = probes
+def probeJsc = file('src/probe/jsc')
 
 configurations {
     jsc
+}
+
+// The probe's JuLC build (its JuLC leg; examples/dsl is the M4 contracts'): the default backend, exactly as examples/dsl
+// compiles. Never on a class path with main (the same simple names): the toolchain's M4 tasks read it by path.
+sourceSets {
+    probe
 }
 
 dependencies {
@@ -40,6 +54,11 @@ dependencies {
     annotationProcessor project(path: ':julc-state-api', configuration: 'onchainSources')
 
     testImplementation project(':julc-state-testkit')
+
+    probeImplementation project(':julc-state-runtime')
+    probeAnnotationProcessor project(':julc-state-processor')
+    probeAnnotationProcessor libs.julc.annotation.processor
+    probeAnnotationProcessor project(path: ':julc-state-api', configuration: 'onchainSources')
 }
 
 def dsl = project(':examples:dsl')
@@ -52,6 +71,9 @@ def syncJsc = tasks.register('syncJsc', Sync) {
     from(dslJsc) {
         (m4 + imported).each { c -> include "${pkg}/${c}.jsc", "${pkg}/${c}.abi.json" }
         libraries.each { l -> include "${pkg}/${l}.jsc" }
+    }
+    from(probeJsc) {
+        probes.each { c -> include "${pkg}/${c}.jsc", "${pkg}/${c}.abi.json" }
     }
     into jscSrc
     doLast {
@@ -75,6 +97,32 @@ def generateJsc = tasks.register('generateJsc', JavaExec) {
 }
 sourceSets.main.java.srcDir(files(jscOut).builtBy(generateJsc))
 tasks.named('processResources') { from(files(jscOut).builtBy(generateJsc)) { include '**/*.jscmap.json' } }
+
+// The probe lowered alone for its JuLC build (the default backend).
+def probeJscSrc = layout.buildDirectory.dir('jsc/probe')
+def syncProbeJsc = tasks.register('syncProbeJsc', Sync) {
+    description = 'Syncs the test-only M4 probe contracts'
+    from(probeJsc) {
+        probes.each { c -> include "${pkg}/${c}.jsc", "${pkg}/${c}.abi.json" }
+    }
+    into probeJscSrc
+}
+def probeJscOut = layout.buildDirectory.dir('generated/sources/jsc/java/probe')
+def generateProbeJsc = tasks.register('generateProbeJsc', JavaExec) {
+    description = 'Lowers the test-only M4 probe contracts to Java for their JuLC build (the default backend)'
+    classpath = configurations.jsc
+    mainClass = 'org.julclang.state.dsl.JscMain'
+    dependsOn syncProbeJsc
+    inputs.dir(probeJscSrc)
+    outputs.dir(probeJscOut)
+    args probeJscSrc.get().asFile.path, probeJscOut.get().asFile.path
+}
+sourceSets.probe.java.srcDir(files(probeJscOut).builtBy(generateProbeJsc))
+// examples/dsl's processor options, so that the probe's JuLC script is built as the M4 contracts' are.
+tasks.named('compileProbeJava', JavaCompile) {
+    options.compilerArgs += ['-Ajulc.blueprint=false']
+    if (project.hasProperty('joust.traces') && project.property('joust.traces').toString() != 'false') options.compilerArgs += ['-Ajoust.traces=true']
+}
 // examples/dsl's processor option: the vote and propose handlers have no CIP-57 vocabulary in JuLC's blueprint (ADR-0010).
 tasks.named('compileJava', JavaCompile) { options.compilerArgs += ['-Ajulc.blueprint=false'] }
 

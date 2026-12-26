@@ -610,6 +610,22 @@ test open_fails_on_a_read_proof_that_is_not_a_constructor() fail {
   open(root1, c).root == root1 || True
 }
 
+// #262 r13 (C407, V720): bigmap's own seq, as effects.ak's twin test checks effects.seq (the BUILTIN exemption of
+// bigmap.seq names this test as its boundary): a forced value that fails refuses where seq stands, whether or not seq
+// inspects it, since Aiken applies the argument before the body. The value carries its own constructor test (a bare cast
+// round trip is removed by Aiken's optimiser and checks nothing).
+test seq_keeps_a_failing_value_evaluated() fail {
+  let must_int = fn(d: Data) -> Int {
+    if builtin.choose_data(d, False, False, False, True, False) {
+      builtin.un_i_data(d)
+    } else {
+      fail
+    }
+  }
+  expect seq(builtin.i_data(must_int(builtin.b_data(#"01"))))
+  True
+}
+
 test commit_returns_the_new_root_for_the_net_writes() {
   let m = set_int(
     set_int(open(root1, claim(policy, owner(), 0, root1, [], [], #"")), k1, 1),

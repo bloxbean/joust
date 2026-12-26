@@ -263,4 +263,46 @@ class D10CheckerTest {
                 Map.of(tipper, Set.of("(untraced) v")), true, Path.of("."), new ArrayList<>());
         assertTrue(problems.stream().anyMatch(p -> p.startsWith("r23: " + tipper + " is not a check named individually")), problems.toString());
     }
+
+    /**
+     * #262 r13 (V718): the reviewed identity list pins the identity set. Fable's neutered operator (a mutation of the
+     * {@code continues} conjunct that changes no script) becomes an unlisted identity and fails; a listed point the run did
+     * not find identical (stale), another row and another set of contracts fail too. The list on disk names the four points.
+     */
+    @Test
+    void theIdentityList_pinsTheIdentitySet() {
+        var listed = List.of(new D10ListsM4.Identity("MapVotes purpose:CERTIFY check:allowed", "MapVotes", List.of("MapVotes"), "literal True"),
+                new D10ListsM4.Identity("bigmap.get: x", "bigmap.ak", List.of("Points", "Token"), "unreached"));
+        var found = new java.util.LinkedHashMap<String, Map.Entry<String, List<String>>>();
+        found.put("MapVotes purpose:CERTIFY check:allowed", Map.entry("MapVotes", List.of("MapVotes")));
+        found.put("bigmap.get: x", Map.entry("bigmap.ak", List.of("Token", "Points")));
+        assertEquals(List.of(), AikenMutationTest.identityProblems(found, listed));
+        // The neutered operator: every continues conjunct of an arm identical, uncounted, unless reviewed.
+        var neutered = new java.util.LinkedHashMap<>(found);
+        neutered.put("Points spend:Award continues:in", Map.entry("Points", List.of("Points")));
+        assertTrue(AikenMutationTest.identityProblems(neutered, listed).stream()
+                .anyMatch(p -> p.startsWith("an identity not on the reviewed list (d10-m4-identities.tsv): Points spend:Award continues:in")));
+        var stale = new java.util.LinkedHashMap<>(found);
+        stale.remove("bigmap.get: x");
+        assertEquals(List.of("a listed identity the run did not find identical (stale): bigmap.get: x"), AikenMutationTest.identityProblems(stale, listed));
+        var fewer = new java.util.LinkedHashMap<>(found);
+        fewer.put("bigmap.get: x", Map.entry("bigmap.ak", List.of("Points")));
+        assertTrue(AikenMutationTest.identityProblems(fewer, listed).stream().anyMatch(p -> p.startsWith("identity bigmap.get: x: identical on [Points]")));
+        var twice = new java.util.LinkedHashMap<>(found);
+        twice.put("bigmap.get: x", Map.entry("bigmap.ak", List.of("Points", "Token", "Token")));
+        assertTrue(AikenMutationTest.identityProblems(twice, listed).stream().anyMatch(p -> p.startsWith("identity bigmap.get: x: identical on")));
+        var row = new java.util.LinkedHashMap<>(found);
+        row.put("bigmap.get: x", Map.entry("Points", List.of("Points", "Token")));
+        assertTrue(AikenMutationTest.identityProblems(row, listed).stream().anyMatch(p -> p.equals("identity bigmap.get: x: row Points, listed bigmap.ak")));
+        assertTrue(AikenMutationTest.identityProblems(found, List.of(listed.get(0), listed.get(0), listed.get(1))).contains(
+                "identity listed twice: MapVotes purpose:CERTIFY check:allowed"));
+        // The reviewed list itself: the four points, each with its row and a reason.
+        assertEquals(java.util.Set.of("MapVotes purpose:CERTIFY check:allowed", "MapVotes purpose:PROPOSE purpose:propose",
+                        "bigmap.get: if entry_present(e) { -> if True {", "bigmap.get_option_int: if entry_present(e) { -> if True {"),
+                D10ListsM4.IDENTITIES.stream().map(D10ListsM4.Identity::point).collect(java.util.stream.Collectors.toSet()));
+        for (var i : D10ListsM4.IDENTITIES) {
+            assertFalse(i.reason().isBlank(), i.point());
+            if (i.row().equals("bigmap.ak")) assertFalse(i.contracts().contains("Shop"), "Shop imports no BigMap: " + i.point());
+        }
+    }
 }

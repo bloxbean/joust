@@ -1,0 +1,29 @@
+jsc 1
+package org.julclang.state.examples.dsl
+
+// TEST ONLY. Not an example: never deployed, never shipped, not in examples/dsl and not in the size table (ADR-0026 D10 on
+// M4, #262 r13 C403). A probe of examples:dsl-aiken-m4 whose scenarios are the toolchain's four-way tests
+// (JscV2M4ProbeFourWayTest). close reads isEmpty on a BigMap written in the same destroy, through the field of a
+// constructed owned record (the checker allows the write there: a record field, no binding, no next state), so the
+// conjunct of bigmap.is_empty that reads the writes decides a verdict.
+contract Drawers {
+  state { keeper: Key }
+
+  owned Drawer { owner: Key, m: BigMap<Key, Int> }
+
+  init() {
+    return { keeper: caller }
+  }
+
+  owned init Drawer.open() {
+    return { owner: caller, m: BigMap.empty() }
+  }
+
+  // probe = false closes the drawer. probe = true also requires the drawer, after a write under its owner, to be empty:
+  // never, so every such call is refused. Without is_empty's writes conjunct, an empty drawer's root alone would answer
+  // and the call would be accepted.
+  owned destroy Drawer.close(probe: Bool) only owner {
+    require(!probe || (Drawer { ...state, m: m.set(owner, 1) }).m.isEmpty, "not empty")
+    pay(owner, balance)
+  }
+}
