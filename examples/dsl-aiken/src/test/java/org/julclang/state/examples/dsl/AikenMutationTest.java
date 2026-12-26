@@ -447,6 +447,33 @@ class AikenMutationTest {
     static final int TEST_MINUTES = 210;
     static final int CI_STEP_MARGIN_MINUTES = 30;
 
+    /** The run's contracts with scenarios here (none in the M4 run: its contracts all run on the toolchain's M4 four-way tests). */
+    static List<String> scenarioContracts() {
+        var contracts = new ArrayList<String>();
+        if (!M4) {
+            contracts.addAll(AikenParityTest.SCENARIOS);
+            contracts.addAll(AikenLegs.PROBES);
+        }
+        return contracts;
+    }
+
+    /**
+     * ADR-0026 M2: the contracts whose scenarios are the toolchain's four-way tests (AikenLegMutants, in its own JVMs). TEST
+     * ONLY: the M2 probes (#245) are mutated with them, on the same four-way tests.
+     */
+    static List<String> legContracts(List<String> contracts) {
+        return M4 ? java.util.stream.Stream.concat(AikenParityTest.CONTRACTS.stream(), M4_PROBES.stream()).toList()
+                : M2 ? java.util.stream.Stream.concat(AikenParityTest.CONTRACTS.stream().filter(c -> !contracts.contains(c)),
+                AikenLegs.LEG_PROBES.stream()).toList() : List.<String>of();
+    }
+
+    /** #262 r14: every contract the run enumerates (what {@link #everyAikenCheckIsKilledBySomeScenario} passes to enumerate). */
+    static List<String> runContracts() {
+        var all = new ArrayList<>(scenarioContracts());
+        all.addAll(legContracts(all));
+        return all;
+    }
+
     @Test
     @org.junit.jupiter.api.Timeout(value = TEST_MINUTES, unit = java.util.concurrent.TimeUnit.MINUTES)
     void everyAikenCheckIsKilledBySomeScenario() throws Exception {
@@ -455,16 +482,8 @@ class AikenMutationTest {
         AikenCompiler cc = AikenCompiler.locate(Path.of(AikenLegs.prop("joust.aiken.compiler")));
         // ADR-0026 D10 on M4 (#262 r12, the task aikenMutantsM4): the M4 contracts have no scenarios here; all of them run on
         // the toolchain's M4 four-way tests (AikenLegMutants with the M4 legs on), and joust.aiken.contracts names them.
-        var contracts = new ArrayList<String>();
-        if (!M4) {
-            contracts.addAll(AikenParityTest.SCENARIOS);
-            contracts.addAll(AikenLegs.PROBES);
-        }
-        // ADR-0026 M2: the contracts whose scenarios are the toolchain's four-way tests (AikenLegMutants, in its own JVMs).
-        // TEST ONLY: the M2 probes (#245) are mutated with them, on the same four-way tests.
-        var legContracts = M4 ? java.util.stream.Stream.concat(AikenParityTest.CONTRACTS.stream(), M4_PROBES.stream()).toList()
-                : M2 ? java.util.stream.Stream.concat(AikenParityTest.CONTRACTS.stream().filter(c -> !contracts.contains(c)),
-                AikenLegs.LEG_PROBES.stream()).toList() : List.<String>of();
+        var contracts = scenarioContracts();
+        var legContracts = legContracts(contracts);
         if (M4) assertEquals(new java.util.TreeSet<>(M4_RUN_CONTRACTS), new java.util.TreeSet<>(legContracts), "the M4 contracts (joust.aiken.contracts) and probes (joust.aiken.m4probes)");
         var all = new ArrayList<>(contracts);
         all.addAll(legContracts);
@@ -1661,6 +1680,15 @@ class AikenMutationTest {
                 + (REACH_ADDED.isEmpty() ? "" : " (added): " + REACH_ADDED));
         REACHED.clear();
         reach.values().forEach(REACHED::addAll);
+        // #262 r14: what the support-library enumeration records is this enumeration's alone. An earlier enumerate over fewer
+        // contracts in the same JVM (AikenIdentityMutantTest's, over Counter2 only) otherwise left every adapter check Counter2
+        // does not reach in UNREACHED, so the M1 run failed on checks its own contracts reach.
+        UNREACHED.clear();
+        M3_ONLY_SEEN.clear();
+        M3_ONLY_REACHED.clear();
+        M3_ONLY_CALLERS.clear();
+        LITERAL_FALSE_ONLY.clear();
+        M4_CITED_SEEN.clear();
         for (String module : SUPPORT_MODULES) {
             String file = "lib/joust/" + module + ".ak";
             String text = read(PROJECT.resolve(file));
