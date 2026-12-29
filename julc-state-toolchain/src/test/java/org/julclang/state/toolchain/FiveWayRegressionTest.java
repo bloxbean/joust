@@ -36,31 +36,6 @@ class FiveWayRegressionTest {
         }
     }
 
-    /**
-     * #279 review (Codex F13): the over-limit ceilings' population is admitted only through {@link GeneratedContracts#built}.
-     * A direct {@link GeneratedContracts#build} of the saved Aiken-over-limit program leaves both counts as they were;
-     * {@code built()} of it admits it, and as over the limit as Aiken alone exactly when the Aiken leg runs.
-     */
-    @org.junit.jupiter.api.Test
-    void onlyBuiltAdmitsAProgramToTheCeilingsPopulation() throws Exception {
-        var p = PlanCodec.read(Files.readString(DIR.resolve("aiken-over-script-limit.plan")));
-        boolean leg = !GeneratedContracts.AIKEN_OFF && AikenTestCompiler.find() != null;
-        var pop = GeneratedContracts.POPULATION;
-        long total, over, aikenOver;
-        synchronized (GeneratedContracts.class) {   // built() holds this lock: no admission in between
-            total = pop.total();
-            over = pop.over();
-            aikenOver = pop.aikenOver();
-            var direct = GeneratedContracts.build(p);
-            assertEquals(leg, direct.aikenOverScriptLimit(), "the direct build's own outcome");
-            assertEquals(List.of(total, over, aikenOver), List.of(pop.total(), pop.over(), pop.aikenOver()),
-                    "a direct build entered the ceilings' population");
-        }
-        GeneratedContracts.built(p);
-        assertEquals(leg, pop.isAikenOver(GeneratedContracts.populationKey(p)), "built() admits it with its outcome");
-        assertEquals(0, pop.over() - over, "its JuLC script fits");
-    }
-
     /** Writes control-seed-<n>.plan from JscGen's seeded program n (JOUST_WRITE_CONTROL_PLAN=n; a control's maintenance). */
     @org.junit.jupiter.api.Test
     void writeAControlPlan() throws Exception {
@@ -737,6 +712,24 @@ class FiveWayRegressionTest {
     void savedCasesAgreeOnAllFiveLegs(Path plan) throws Exception {
         var p = PlanCodec.read(Files.readString(plan));
         assertEquals(PlanCodec.write(p), PlanCodec.write(PlanCodec.read(PlanCodec.write(p))), "the plan reads back as itself");
+        boolean aikenOverPlan = plan.getFileName().toString().startsWith("aiken-over-script-limit");
+        boolean leg = !GeneratedContracts.AIKEN_OFF && AikenTestCompiler.find() != null;
+        String key = GeneratedContracts.populationKey(p);
+        if (aikenOverPlan) {
+            // #279 review (Codex F13, F14): the over-limit ceilings' population is admitted only through built(). Before this
+            // program's first admission (no other test builds it), a direct build() of it leaves it out of POPULATION;
+            // run() below admits it, with its Aiken outcome exactly when the leg runs.
+            synchronized (GeneratedContracts.class) {   // built() holds this lock: no admission in between
+                assertFalse(GeneratedContracts.POPULATION.contains(key), plan + " was admitted before its replay");
+                long total = GeneratedContracts.POPULATION.total(), aikenOverCount = GeneratedContracts.POPULATION.aikenOver();
+                var direct = GeneratedContracts.build(p);
+                assertEquals(leg, direct.aikenOverScriptLimit(), plan + ": the direct build's own outcome");
+                assertFalse(GeneratedContracts.POPULATION.contains(key), plan + ": a direct build entered the ceilings' population");
+                assertEquals(List.of(total, aikenOverCount), List.of(GeneratedContracts.POPULATION.total(),
+                        GeneratedContracts.POPULATION.aikenOver()), plan + ": a direct build changed the ceilings' counts");
+            }
+        }
+        // Read after the direct build, which counts its own Aiken outcome in the tally: the replay's must add one more.
         long over = FiveWayFuzzTest.TALLY.counts.getOrDefault(FiveWayFuzzTest.OVER_SCRIPT_LIMIT, 0L);
         long aikenOver = FiveWayFuzzTest.TALLY.counts.getOrDefault(FiveWayFuzzTest.AIKEN_OVER_SCRIPT_LIMIT, 0L);
         long validator = FiveWayFuzzTest.TALLY.counts.getOrDefault("legs: validator", 0L);
@@ -746,10 +739,11 @@ class FiveWayRegressionTest {
         // must be counted as over the limit, not fail the build or pass by running nothing for another reason.
         // #279 review F1: the Aiken half only where the leg runs (a pinned compiler, not -Djoust.aiken.fiveway=false); under
         // joust.aiken.required the compiler is found or the run fails, so there it is always checked.
-        if (plan.getFileName().toString().startsWith("aiken-over-script-limit")) {
+        if (aikenOverPlan) {
             assertEquals(over, (long) FiveWayFuzzTest.TALLY.counts.getOrDefault(FiveWayFuzzTest.OVER_SCRIPT_LIMIT, 0L),
                     plan + "'s JuLC script is over the reference-script limit");
-            boolean leg = !GeneratedContracts.AIKEN_OFF && AikenTestCompiler.find() != null;
+            assertTrue(GeneratedContracts.POPULATION.contains(key), plan + ": built() did not admit it");
+            assertEquals(leg, GeneratedContracts.POPULATION.isAikenOver(key), plan + ": built() admitted it with another Aiken outcome");
             assertEquals(aikenOver + (leg ? 1 : 0), (long) FiveWayFuzzTest.TALLY.counts.getOrDefault(FiveWayFuzzTest.AIKEN_OVER_SCRIPT_LIMIT, 0L),
                     plan + (leg ? "'s Aiken script is no longer over the reference-script limit" : ": counted without the Aiken leg"));
             if (leg) assertTrue(GeneratedContracts.AIKEN_OVER_SCRIPT_LIMIT.contains(GeneratedContracts.aikenProgram(p)),

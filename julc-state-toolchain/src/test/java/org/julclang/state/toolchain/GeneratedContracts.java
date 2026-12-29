@@ -103,6 +103,10 @@ final class GeneratedContracts {
             return aikenOver.size();
         }
 
+        synchronized boolean contains(String key) {
+            return seen.contains(key);
+        }
+
         synchronized boolean isAikenOver(String key) {
             return aikenOver.contains(key);
         }
