@@ -60,7 +60,8 @@ class AikenKeysEvaluationTest {
     static final byte[] BOBH = utf8("bob");
     static final byte[] BOB_TOK = keyId(INSTANCE, T_HANDLE, BOBH);
     static final byte[] KEEPER = AikenEvaluationOrderTest.fill(28, 0x6B);
-    static final byte[] VERIFIER = java.util.HexFormat.of().parseHex("2d77a587c19b1851374690a5418cefba30b57856f3e935acc93275c7");
+    /** MapVerifier's script hash under JuLC 0.1.0-pre24 (COMPACT); checked against the generated validator's constant below. */
+    static final byte[] VERIFIER = java.util.HexFormat.of().parseHex("0a889be2a2c8e37a45cda8cf796455b6c30b3dba5fd18040c296bda6");
     static final TxOutRef JSEED = new TxOutRef(new TxId(AikenEvaluationOrderTest.fill(32, 0x5F)), BigInteger.TWO);
     static final byte[] NOTE_ID = AikenOwnedEvaluationTest.objectId(JSEED);
     /** An owner that sorts after every handle: a key read from field 0 instead of field 1 would misplace every insert. */
@@ -73,6 +74,8 @@ class AikenKeysEvaluationTest {
         AikenBackendEndToEndTest.assertCheckParity(built, "Keys", true);
         aiken = AikenEvaluationOrderTest.loadAiken(built.result().out(), "t.aiken.KeysValidator");
         String v = Files.readString(AikenTestSupport.validatorFile(built.project(), "keys"));
+        // The pinned verifier is the one this build's validators refuse (a JuLC upgrade moves MapVerifier's hash).
+        assertTrue(v.contains("#\"" + java.util.HexFormat.of().formatHex(VERIFIER) + "\""), "VERIFIER is not this build's MapVerifier hash");
         var m = java.util.regex.Pattern.compile("const min_ada = (\\d+)").matcher(v);
         assertTrue(m.find());
         minAda = Long.parseLong(m.group(1));

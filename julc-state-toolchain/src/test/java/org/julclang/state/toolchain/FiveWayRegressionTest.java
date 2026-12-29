@@ -187,8 +187,9 @@ class FiveWayRegressionTest {
         AikenLeg.FIELDS_VARIED.forEach((k, v) -> seedFields.put(k, new java.util.TreeSet<>(v)));
         long savedBefore = FiveWayFuzzTest.SAVED_RUNS.values().stream().mapToLong(r -> r[0]).sum();
         int otherBefore = AikenLeg.ILL_TYPED_OTHER.values().stream().mapToInt(Integer::intValue).sum();
-        // Every saved plan but the over-limit fixtures (never built here, C168), each with the Aiken leg where the gate admits it.
-        for (Path path : plans().filter(x -> !x.getFileName().toString().startsWith("over-script-limit")).toList()) {
+        // Every saved plan but the over-limit fixtures (never built here, C168; the Aiken-only one too, whose count
+        // savedCasesAgreeOnAllFiveLegs reads), each with the Aiken leg where the gate admits it.
+        for (Path path : plans().filter(x -> !x.getFileName().toString().contains("over-script-limit")).toList()) {
             FiveWayFuzzTest.run(PlanCodec.read(Files.readString(path)), new org.julclang.state.testkit.Untranslated());
         }
         assertEquals(seedRuns.keySet(), FiveWayFuzzTest.AIKEN_RUNS.keySet(), "a replay added no seed program");
@@ -656,7 +657,7 @@ class FiveWayRegressionTest {
         for (Path path : plans().toList()) {
             // An over-limit fixture has no leg, and building it here would count it in the tally that
             // savedCasesAgreeOnAllFiveLegs reads for that plan (GeneratedContracts counts an over-limit program once).
-            if (path.getFileName().toString().startsWith("over-script-limit")) continue;
+            if (path.getFileName().toString().contains("over-script-limit")) continue;
             var p = PlanCodec.read(Files.readString(path));
             String program;
             try {
@@ -712,7 +713,17 @@ class FiveWayRegressionTest {
         var p = PlanCodec.read(Files.readString(plan));
         assertEquals(PlanCodec.write(p), PlanCodec.write(PlanCodec.read(PlanCodec.write(p))), "the plan reads back as itself");
         long over = FiveWayFuzzTest.TALLY.counts.getOrDefault(FiveWayFuzzTest.OVER_SCRIPT_LIMIT, 0L);
+        long aikenOver = FiveWayFuzzTest.TALLY.counts.getOrDefault(FiveWayFuzzTest.AIKEN_OVER_SCRIPT_LIMIT, 0L);
         FiveWayFuzzTest.run(p);
+        // aiken-over-script-limit-*.plan (JuLC 0.1.0-pre24): a program whose JuLC script fits the reference-script limit and
+        // whose Aiken script does not (ADR-0026 D7). It must run its four legs and the JuLC validator, and its Aiken leg
+        // must be counted as over the limit, not fail the build or pass by running nothing for another reason.
+        if (plan.getFileName().toString().startsWith("aiken-over-script-limit")) {
+            assertEquals(over, (long) FiveWayFuzzTest.TALLY.counts.getOrDefault(FiveWayFuzzTest.OVER_SCRIPT_LIMIT, 0L),
+                    plan + "'s JuLC script is over the reference-script limit");
+            assertEquals(aikenOver + 1, (long) FiveWayFuzzTest.TALLY.counts.getOrDefault(FiveWayFuzzTest.AIKEN_OVER_SCRIPT_LIMIT, 0L),
+                    plan + "'s Aiken script is no longer over the reference-script limit");
+        }
         // over-script-limit-*.plan: a program the runtime must refuse as too large, which the target must count and skip
         // (not pass by running nothing for another reason).
         if (plan.getFileName().toString().startsWith("over-script-limit")) {

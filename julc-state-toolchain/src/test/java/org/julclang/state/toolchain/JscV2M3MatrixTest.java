@@ -466,11 +466,21 @@ class JscV2M3MatrixTest {
         assertTrue(r.ok(), r.diagnostics().toString());
     }
 
+    /** The owned actions MixFull adds beyond the seven above (JuLC 0.1.0-pre24's COMPACT scripts). */
+    static final int MORE = 14;
+
     @Test
     void aScriptOverTheRuntimesLimit_isWarnedAtBuildTime() throws Exception {
         // MixFull (security MS3): Mix with a vote handler and seven more owned actions, over the runtime's 15,000-byte
         // limit (JuLC 0.1.0-pre21's smaller scripts put Mix with the vote handler alone at 13,634 bytes, five more
-        // owned actions at 14,873).
+        // owned actions at 14,873). JuLC 0.1.0-pre24 compiles at COMPACT (about a fifth smaller: those seven at 12,752
+        // bytes), so MORE adds owned actions, each with its own constants and message (COMPACT shares equal code).
+        var more = new StringBuilder();
+        for (int i = 0; i < MORE; i++) {
+            more.append("  owned action Hero.step").append(i).append("(steps: Int) only owner {\n    require(steps > ").append(i)
+                    .append(" && steps <= ").append(20 + 3 * i).append(", \"step").append(i).append("\")\n    return { ...state, level: level + steps * ")
+                    .append(i + 2).append(" }\n  }\n\n");
+        }
         String full = SOURCES.get("Mix").replace("contract Mix(", "contract MixFull(").replace("\n  invariant Hero.heroLevel",
                 "\n  vote judge(voter: Voter, action: GovernanceActionId, choice: Vote) quorum params.council params.quorum = true\n\n"
                         + "  owned action Hero.train(steps: Int) only owner {\n    require(steps > 0 && steps <= 10, \"steps\")\n"
@@ -487,7 +497,7 @@ class JscV2M3MatrixTest {
                         + "    return { ...state, level: target }\n  }\n\n"
                         + "  owned action Seat.reserve(text: Bytes, limit: Int) only holder {\n    require(length(text) <= limit && limit <= 64, \"limit\")\n"
                         + "    return { ...state, note: text }\n  }\n\n"
-                        + "  invariant Hero.heroLevel");
+                        + more + "  invariant Hero.heroLevel");
         var r = Toolchain.build(Map.of("org/julclang/state/examples/dsl/MixFull.jsc", full), Map.of());
         assertTrue(r.ok(), "a warning, not an error: " + r.diagnostics());
         int size = r.contracts().getFirst().scriptSizeBytes();

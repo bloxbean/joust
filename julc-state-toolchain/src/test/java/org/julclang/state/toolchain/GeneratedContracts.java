@@ -220,7 +220,9 @@ final class GeneratedContracts {
      */
     static final java.util.Set<String> AIKEN_PROGRAMS = java.util.concurrent.ConcurrentHashMap.newKeySet(),
             AIKEN_GATE_REFUSED = java.util.concurrent.ConcurrentHashMap.newKeySet(),
-            AIKEN_BACKEND_REFUSED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+            AIKEN_BACKEND_REFUSED = java.util.concurrent.ConcurrentHashMap.newKeySet(),
+            /** Programs whose Aiken script alone is over the reference-script limit (ADR-0026 D7): no Aiken leg. */
+            AIKEN_OVER_SCRIPT_LIMIT = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /** A program's identity: its name and the SHA-256 of its files and params (what decides both of its scripts). */
     static String aikenProgram(JscGen.Plan p) {
@@ -305,6 +307,19 @@ final class GeneratedContracts {
         Path dir = Files.createTempDirectory(Files.createDirectories(OUT.resolve("aiken")), p.name());
         AikenToolchain.Attached attached = AikenToolchain.compileAndAttach(built, compiler, dir);
         if (!attached.result().ok()) {
+            // ADR-0026 D7: the size limits apply to the script deployed, and a contract may fit under one backend and not
+            // the other. Since JuLC 0.1.0-pre24 (COMPACT) a JuLC script under the reference-script limit no longer implies
+            // an Aiken one under it: a refusal of exactly this program's Aiken script for its size (AikenContracts.deployable,
+            // JSC1400 from the backend) is counted, and the program keeps its four legs and the JuLC validator. Any other
+            // failure of the build is a BuildFailure, as before.
+            String own = "the Aiken script of " + pkg + "." + p.name() + " is ";
+            var errors = attached.result().diagnostics().stream().filter(d -> d.severity() == Toolchain.Severity.ERROR).toList();
+            if (!errors.isEmpty() && errors.stream().allMatch(d -> "JSC1400".equals(d.code()) && "aiken".equals(d.source())
+                    && d.message().contains(own) && d.message().contains("-byte reference-script limit"))) {
+                FiveWayFuzzTest.TALLY.count(FiveWayFuzzTest.AIKEN_OVER_SCRIPT_LIMIT);
+                AIKEN_OVER_SCRIPT_LIMIT.add(program);
+                return null;
+            }
             throw new BuildFailure("the Aiken build of a generated program fails: " + attached.result().diagnostics() + "\n" + p.describe());
         }
         var contract = attached.result().contracts().stream().filter(c -> c.name().equals(p.name()) && pkg.equals(c.packageName())).findFirst()

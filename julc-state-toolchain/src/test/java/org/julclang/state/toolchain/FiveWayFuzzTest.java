@@ -37,6 +37,8 @@ class FiveWayFuzzTest {
     static final FuzzData.Tally TALLY = new FuzzData.Tally("FiveWayFuzzTest");
     /** The tally key of a program the runtime refuses as too large to deploy (GeneratedContracts.OverScriptLimit). */
     static final String OVER_SCRIPT_LIMIT = "programs over a reference script's size (built both ways, not deployable)";
+    /** The tally key of a program whose Aiken script alone is over a reference script's size (ADR-0026 D7: no Aiken leg). */
+    static final String AIKEN_OVER_SCRIPT_LIMIT = "programs whose Aiken script alone is over a reference script's size (no Aiken leg, ADR-0026 D7)";
     static final BigInteger BALANCE = BigInteger.valueOf(100_000_000);
 
     /**
