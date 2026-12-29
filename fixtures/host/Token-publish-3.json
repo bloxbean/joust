@@ -1,11 +1,11 @@
 {
   "method" : "publish",
   "params" : {
-    "now" : 1847,
+    "now" : 1857,
     "ttlSlots" : 20,
     "contract" : "org.julclang.state.examples.token.Token",
-    "prerequisite" : "stakeRegistration:2d77a587c19b1851374690a5418cefba30b57856f3e935acc93275c7",
-    "address" : "addr_test1qqtmmenzv526sghy33de8ynkqxeaj5hjr3309kvah49uhrkeyr6u8k346yhp9q9093lw73m73n20pdzmpcccfz93rf9qqmeud3"
+    "prerequisite" : "stakeRegistration:0a889be2a2c8e37a45cda8cf796455b6c30b3dba5fd18040c296bda6",
+    "address" : "addr_test1qq9pugsknl35u8gxxxkr4m2t5wmnnkt640fql4ty9ek86suz2keytp4c5ak25qvdw2l9ue6w7xxwpal35kdpp4jjpsmsvtn4l3"
   },
   "network" : {
     "networkId" : 0,
@@ -14,7 +14,7 @@
   },
   "clock" : {
     "zeroSlot" : 0,
-    "zeroTimeMs" : 1795436030000,
+    "zeroTimeMs" : 1798551656000,
     "slotLengthMs" : 1000
   },
   "time" : {
@@ -32,62 +32,62 @@
   },
   "reads" : [ {
     "request" : {
-      "address" : "addr_test1wq8glzmxpp4g76znv0pj57q942umu79scucjr0e3rqxpswgdcu3we",
+      "address" : "addr_test1wpk44aaku87v45yd6qdvhy8ltd4md2saqyvsqlywehhyc5g58um4e",
       "kind" : "utxos"
     },
     "answer" : {
       "tip" : {
-        "slot" : 1847,
-        "height" : 56,
-        "hash" : "4801afa235eb5ff9d0222ff4acedd9908478c69a4f536be3be184b7a27cc31b5"
+        "slot" : 1857,
+        "height" : 66,
+        "hash" : "6974fa6c3cc80495c8736af55fb546b41dc96d3fd2a1829050b1ab34611cb863"
       },
       "value" : [ {
-        "tx_hash" : "aa9061e1aefee87d7671bd18d9e1f7c6937f1915194287a3c4ebe0eb54a761d1",
+        "tx_hash" : "c724f4f930473729dd109ef071b33300502489d4626508b6dd9f107bfd151c3b",
         "output_index" : 0,
-        "address" : "addr_test1wq8glzmxpp4g76znv0pj57q942umu79scucjr0e3rqxpswgdcu3we",
+        "address" : "addr_test1wpk44aaku87v45yd6qdvhy8ltd4md2saqyvsqlywehhyc5g58um4e",
         "amount" : [ {
           "unit" : "lovelace",
-          "quantity" : 44324120
+          "quantity" : 36070470
         } ],
         "data_hash" : null,
         "inline_datum" : null,
-        "reference_script_hash" : "0e8f8b66086a8f685363c32a7805aab9be78b0c73121bf31180c1839"
+        "reference_script_hash" : "6d5af7b6e1fccad08dd01acb90ff5b6bb6aa1d0119007c8ecdee4c51"
       } ]
     }
   }, {
     "request" : {
-      "address" : "addr_test1wqkh0fv8cxd3s5fhg6g22svva7arpdtc2me7jddveye8t3cqcf2fg",
+      "address" : "addr_test1wq9g3xlz5tywx7j9ek5v77ty2kmvxzeahf0arqzqc2ttmfsxr6w3t",
       "kind" : "utxos"
     },
     "answer" : {
       "tip" : {
-        "slot" : 1847,
-        "height" : 56,
-        "hash" : "4801afa235eb5ff9d0222ff4acedd9908478c69a4f536be3be184b7a27cc31b5"
+        "slot" : 1857,
+        "height" : 66,
+        "hash" : "6974fa6c3cc80495c8736af55fb546b41dc96d3fd2a1829050b1ab34611cb863"
       },
       "value" : [ {
-        "tx_hash" : "60ffa280421af225ff2f87a06b9eb31c5f789052203e237bb6b10948483f1a9e",
+        "tx_hash" : "4cc80a364010f211a57ddd65d37033084106630310504c5535c7126cec7ba614",
         "output_index" : 0,
-        "address" : "addr_test1wqkh0fv8cxd3s5fhg6g22svva7arpdtc2me7jddveye8t3cqcf2fg",
+        "address" : "addr_test1wq9g3xlz5tywx7j9ek5v77ty2kmvxzeahf0arqzqc2ttmfsxr6w3t",
         "amount" : [ {
           "unit" : "lovelace",
-          "quantity" : 20869100
+          "quantity" : 17619360
         } ],
         "data_hash" : null,
         "inline_datum" : null,
-        "reference_script_hash" : "2d77a587c19b1851374690a5418cefba30b57856f3e935acc93275c7"
+        "reference_script_hash" : "0a889be2a2c8e37a45cda8cf796455b6c30b3dba5fd18040c296bda6"
       } ]
     }
   }, {
     "request" : {
-      "credential" : "2d77a587c19b1851374690a5418cefba30b57856f3e935acc93275c7",
+      "credential" : "0a889be2a2c8e37a45cda8cf796455b6c30b3dba5fd18040c296bda6",
       "kind" : "stakeRegistration"
     },
     "answer" : {
       "tip" : {
-        "slot" : 1847,
-        "height" : 56,
-        "hash" : "4801afa235eb5ff9d0222ff4acedd9908478c69a4f536be3be184b7a27cc31b5"
+        "slot" : 1857,
+        "height" : 66,
+        "hash" : "6974fa6c3cc80495c8736af55fb546b41dc96d3fd2a1829050b1ab34611cb863"
       },
       "unsupported" : true
     }
@@ -97,9 +97,9 @@
     },
     "answer" : {
       "tip" : {
-        "slot" : 1847,
-        "height" : 56,
-        "hash" : "4801afa235eb5ff9d0222ff4acedd9908478c69a4f536be3be184b7a27cc31b5"
+        "slot" : 1857,
+        "height" : 66,
+        "hash" : "6974fa6c3cc80495c8736af55fb546b41dc96d3fd2a1829050b1ab34611cb863"
       },
       "value" : {
         "min_fee_a" : 44,
@@ -1169,6 +1169,8 @@
         "drep_deposit" : 500000000,
         "drep_activity" : 20,
         "min_fee_ref_script_cost_per_byte" : 15,
+        "ref_script_cost_stride" : null,
+        "ref_script_cost_multiplier" : null,
         "emax" : 18,
         "nopt" : 100,
         "e_max" : 18,
@@ -1187,19 +1189,19 @@
     }
   }, {
     "request" : {
-      "address" : "addr_test1qqtmmenzv526sghy33de8ynkqxeaj5hjr3309kvah49uhrkeyr6u8k346yhp9q9093lw73m73n20pdzmpcccfz93rf9qqmeud3",
+      "address" : "addr_test1qq9pugsknl35u8gxxxkr4m2t5wmnnkt640fql4ty9ek86suz2keytp4c5ak25qvdw2l9ue6w7xxwpal35kdpp4jjpsmsvtn4l3",
       "kind" : "utxos"
     },
     "answer" : {
       "tip" : {
-        "slot" : 1847,
-        "height" : 56,
-        "hash" : "4801afa235eb5ff9d0222ff4acedd9908478c69a4f536be3be184b7a27cc31b5"
+        "slot" : 1857,
+        "height" : 66,
+        "hash" : "6974fa6c3cc80495c8736af55fb546b41dc96d3fd2a1829050b1ab34611cb863"
       },
       "value" : [ {
-        "tx_hash" : "735df30ae9d7be1c026370958e86bf8fc6e7cce98d8f17741d946f9bf866ad6c",
+        "tx_hash" : "b4fe4459ead6f9f45c609fa35e06a458ec74a4307972c0755785b9939db73131",
         "output_index" : 0,
-        "address" : "addr_test1qqtmmenzv526sghy33de8ynkqxeaj5hjr3309kvah49uhrkeyr6u8k346yhp9q9093lw73m73n20pdzmpcccfz93rf9qqmeud3",
+        "address" : "addr_test1qq9pugsknl35u8gxxxkr4m2t5wmnnkt640fql4ty9ek86suz2keytp4c5ak25qvdw2l9ue6w7xxwpal35kdpp4jjpsmsvtn4l3",
         "amount" : [ {
           "unit" : "lovelace",
           "quantity" : 30000000
@@ -1208,23 +1210,23 @@
         "inline_datum" : null,
         "reference_script_hash" : null
       }, {
-        "tx_hash" : "aa9061e1aefee87d7671bd18d9e1f7c6937f1915194287a3c4ebe0eb54a761d1",
+        "tx_hash" : "c724f4f930473729dd109ef071b33300502489d4626508b6dd9f107bfd151c3b",
         "output_index" : 1,
-        "address" : "addr_test1qqtmmenzv526sghy33de8ynkqxeaj5hjr3309kvah49uhrkeyr6u8k346yhp9q9093lw73m73n20pdzmpcccfz93rf9qqmeud3",
+        "address" : "addr_test1qq9pugsknl35u8gxxxkr4m2t5wmnnkt640fql4ty9ek86suz2keytp4c5ak25qvdw2l9ue6w7xxwpal35kdpp4jjpsmsvtn4l3",
         "amount" : [ {
           "unit" : "lovelace",
-          "quantity" : 455070731
+          "quantity" : 463408641
         } ],
         "data_hash" : null,
         "inline_datum" : null,
         "reference_script_hash" : null
       }, {
-        "tx_hash" : "60ffa280421af225ff2f87a06b9eb31c5f789052203e237bb6b10948483f1a9e",
+        "tx_hash" : "4cc80a364010f211a57ddd65d37033084106630310504c5535c7126cec7ba614",
         "output_index" : 1,
-        "address" : "addr_test1qqtmmenzv526sghy33de8ynkqxeaj5hjr3309kvah49uhrkeyr6u8k346yhp9q9093lw73m73n20pdzmpcccfz93rf9qqmeud3",
+        "address" : "addr_test1qq9pugsknl35u8gxxxkr4m2t5wmnnkt640fql4ty9ek86suz2keytp4c5ak25qvdw2l9ue6w7xxwpal35kdpp4jjpsmsvtn4l3",
         "amount" : [ {
           "unit" : "lovelace",
-          "quantity" : 28765199
+          "quantity" : 32048115
         } ],
         "data_hash" : null,
         "inline_datum" : null,
@@ -1233,10 +1235,10 @@
     }
   } ],
   "expected" : {
-    "cbor" : "84a500d9010281825820735df30ae9d7be1c026370958e86bf8fc6e7cce98d8f17741d946f9bf866ad6c0001818258390017bde6626515a822e48c5b93927601b3d952f21c62f2d99dbd4bcb8ed920f5c3da35d12e1280af2c7eef477e8cd4f0b45b0e318488b11a4a1a01a8a09f021a00029e610319074b04d901028182008201581c2d77a587c19b1851374690a5418cefba30b57856f3e935acc93275c7a0f5f6",
-    "txHash" : "af24be7a18f1fc2b3fe43ff62498fa989b4ef12dbf8e10f4b26a15d13f7b4f12",
+    "cbor" : "84a500d9010281825820b4fe4459ead6f9f45c609fa35e06a458ec74a4307972c0755785b9939db73131000181825839000a1e22169fe34e1d0631ac3aed4ba3b739d97aabd20fd5642e6c7d438255b24586b8a76caa018d72be5e674ef18ce0f7f1a59a10d6520c371a01a8a09f021a00029e610319075504d901028182008201581c0a889be2a2c8e37a45cda8cf796455b6c30b3dba5fd18040c296bda6a0f5f6",
+    "txHash" : "7e729d810ee6859f0c11004d6b6c0c7ab547c848bdac9e36f284af66223a7042",
     "validFrom" : null,
-    "validTo" : 1867,
+    "validTo" : 1877,
     "requiredSigners" : [ ]
   }
 }
