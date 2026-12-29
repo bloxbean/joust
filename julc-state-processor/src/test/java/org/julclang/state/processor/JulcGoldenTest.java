@@ -16,7 +16,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * ADR-0026 D3a, review C10: the check-list recording added to {@link ValidatorGenerator} leaves the JuLC validator
  * byte-identical. {@code julc-golden/hashes.txt} pins, for 20 example contracts ({@code julc-golden/*.java.txt}, frozen
  * copies), the SHA-256 of the validator the generator wrote <i>before</i> the Aiken backend (the base of the stack,
- * {@code feat/aiken-m1a-module} @ 1e317092), without and with traces.
+ * {@code feat/aiken-m1a-module} @ 1e317092), without and with traces. Under JuLC 0.1.0-pre24 the ten that embed the
+ * verifiers' script hashes (Armory, Dex, Locker, Market, Pot, Safes, StakedVault, Stall, Token, Treasury) were pinned
+ * again: with pre22's MapVerifier and OutputVerifier hashes in place of pre24's, each validator is that base, byte for byte.
  */
 class JulcGoldenTest {
 
