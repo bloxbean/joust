@@ -809,8 +809,9 @@ def check_five_way(root):
     levels = {m.group(1) for m in CORPUS_ROW.finditer(corpus) if int(m.group(2)) >= 24}
     if levels != {'true', 'false'}:
         problems.append(f"the toolchain's corpus parity ran at the trace levels {sorted(levels)} (both are needed, 24 contracts each)")
-    # #279 review F3: programs whose Aiken script alone is over the limit (ADR-0026 D7) lose their leg; FiveWayFuzzTest bounds
-    # their share (2%), and the count is reported here.
+    # #279 review F3: programs whose Aiken script alone is over the limit (ADR-0026 D7) lose their leg. FiveWayFuzzTest bounds
+    # their share (2% once 100 programs are seen, so not in the gated run's 17); the count is reported here, not judged
+    # (Fable F7): it is the JVM's set, saved cases included, while the programs count is the run's seeds.
     return problems, (f"five-way: {programs} programs with the Aiken leg ({gate} refused by the gate, {aiken_over} over the"
                       f" limit as Aiken alone), {contexts} contexts"
                       f" ({accepted} accepted, {refused} refused), {vectors} ill-typed vectors; corpus parity {sorted(levels)}")

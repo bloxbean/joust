@@ -131,6 +131,8 @@ class FiveWayFuzzTest {
         TALLY.write();
         int violations = AikenLeg.ILL_TYPED.getOrDefault("Aiken accepts, JuLC refuses (I2 violated)", 0);
         // One line, every count present: .github/ci/check-aiken-parity.py --five-way reads it (no silent skip, D10).
+        // The programs with the leg are this run's seeds; the gate, backend and over-limit counts are the JVM's sets (saved
+        // cases included, #279 review Fable F8). The over-limit ceiling is judged below, on POPULATION, not on this line.
         System.out.println("[five-way aiken] required=" + AikenTestCompiler.REQUIRED + " off=" + GeneratedContracts.AIKEN_OFF + "; "
                 + programs + " programs with the Aiken leg, " + GeneratedContracts.AIKEN_GATE_REFUSED.size() + " refused by the gate, "
                 + GeneratedContracts.AIKEN_BACKEND_REFUSED.size() + " refused by the backend, " + GeneratedContracts.AIKEN_OVER_SCRIPT_LIMIT.size()
@@ -171,7 +173,7 @@ class FiveWayFuzzTest {
         }
         assertNull(verdict, verdict);
         String aikenVerdict = GeneratedContracts.Population.aikenVerdict(GeneratedContracts.POPULATION.total(),
-                GeneratedContracts.AIKEN_OVER_SCRIPT_LIMIT.size());
+                GeneratedContracts.POPULATION.aikenOver());
         assertNull(aikenVerdict, aikenVerdict);
     }
 

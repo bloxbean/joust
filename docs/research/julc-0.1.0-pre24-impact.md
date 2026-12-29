@@ -19,7 +19,9 @@ hashes.
 
 - Every validator is smaller. None grew and none stayed the same size. The reductions run from −15.8 % to −25.5 %.
 - Each of the 188 paired script transactions uses less CPU (−1.0 % to −30.7 %), less memory (−8.1 % to −34.6 %) and a
-  lower fee. Transactions that run no script, such as a stake registration, keep their fees.
+  lower fee. The 19 paired transactions that publish a reference script and run none are cheaper too, since each
+  script is now smaller (the Dex publication goes from 0.622 to 0.548 ADA). The one other, a stake registration, keeps its fee
+  (0.171 ADA).
 - The largest scripts gain about 2.0–2.8 KB of headroom under the 15,000-byte reference-script limit. For example, Mix goes
   from 13,149 to 10,852 bytes.
 - **A capability change.** A contract with ADR-0016 D1's sixteen keyed types was 18,169 bytes, over the limit, so it
@@ -27,10 +29,11 @@ hashes.
   the largest `@Init` argument, a 7,826-byte transaction; until now that case was only projected.
 - **Against the Aiken backend (ADR-0026).** On the 24 M1 contracts, JuLC is now smaller than Aiken on all 24 (8
   before). It is also cheaper on 48 of the 57 measured calls in both CPU and memory (36 for CPU and 9 for memory
-  before). Aiken's own output is unchanged.
+  before). Aiken's script sizes are unchanged; the 33 Aiken scripts that embed the verifiers' hashes change bytes.
 
 The effects that matter for JOUST's correctness are covered under "What changed in JOUST" below. In short: verdicts and
-traces are unchanged in every parity, four-way and five-way test. Only the script hashes moved.
+traces are unchanged in every parity, four-way and five-way test, apart from the cases ADR-0026 already admits and names
+(below). The script hashes moved, and with them the pins keyed by hashes.
 
 ## Validator size
 
@@ -180,9 +183,14 @@ over under COMPACT.
 Correctness is unaffected:
 
 - The Aiken legs (M1, M3, M4, in both the default and traced builds) give the same verdicts and complete trace lists as
-  JuLC, except where Aiken refuses more at an ADR-0026 D12 position. Rule 8 names the class of every such case, for
-  example M3's class-2 positions in Guild, Ferry and TallyV2; it leaves none unexplained. The off-ledger pins hold the
-  remaining Aiken-only refusals and differing trace lists exactly (22 rows).
+  JuLC, except in the cases ADR-0026 admits, each named where it occurs:
+  - Aiken refuses more at a D12 position. Rule 8 names the class of every such case, for example M3's class-2
+    positions in Guild, Ferry and TallyV2.
+  - In the traced M3 build, five TallyV2 refusals are I8 exceptions: both builds refuse, Aiken's typed decode first and
+    untraced, JuLC later with its key (D12's crossed migration cases, each pinned to JuLC's exact trace list).
+  - The off-ledger pins hold the remaining Aiken-only refusals and differing trace lists exactly (22 rows).
+
+  None is unexplained. This PR adds or widens none of them: no D12 class and no I8 row changed, and the off-ledger rows changed only in their digests.
 - Aiken accepts nothing JuLC refuses: rule 8's "Aiken alone accepts" count is 0 everywhere.
 - The off-ledger pins (`aiken-offledger-edits.tsv`, `aiken-raw-non-injective.tsv`) changed only in their digests,
   because the JuLC scripts behind them changed.
