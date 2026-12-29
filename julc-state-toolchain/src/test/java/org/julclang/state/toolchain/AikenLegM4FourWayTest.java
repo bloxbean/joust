@@ -111,9 +111,9 @@ class AikenLegM4FourWayTest {
         AikenLeg.MISMATCHES.forEach(m -> System.out.println("[aiken leg m4]   MISMATCH " + m));
         AikenLeg.BROKEN.forEach(b -> System.out.println("[aiken leg m4]   BROKEN " + b));
         System.out.println("[aiken leg m4] observations: " + observed);
-        // The JuLC scripts over the reference-script bound, applied for evaluation only: in the traced build Mix, an M3
-        // contract JscV2M3MatrixTest builds beside MapInbox and MapVotes (AikenLegM3FourWayTest.TRACED_OVER_BOUND); each
-        // refused by the deploy path with the exact message for its size. No M4 contract, and none in the default build.
+        // The JuLC scripts over the reference-script bound, applied for evaluation only (AikenLegM3FourWayTest.TRACED_OVER_BOUND:
+        // Mix, an M3 contract JscV2M3MatrixTest builds beside MapInbox and MapVotes, until JuLC 0.1.0-pre24's COMPACT
+        // scripts; none since); each refused by the deploy path with the exact message for its size. No M4 contract.
         assertEquals(traces ? AikenLegM3FourWayTest.TRACED_OVER_BOUND : Set.of(), FourWay.OVER_BOUND.keySet(),
                 "the JuLC scripts over the reference-script bound");
         FourWay.OVER_BOUND.forEach((c, m) -> assertEquals(m[1], m[0], c + ": the deploy path's exact refusal"));
