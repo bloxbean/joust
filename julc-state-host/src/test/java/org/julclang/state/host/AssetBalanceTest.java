@@ -32,7 +32,7 @@ class AssetBalanceTest {
     /**
      * The fixed build on the same split wallet: its lovelace and its M1B in separate UTxOs. The supplied failing
      * recording (the resource) was made with pre21 scripts, so the build is checked on the DevKit host vector of the
-     * same Dex addLiquidity, recorded under JuLC 0.1.0-pre22 (fixtures/host/Dex-addLiquidity.json).
+     * same Dex addLiquidity, recorded under JuLC 0.1.0-pre24 (fixtures/host/Dex-addLiquidity.json).
      */
     @Test void splitWalletPaysDexFromTheRecordedTokenInput() throws Exception {
         var vector = JSON.readTree(HostVectorsTest.DIRECTORY.resolve("Dex-addLiquidity.json").toFile());

@@ -5,8 +5,10 @@ against the same tree with JuLC **0.1.0-pre24** and cardano-client-lib **0.8.0-p
 
 ## Summary
 
-JuLC 0.1.0-pre24 makes its COMPACT optimisation profile (`pv11-compact-preview2`, julc#356 / JuLC ADR-079) the default.
-JOUST's generated validators change no source; only the compiler's output changes.
+JuLC's COMPACT optimisation profile (`pv11-compact-preview2`, julc#356 / JuLC ADR-079) is its default since 0.1.0-pre23;
+pre24 adds a fix to the VM's Wasm engine startup. JOUST moves from pre22 straight to pre24.
+JOUST's contract sources do not change. The compiled scripts do, and so does generated code that embeds the verifiers'
+hashes.
 
 | | pre22 | pre24 | Change |
 |---|---:|---:|---:|
@@ -16,8 +18,9 @@ JOUST's generated validators change no source; only the compiler's output change
 | Fees, the same transactions | 71.672 ADA | 65.251 ADA | **−9.0 %** |
 
 - Every validator is smaller. None grew and none stayed the same size. The reductions run from −15.8 % to −25.5 %.
-- Every recorded transaction is cheaper: CPU −1.0 % to −30.7 %, memory −8.1 % to −34.6 %.
-- The largest scripts gain 2.1–2.8 KB of headroom under the 15,000-byte reference-script limit. For example, Mix goes
+- Each of the 188 paired script transactions uses less CPU (−1.0 % to −30.7 %), less memory (−8.1 % to −34.6 %) and a
+  lower fee. Transactions that run no script, such as a stake registration, keep their fees.
+- The largest scripts gain about 2.0–2.8 KB of headroom under the 15,000-byte reference-script limit. For example, Mix goes
   from 13,149 to 10,852 bytes.
 - **A capability change.** A contract with ADR-0016 D1's sixteen keyed types was 18,169 bytes, over the limit, so it
   could not be deployed. It is now 13,464 bytes. `CapacityDevnetTest` now creates one on DevKit with sixteen heads and
@@ -145,8 +148,8 @@ A batch's memory bound (ADR-0004 §6, about 8 intents) has more room: Pool's bat
 
 ## Against the Aiken backend (ADR-0026)
 
-Aiken's output does not change: the 73 Aiken scripts (`examples/dsl-aiken`, `-m3`, `-m4`) total 570,770 bytes before and
-after. The scripts that embed the verifiers' hashes change bytes and hash, but not size.
+Aiken's output does not change in size: the 73 Aiken scripts (`examples/dsl-aiken`, `-m3`, `-m4`) total 570,770 bytes
+before and after. The 33 that embed the verifiers' hashes change bytes and hash, but not size.
 
 The 24 M1 contracts (`examples/dsl-aiken`'s parity measurements, default build):
 
@@ -177,10 +180,16 @@ over under COMPACT.
 Correctness is unaffected:
 
 - The Aiken legs (M1, M3, M4, in both the default and traced builds) give the same verdicts and complete trace lists as
-  JuLC.
+  JuLC, except where Aiken refuses more at an ADR-0026 D12 position. Rule 8 names the class of every such case, for
+  example M3's class-2 positions in Guild, Ferry and TallyV2; it leaves none unexplained. The off-ledger pins hold the
+  remaining Aiken-only refusals and differing trace lists exactly (22 rows).
 - Aiken accepts nothing JuLC refuses: rule 8's "Aiken alone accepts" count is 0 everywhere.
-- The unpaired-items and off-ledger pins changed only in their digests, because the JuLC scripts behind them changed.
-  `aiken-unpaired.tsv`'s edit counts per leg moved; the m4-traced leg now has none.
+- The off-ledger pins (`aiken-offledger-edits.tsv`, `aiken-raw-non-injective.tsv`) changed only in their digests,
+  because the JuLC scripts behind them changed.
+- The unpaired edits (`aiken-unpaired.tsv`) moved with the hashes. Which edits are order-dependent follows where the
+  hashes sort, so identity rows were added and removed (m3: 73 of 102 replaced; m4: 34 Safes rows added; m4-traced: none
+  left). No new family appeared, each leg's rows still sum to its `#edits` line, and every unpaired edit is still
+  judged: an Aiken-alone acceptance is a STOP.
 
 ## What changed in JOUST
 
@@ -201,5 +210,7 @@ Correctness is unaffected:
   - The ledger orders withdrawals by credential, and OutputVerifier (`08…`) now sorts before MapVerifier (`0a…`).
   - On a fresh chain the new verifier is published before a group's first call that needs it, which renumbers that
     group's recordings. For example, `market/0004-Market.buy` is now `0005`.
+  - `fixtures/m0/dex` has four more recordings, a second `deploy_Dex` and three composed transactions: the flow of
+    `DexWalletDevnetTest` (#152), which was added after dex was last recorded.
 - To keep the old output: `-Ajulc.optimization=safe` on the JuLC annotation processor. Deployed contracts are not
   affected; their scripts are what they were compiled to.

@@ -758,8 +758,9 @@ class WalletAssetChangeTest {
         f.snapshot.utxos.get(handle.address()).removeIf(u -> u.getReferenceScriptHash() != null);
         f.snapshot.outputs.values().removeIf(u -> u.getReferenceScriptHash() != null && handle.address().equals(u.getAddress()));
         var key = new Account(Networks.testnet());
-        // 40 ADA each, below the publication's deposit alone, so both are spent and the change holds all 160 assets
-        // (with 60 ADA, JuLC 0.1.0-pre24's smaller Dex script let one input pay for it).
+        // 40 ADA each: one covers the publication's deposit (about 38.7 ADA) but not also the fee and the minimum ADA of
+        // a change holding its 80 assets, so both are spent and the change holds all 160 (with 60 ADA, JuLC 0.1.0-pre24's
+        // smaller Dex script let one input pay for it all).
         var one = named(f, "a6", 60_000, 0);   // their own references: nothing else in this class claims them
         var two = named(f, "a7", 60_000, 80);
         for (Utxo u : List.of(one, two)) {

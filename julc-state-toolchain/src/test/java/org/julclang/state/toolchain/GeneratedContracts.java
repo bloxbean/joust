@@ -104,6 +104,18 @@ final class GeneratedContracts {
             }
             return null;
         }
+
+        /**
+         * #279 review F3: the same bound on the programs whose Aiken script alone is over the limit (ADR-0026 D7): each loses
+         * its Aiken leg, so past 2% of the programs seen the generator is moving the leg's population out of reach.
+         */
+        static String aikenVerdict(long total, long aikenOver) {
+            if (total >= 100 && aikenOver * 50 > total) {
+                return aikenOver + " of " + total + " generated programs have an Aiken script over a reference script's size (more"
+                        + " than 2%): the generator's programs have grown past what the Aiken leg can deploy";
+            }
+            return null;
+        }
     }
 
     static final Population POPULATION = new Population();
@@ -199,7 +211,17 @@ final class GeneratedContracts {
             legs = new FourWay(pkg, loader, p.name(), p.source(), p.contractFile(), JscModules.of(p.files()), JavaLibraries.NONE,
                     contract.transitions(), p.params());
         } catch (org.julclang.state.runtime.JoustException e) {
-            if (e.getMessage() != null && e.getMessage().contains("a reference script must fit a 16 KB transaction")) {
+            // #279 review (Codex F2): the runtime's refusal names the applied script's size (StateContractHandle.scriptFor);
+            // it must be over the limit and, without params, the built script's own length.
+            var size = Pattern.compile(": the applied script is (\\d+) bytes; a reference script must fit a 16 KB transaction")
+                    .matcher(e.getMessage() == null ? "" : e.getMessage());
+            if (size.find()) {
+                long bytes = Long.parseLong(size.group(1));
+                if (bytes <= 15_000) throw new BuildFailure("refused as over the limit at " + bytes + " bytes: " + e.getMessage() + "\n" + p.describe());
+                if (p.params() == null && bytes != contract.scriptCborHex().length() / 2) {
+                    throw new BuildFailure("the refusal's size " + bytes + " is not the script's " + contract.scriptCborHex().length() / 2
+                            + " bytes\n" + p.describe());
+                }
                 throw new OverScriptLimit(e.getMessage(), e);
             }
             throw e;
@@ -314,8 +336,14 @@ final class GeneratedContracts {
             // failure of the build is a BuildFailure, as before.
             String own = "the Aiken script of " + pkg + "." + p.name() + " is ";
             var errors = attached.result().diagnostics().stream().filter(d -> d.severity() == Toolchain.Severity.ERROR).toList();
-            if (!errors.isEmpty() && errors.stream().allMatch(d -> "JSC1400".equals(d.code()) && "aiken".equals(d.source())
-                    && d.message().contains(own) && d.message().contains("-byte reference-script limit"))) {
+            // #279 review F4: the reported size itself is over the reported limit (AikenContracts.deployable's message).
+            java.util.regex.Pattern size = java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(own)
+                    + "(\\d+) bytes as deployed \\(before its params are applied\\), over the runtime's (\\d+)-byte reference-script limit");
+            if (!errors.isEmpty() && errors.stream().allMatch(d -> {
+                var m = size.matcher(d.message());
+                return "JSC1400".equals(d.code()) && "aiken".equals(d.source()) && m.find()
+                        && Long.parseLong(m.group(1)) > Long.parseLong(m.group(2));
+            })) {
                 FiveWayFuzzTest.TALLY.count(FiveWayFuzzTest.AIKEN_OVER_SCRIPT_LIMIT);
                 AIKEN_OVER_SCRIPT_LIMIT.add(program);
                 return null;

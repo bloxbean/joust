@@ -133,7 +133,8 @@ class FiveWayFuzzTest {
         // One line, every count present: .github/ci/check-aiken-parity.py --five-way reads it (no silent skip, D10).
         System.out.println("[five-way aiken] required=" + AikenTestCompiler.REQUIRED + " off=" + GeneratedContracts.AIKEN_OFF + "; "
                 + programs + " programs with the Aiken leg, " + GeneratedContracts.AIKEN_GATE_REFUSED.size() + " refused by the gate, "
-                + GeneratedContracts.AIKEN_BACKEND_REFUSED.size() + " refused by the backend; " + contexts + " contexts on both validators ("
+                + GeneratedContracts.AIKEN_BACKEND_REFUSED.size() + " refused by the backend, " + GeneratedContracts.AIKEN_OVER_SCRIPT_LIMIT.size()
+                + " over the reference-script limit as Aiken alone; " + contexts + " contexts on both validators ("
                 + accepted + " accepted, " + refused + " refused by the Aiken validator); ill-typed vectors "
                 + AikenLeg.ILL_TYPED.values().stream().mapToLong(Integer::longValue).sum() + ", I2 violations " + violations
                 + "; mismatches " + AikenLeg.MISMATCHES.size());
@@ -169,6 +170,9 @@ class FiveWayFuzzTest {
             assertEquals(List.of(), seedCoverageProblems(AIKEN_RUNS, AikenLeg.ILL_TYPED, AikenLeg.FIELDS_VARIED, AikenLeg.fieldsNotVaried()));
         }
         assertNull(verdict, verdict);
+        String aikenVerdict = GeneratedContracts.Population.aikenVerdict(GeneratedContracts.POPULATION.total(),
+                GeneratedContracts.AIKEN_OVER_SCRIPT_LIMIT.size());
+        assertNull(aikenVerdict, aikenVerdict);
     }
 
     /** A call's transaction: an init creates the instance (nothing held yet); other calls find 100 ADA held. */

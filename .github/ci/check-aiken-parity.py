@@ -700,7 +700,8 @@ def check_m4_mutants(root):
 
 # The line FiveWayFuzzTest prints after its run, every count present (a truncated line is no evidence).
 FIVE_WAY = re.compile(r'^\s*\[five-way aiken\] required=(true|false) off=(true|false); (\d+) programs with the Aiken leg, (\d+) refused'
-                      r' by the gate, (\d+) refused by the backend; (\d+) contexts on both validators \((\d+) accepted, (\d+) refused by'
+                      r' by the gate, (\d+) refused by the backend, (\d+) over the reference-script limit as Aiken alone; (\d+) contexts'
+                      r' on both validators \((\d+) accepted, (\d+) refused by'
                       r' the Aiken validator\); ill-typed vectors (\d+), I2 violations (\d+); mismatches (\d+)\s*$', re.M)
 FIVE_WAY_START = re.compile(r'\[five-way aiken\] required=')
 # The toolchain tests the --five-way run needs, each run with no failure or skip.
@@ -786,9 +787,9 @@ def check_five_way(root):
         problems.append("the five-way Aiken summary is " + ("missing" if starts == 0 else "malformed or truncated" if not lines
                         else f"ambiguous ({starts} summaries, {len(lines)} complete)"))
         return problems, "five-way: no single summary"
-    required, off, programs, gate, backend, contexts, accepted, refused, vectors, violations, mismatches = lines[0]
-    programs, gate, backend, contexts, accepted, refused, vectors, violations, mismatches = (
-        int(x) for x in (programs, gate, backend, contexts, accepted, refused, vectors, violations, mismatches))
+    required, off, programs, gate, backend, aiken_over, contexts, accepted, refused, vectors, violations, mismatches = lines[0]
+    programs, gate, backend, aiken_over, contexts, accepted, refused, vectors, violations, mismatches = (
+        int(x) for x in (programs, gate, backend, aiken_over, contexts, accepted, refused, vectors, violations, mismatches))
     if required != 'true':
         problems.append("FiveWayFuzzTest ran without joust.aiken.required (the property never reached the test JVM)")
     if off != 'false':
@@ -808,7 +809,10 @@ def check_five_way(root):
     levels = {m.group(1) for m in CORPUS_ROW.finditer(corpus) if int(m.group(2)) >= 24}
     if levels != {'true', 'false'}:
         problems.append(f"the toolchain's corpus parity ran at the trace levels {sorted(levels)} (both are needed, 24 contracts each)")
-    return problems, (f"five-way: {programs} programs with the Aiken leg ({gate} refused by the gate), {contexts} contexts"
+    # #279 review F3: programs whose Aiken script alone is over the limit (ADR-0026 D7) lose their leg; FiveWayFuzzTest bounds
+    # their share (2%), and the count is reported here.
+    return problems, (f"five-way: {programs} programs with the Aiken leg ({gate} refused by the gate, {aiken_over} over the"
+                      f" limit as Aiken alone), {contexts} contexts"
                       f" ({accepted} accepted, {refused} refused), {vectors} ill-typed vectors; corpus parity {sorted(levels)}")
 
 

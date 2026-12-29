@@ -714,15 +714,23 @@ class FiveWayRegressionTest {
         assertEquals(PlanCodec.write(p), PlanCodec.write(PlanCodec.read(PlanCodec.write(p))), "the plan reads back as itself");
         long over = FiveWayFuzzTest.TALLY.counts.getOrDefault(FiveWayFuzzTest.OVER_SCRIPT_LIMIT, 0L);
         long aikenOver = FiveWayFuzzTest.TALLY.counts.getOrDefault(FiveWayFuzzTest.AIKEN_OVER_SCRIPT_LIMIT, 0L);
+        long validator = FiveWayFuzzTest.TALLY.counts.getOrDefault("legs: validator", 0L);
         FiveWayFuzzTest.run(p);
         // aiken-over-script-limit-*.plan (JuLC 0.1.0-pre24): a program whose JuLC script fits the reference-script limit and
         // whose Aiken script does not (ADR-0026 D7). It must run its four legs and the JuLC validator, and its Aiken leg
         // must be counted as over the limit, not fail the build or pass by running nothing for another reason.
+        // #279 review F1: the Aiken half only where the leg runs (a pinned compiler, not -Djoust.aiken.fiveway=false); under
+        // joust.aiken.required the compiler is found or the run fails, so there it is always checked.
         if (plan.getFileName().toString().startsWith("aiken-over-script-limit")) {
             assertEquals(over, (long) FiveWayFuzzTest.TALLY.counts.getOrDefault(FiveWayFuzzTest.OVER_SCRIPT_LIMIT, 0L),
                     plan + "'s JuLC script is over the reference-script limit");
-            assertEquals(aikenOver + 1, (long) FiveWayFuzzTest.TALLY.counts.getOrDefault(FiveWayFuzzTest.AIKEN_OVER_SCRIPT_LIMIT, 0L),
-                    plan + "'s Aiken script is no longer over the reference-script limit");
+            boolean leg = !GeneratedContracts.AIKEN_OFF && AikenTestCompiler.find() != null;
+            assertEquals(aikenOver + (leg ? 1 : 0), (long) FiveWayFuzzTest.TALLY.counts.getOrDefault(FiveWayFuzzTest.AIKEN_OVER_SCRIPT_LIMIT, 0L),
+                    plan + (leg ? "'s Aiken script is no longer over the reference-script limit" : ": counted without the Aiken leg"));
+            if (leg) assertTrue(GeneratedContracts.AIKEN_OVER_SCRIPT_LIMIT.contains(GeneratedContracts.aikenProgram(p)),
+                    plan + ": its own program is the one counted");
+            // #279 review F4: its JuLC validator ran (the program was deployed and evaluated, not skipped).
+            assertTrue(FiveWayFuzzTest.TALLY.counts.getOrDefault("legs: validator", 0L) > validator, plan + ": the JuLC validator never ran");
         }
         // over-script-limit-*.plan: a program the runtime must refuse as too large, which the target must count and skip
         // (not pass by running nothing for another reason).

@@ -126,9 +126,9 @@ class CapacityDevnetTest {
         System.out.println("[capacity] creation with 11 heads and a " + note.length + "-byte @Init argument: " + created.size()
                 + " bytes (limit 16,384)");
         assertTrue(eleven.k00Keys().isEmpty() && eleven.k10Keys().isEmpty(), "every list starts empty, at its head");
-        // D1 allows 16 keyed types, but no such script fits the 15,000-byte limit (below), so a 16-head creation cannot
-        // be built. Projected from this one's measured head outputs and mint entries, with the instance datum at the
-        // 2,048-byte cap as well:
+        // D1 allows 16 keyed types. Sixteen's creation is built below (its script fits since JuLC 0.1.0-pre24), with a small
+        // instance datum; a 16-head creation with the instance datum at the 2,048-byte cap as well is projected from this
+        // one's measured head outputs and mint entries:
         int headBytes = 0, heads = 0, datumBytes = 0;
         for (var out : created.tx().getBody().getOutputs()) {
             int n = com.bloxbean.cardano.client.common.cbor.CborSerializationUtil.serialize(out.serialize()).length;
