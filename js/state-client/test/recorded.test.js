@@ -51,10 +51,10 @@ test('every recorded call the page verifies is accepted, alone and as a one-call
 
 test('fixtures/m0\'s Market.buy: the payment it forwards is credited; refused only for the wallet\'s top-up of the NFT send', async () => {
   const description = JSON.parse(readFileSync(new URL('./fixtures/market.description.json', import.meta.url), 'utf8'));
-  const i = m0Inputs('market/0004-Market.buy.json', {
-    description, walletAddress: 'addr_test1qp7wful8sjxgjvpaw8kmal9zj90etff6u4kx963jwy8z9nk079k7ucj6puhs64pmhhyqy9ynespgvakzrq7yr5qlpz3qj6yt43',
-    call: { method: 'buy', instance: '96c648b15a79c0c01c608df74e1bca7e4b40879b5224878d26ca5186c60bac95',
-      object: '4fcf8e814ebf338a288ea23b452636e1585ac576764fcf506bbf97285b', pay: { lovelace: 100_000_000n } },
+  const i = m0Inputs('market/0005-Market.buy.json', {
+    description, walletAddress: 'addr_test1qrehtzmf5ememcx9df4lxjz6888kva6zp3swqgtep08vzxv8jtegff5kpwn2kwn0yxvlw80sd6pp5vahk0j2vjs364ds3faxay',
+    call: { method: 'buy', instance: '6f0a219e9ffd04fa35babb0a98ccfb8a0d51bc6d698cb327915472f4ee64e4e9',
+      object: '4f3605700d4817654273bcb519191087bba813a347cdd1caa7a5659281', pay: { lovelace: 100_000_000n } },
   });
   // The known limitation of ADR-0013 §9.2 (refused on main too, before forwarding): the NFT send to the buyer holds
   // 1.02147 ADA of the wallet's to reach its minimum ADA, and a claimed wallet output counts whole as the script's. The

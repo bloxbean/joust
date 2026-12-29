@@ -110,7 +110,7 @@ class ReplayTest {
                     var recording = Recording.read(path);
                     try (var client = new Client(new Handshake(List.of(entry)))) {
                         var hello = success(client.rpc("initialize", init(entry)));
-                        if (counter) assertEquals("f46416f87d4622250ec7554fc583bd1f9d46bf2de04521ceddefa5cb",
+                        if (counter) assertEquals("3178a14392196a20fdb66710b2fbd12ba809cf2ee55eee832a783a61",
                                 hello.at("/contracts/0/scriptHashes/mint").asText());
                         var result = success(client.rpc("prepare", recording.params, recording::answer));
                         var effects = result.required("predicted");

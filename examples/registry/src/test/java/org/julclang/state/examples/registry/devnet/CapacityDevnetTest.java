@@ -9,7 +9,6 @@ import org.julclang.state.examples.devkit.DevKit;
 import org.julclang.state.examples.registry.m2.CapacityClient;
 import org.julclang.state.examples.registry.m2.ElevenClient;
 import org.julclang.state.examples.registry.m2.SixteenClient;
-import org.julclang.state.runtime.JoustException;
 import org.julclang.state.runtime.KeyedType;
 import org.julclang.state.runtime.Keys;
 import org.julclang.state.runtime.StateContractHandle;
@@ -19,6 +18,7 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigInteger;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -151,9 +151,23 @@ class CapacityDevnetTest {
         assertArrayEquals(new byte[]{0x61}, k.key());
         assertThrows(RequireException.class, () -> ElevenClient.deploy(rig.runtime(), ann, new byte[note.length + 16]),
                 "@Init arguments over 4,096 bytes");
-        // Sixteen keyed types (D1's cap) do not fit the script limit: the runtime refuses the script.
-        var e = assertThrows(JoustException.class, () -> StateContractHandle.scriptFor(SixteenClient.SPEC, null));
-        System.out.println("[capacity] sixteen keyed types: " + e.getMessage());
-        assertTrue(e.getMessage().contains("the applied script is") && e.getMessage().contains("bytes"), e.getMessage());
+        // Sixteen keyed types (D1's cap): 18,169 bytes before JuLC 0.1.0-pre24, over the 15,000-byte limit, so the runtime
+        // refused the script and the 16-head creation was only projected (above). Under pre24's COMPACT profile the
+        // script fits, so the creation with sixteen heads and the largest @Init argument is built and measured.
+        int script = HexFormat.of().parseHex(StateContractHandle.scriptFor(SixteenClient.SPEC, null).getCborHex()).length;
+        assertTrue(script <= 15_000, "Sixteen's script: " + script + " bytes");
+        SixteenClient.deploy(rig.runtime(), ann, note);
+        var sixteen = rig.built("deploy Sixteen").get(0);
+        int sixteenHeads = 0;
+        for (var out : sixteen.tx().getBody().getOutputs())
+            if (out.getValue().getMultiAssets() != null && out.getValue().getMultiAssets().stream()
+                    .flatMap(m -> m.getAssets().stream()).map(a -> a.getNameAsHex().replaceFirst("^0x", "")).anyMatch(h -> h.length() == 58 && h.startsWith("4b")))
+                sixteenHeads++;
+        System.out.println("[capacity] sixteen keyed types: script " + script + " bytes; creation with 16 heads and a "
+                + note.length + "-byte @Init argument: " + sixteen.size() + " bytes (limit 16,384)");
+        assertEquals(16, sixteenHeads);
+        assertTrue(sixteen.size() <= 16_384);
+        assertThrows(RequireException.class, () -> SixteenClient.deploy(rig.runtime(), ann, new byte[note.length + 16]),
+                "@Init arguments over 4,096 bytes, with 16 heads");
     }
 }
