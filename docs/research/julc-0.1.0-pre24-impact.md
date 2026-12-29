@@ -186,8 +186,12 @@ Correctness is unaffected:
   JuLC, except in the cases ADR-0026 admits, each named where it occurs:
   - Aiken refuses more at a D12 position. Rule 8 names the class of every such case, for example M3's class-2
     positions in Guild, Ferry and TallyV2.
-  - In the traced M3 build, five TallyV2 refusals are I8 exceptions: both builds refuse, Aiken's typed decode first and
-    untraced, JuLC later with its key (D12's crossed migration cases, each pinned to JuLC's exact trace list).
+  - I8 exceptions in the traced builds, where both refuse, Aiken's typed decode first and untraced, JuLC later with its
+    key (D12's crossed cases):
+    - M3: five TallyV2 refusals (the crossed migration cases, each pinned to JuLC's exact trace list).
+    - M4's rule-8 raw edits: the 35 crossed class-2 edits across seven arms that `AikenLegM4FourWayTest` requires, and
+      the 58 traced evaluations pinned in `aiken-m4-crossed.tsv` (for example Armory: JuLC traces `SetOpen: continues`,
+      Aiken nothing).
   - The off-ledger pins hold the remaining Aiken-only refusals and differing trace lists exactly (22 rows).
 
   None is unexplained. This PR adds or widens none of them: no D12 class and no I8 row changed, and the off-ledger rows changed only in their digests.

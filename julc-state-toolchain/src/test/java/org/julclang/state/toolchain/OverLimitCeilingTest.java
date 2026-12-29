@@ -33,8 +33,8 @@ class OverLimitCeilingTest {
 
     /**
      * #279 review (Codex F8): the Aiken over-limit share is counted in the same population, by the same keys: revisits,
-     * rebuilds after an eviction and repeats count once, and a program outside the population (a direct build) does not
-     * count at all.
+     * rebuilds after an eviction and repeats count once (that a direct build enters no population is
+     * FiveWayRegressionTest.onlyBuiltAdmitsAProgramToTheCeilingsPopulation, on the production population).
      */
     @Test
     void theAikenCeilingCountsTheSamePopulation() {
@@ -52,7 +52,6 @@ class OverLimitCeilingTest {
         assertNotNull(GeneratedContracts.Population.aikenVerdict(p.total(), p.aikenOver()), "3 of 101");
         for (int i = 98; i < 150; i++) p.seen("k" + i);
         assertNull(GeneratedContracts.Population.aikenVerdict(p.total(), p.aikenOver()), "3 of 153");
-        assertEquals(0, new GeneratedContracts.Population().aikenOver(), "a direct build enters no population");
     }
 
     /** The D7 size outcome is matched only in its own words, for its own contract, against the runtime's own limit. */

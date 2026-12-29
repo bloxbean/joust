@@ -36,6 +36,31 @@ class FiveWayRegressionTest {
         }
     }
 
+    /**
+     * #279 review (Codex F13): the over-limit ceilings' population is admitted only through {@link GeneratedContracts#built}.
+     * A direct {@link GeneratedContracts#build} of the saved Aiken-over-limit program leaves both counts as they were;
+     * {@code built()} of it admits it, and as over the limit as Aiken alone exactly when the Aiken leg runs.
+     */
+    @org.junit.jupiter.api.Test
+    void onlyBuiltAdmitsAProgramToTheCeilingsPopulation() throws Exception {
+        var p = PlanCodec.read(Files.readString(DIR.resolve("aiken-over-script-limit.plan")));
+        boolean leg = !GeneratedContracts.AIKEN_OFF && AikenTestCompiler.find() != null;
+        var pop = GeneratedContracts.POPULATION;
+        long total, over, aikenOver;
+        synchronized (GeneratedContracts.class) {   // built() holds this lock: no admission in between
+            total = pop.total();
+            over = pop.over();
+            aikenOver = pop.aikenOver();
+            var direct = GeneratedContracts.build(p);
+            assertEquals(leg, direct.aikenOverScriptLimit(), "the direct build's own outcome");
+            assertEquals(List.of(total, over, aikenOver), List.of(pop.total(), pop.over(), pop.aikenOver()),
+                    "a direct build entered the ceilings' population");
+        }
+        GeneratedContracts.built(p);
+        assertEquals(leg, pop.isAikenOver(GeneratedContracts.populationKey(p)), "built() admits it with its outcome");
+        assertEquals(0, pop.over() - over, "its JuLC script fits");
+    }
+
     /** Writes control-seed-<n>.plan from JscGen's seeded program n (JOUST_WRITE_CONTROL_PLAN=n; a control's maintenance). */
     @org.junit.jupiter.api.Test
     void writeAControlPlan() throws Exception {

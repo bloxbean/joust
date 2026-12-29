@@ -103,6 +103,10 @@ final class GeneratedContracts {
             return aikenOver.size();
         }
 
+        synchronized boolean isAikenOver(String key) {
+            return aikenOver.contains(key);
+        }
+
         synchronized long total() {
             return seen.size();
         }
@@ -135,8 +139,13 @@ final class GeneratedContracts {
 
     static final Population POPULATION = new Population();
 
+    /** A program's key in {@link #POPULATION} and the build cache: its files and params. */
+    static String populationKey(JscGen.Plan p) {
+        return String.join("\n", p.files().values()) + p.params();
+    }
+
     static synchronized Built built(JscGen.Plan p) throws Exception {
-        String key = String.join("\n", p.files().values()) + p.params();
+        String key = populationKey(p);
         POPULATION.seen(key);
         if (OVER.containsKey(key)) throw OVER.get(key);
         Built b = CACHE.get(key);
