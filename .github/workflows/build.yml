@@ -872,8 +872,10 @@ jobs:
       - name: Install strace (dev-host trace)
         run: command -v strace || { sudo apt-get update -q && sudo apt-get install -y -q strace; }
 
+      # --parallel: independent modules build and test side by side (this step only; no gradle.properties default, so a
+      # local build's memory use is the developer's choice). `./gradlew quickCheck` (-Pjoust.quick) runs this locally.
       - name: Build and test (no DevKit)
-        run: ./gradlew build -PnoDevnet -PnoFuzz -PjoustHostTrace --continue --stacktrace
+        run: ./gradlew build -PnoDevnet -PnoFuzz -PjoustHostTrace --continue --parallel --stacktrace
 
       # gradle/jazzer-fuzz.gradle's fuzzShort (part of `build` without -PnoFuzz), each public target for 30 s: the IR readers
       # and NODE_OPTIONS. -Pfuzz.public leaves out the decoders of on-chain data (ValueAdapter, AddressAdapter, the memos),

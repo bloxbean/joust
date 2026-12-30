@@ -12,6 +12,27 @@ repositories {
     mavenCentral()
 }
 
+// -Pjoust.quick, or the quickCheck task: CI's `build` job configuration for the everyday local loop. The Aiken backend is
+// off (every Aiken suite skips with a notice, as on a machine without the compiler: aikup's ~/.aiken/bin/aiken is not
+// used), and neither the DevKit tests (-PnoDevnet) nor the short fuzz runs (-PnoFuzz) run. CI runs everything else in its
+// own jobs; a quick build is never a CI configuration (it refuses -Pjoust.aiken.required=true).
+ext.joustQuick = providers.gradleProperty('joust.quick').map { !it.strip().equalsIgnoreCase('false') }.getOrElse(false) ||
+        gradle.startParameter.taskNames.any { it == 'quickCheck' || it == ':quickCheck' }
+// What the modules pass on as -Djoust.aiken under -Pjoust.quick: no executable file, so every test support skips.
+ext.joustAikenOff = 'joust.quick: the Aiken backend is off'
+// The compiler path the build was given (-Pjoust.aiken), or under -Pjoust.quick the value above: every module reads it here.
+ext.joustAikenProperty = joustQuick ? providers.provider { joustAikenOff } : providers.gradleProperty('joust.aiken')
+if (joustQuick) {
+    apply from: rootProject.file('gradle/joust-aiken-required.gradle')
+    if (joustAikenRequired) throw new GradleException('-Pjoust.quick (quickCheck) turns the Aiken backend off: not with -Pjoust.aiken.required=true')
+    logger.lifecycle('[quick] -Pjoust.quick: Aiken suites, DevKit tests and short fuzz runs off (CI\'s build job; CONTRIBUTING.md)')
+}
+tasks.register('quickCheck') {
+    group = 'verification'
+    description = 'Builds and tests every module as CI\'s build job does: no Aiken backend, no DevKit, no short fuzz runs (-Pjoust.quick)'
+    dependsOn provider { subprojects.collect { it.tasks.findByName('build') }.findAll { it != null } }
+}
+
 // Development snapshots carry the commit (release-ops docs/12): 0.1.0-pre1-SNAPSHOT -> 0.1.0-pre1-<sha7>-SNAPSHOT, one version
 // per commit in https://repo.bloxbean.org/maven/snapshots. Plain git rather than grgit, which can't open worktrees.
 if (version.toString().endsWith('-SNAPSHOT')) {
@@ -140,7 +161,7 @@ subprojects {
             // CI splits the build (.github/workflows/build.yml): -PnoDevnet runs every test but the DevKit ones
             // (@Tag("devnet")), -PdevnetOnly runs only those. Without either, everything runs and DevKit tests skip
             // themselves when DevKit is not reachable.
-            if (rootProject.hasProperty('noDevnet')) excludeTags 'devnet'
+            if (rootProject.hasProperty('noDevnet') || rootProject.findProperty('joustQuick') == true) excludeTags 'devnet'
             if (rootProject.hasProperty('devnetOnly')) includeTags 'devnet'
         }
         jvmArgs '--enable-native-access=ALL-UNNAMED'

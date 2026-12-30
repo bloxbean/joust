@@ -91,7 +91,7 @@ def fourWayInputs = { Test t ->
 // compiler's path, -Pjoust.aiken, for a compiler on no PATH, as in CI) and joust.aiken.fiveway (-Djoust.aiken.fiveway or
 // -Pjoust.aiken.fiveway=false: no Aiken leg in a long campaign; ignored when required). Each is a task input.
 def aikenRequired = joustAikenRequired
-def aikenPath = providers.gradleProperty('joust.aiken').map { it.strip() }.orNull
+def aikenPath = rootProject.joustAikenProperty.map { it.strip() }.orNull
 def aikenFiveway = providers.gradleProperty('joust.aiken.fiveway').orElse(providers.systemProperty('joust.aiken.fiveway')).orNull
 tasks.withType(Test).configureEach { Test t ->
     t.systemProperty 'joust.aiken.required', aikenRequired.toString()
@@ -160,6 +160,17 @@ tasks.named('check') { dependsOn hashTest }
 // ADR-0026 M1: the four-way tests of the M1 contracts with the Aiken leg on (AikenLegFourWayTest): examples:dsl-aiken's
 // validators, read from its classes by path, evaluated on every context the validator leg evaluates. Part of check.
 // Without the pinned compiler examples:dsl-aiken is skipped, and so is this task (-Pjoust.aiken.required=true fails).
+// Whether each producer built its Aiken validators in this build (its gradle/joust-aiken.gradle found the pinned
+// compiler), read once every project is configured. Without it the producer's tasks are disabled and its classes may be
+// an older build's: the leg tasks below then skip rather than test those stale outputs (-Pjoust.quick or
+// -Pjoust.aiken=<nothing usable> after an Aiken build).
+def aikenProducersOn = [:]
+gradle.projectsEvaluated {
+    [':examples:dsl-aiken', ':examples:dsl-aiken-m3', ':examples:dsl-aiken-m4'].each { path ->
+        def producer = project(path)
+        aikenProducersOn[path] = producer.hasProperty('joustAiken') && producer.joustAiken.available
+    }
+}
 def aikenClasses = project(':examples:dsl-aiken').layout.buildDirectory.dir('classes/java/main')
 // TEST ONLY (#245): the JuLC build of examples:dsl-aiken's probes (its probe source set), for AikenProbeFourWayTest.
 def aikenProbeClasses = project(':examples:dsl-aiken').layout.buildDirectory.dir('classes/java/probe')
@@ -198,10 +209,11 @@ def aikenLegTest = tasks.register('aikenLegTest', Test) {
     // built, and checks it against the build records' traceLevel.
     systemProperty 'joust.aiken.traces', (project.hasProperty('joust.traces') && project.property('joust.traces').toString() != 'false').toString()
     onlyIf('examples:dsl-aiken built its Aiken validators') {
-        if (!records.isDirectory() && required) {
+        def built = aikenProducersOn[':examples:dsl-aiken'] && records.isDirectory()
+        if (!built && required) {
             throw new GradleException("aikenLegTest: examples:dsl-aiken built no Aiken validators ($records), and -Pjoust.aiken.required is set")
         }
-        records.isDirectory()
+        built
     }
 }
 tasks.named('check') { dependsOn aikenLegTest }
@@ -242,10 +254,11 @@ def aikenLegM3Common = { Test t ->
     t.systemProperty 'joust.aiken.leg.traces', traced
     def name = t.name
     t.onlyIf('examples:dsl-aiken-m3 built its Aiken validators') {
-        if (!records.isDirectory() && required) {
+        def built = aikenProducersOn[':examples:dsl-aiken-m3'] && records.isDirectory()
+        if (!built && required) {
             throw new GradleException("$name: examples:dsl-aiken-m3 built no Aiken validators ($records), and -Pjoust.aiken.required is set")
         }
-        records.isDirectory()
+        built
     }
 }
 def aikenLegM3NativeTest = tasks.register('aikenLegM3NativeTest', Test) {
@@ -301,10 +314,11 @@ def aikenLegM4Common = { Test t ->
     t.systemProperty 'joust.aiken.leg.traces', traced
     def name = t.name
     t.onlyIf('examples:dsl-aiken-m4 built its Aiken validators') {
-        if (!records.isDirectory() && required) {
+        def built = aikenProducersOn[':examples:dsl-aiken-m4'] && records.isDirectory()
+        if (!built && required) {
             throw new GradleException("$name: examples:dsl-aiken-m4 built no Aiken validators ($records), and -Pjoust.aiken.required is set")
         }
-        records.isDirectory()
+        built
     }
 }
 def aikenLegM4NativeTest = tasks.register('aikenLegM4NativeTest', Test) {

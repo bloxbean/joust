@@ -35,7 +35,7 @@ tasks.withType(Test).configureEach {
     // -Pjoust.aiken.keep=true keeps the tests' temporary projects (AikenTestSupport) to look at.
     def keep = providers.gradleProperty('joust.aiken.keep')
     if (keep.isPresent()) systemProperty 'joust.aiken.keep', keep.get()
-    def aiken = providers.gradleProperty('joust.aiken')
+    def aiken = rootProject.joustAikenProperty
     if (aiken.isPresent()) systemProperty 'joust.aiken', aiken.get()
     // AikenCorpusSizeReport (not a check): -Pjoust.sizes[=<file>] prints the corpus's script sizes (and writes them there).
     def sizes = providers.gradleProperty('joust.sizes')

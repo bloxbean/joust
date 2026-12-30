@@ -204,6 +204,6 @@ tasks.named('test', Test) {
     systemProperty 'joust.aiken.fixture', rootProject.file('fixtures/aiken/m1.json').absolutePath
     systemProperty 'joust.aiken.required', joustAikenRequired.toString()   // gradle/joust-aiken-required.gradle (#234 review C22)
     inputs.property('joust.aiken.required', joustAikenRequired)
-    def aikenPath = providers.gradleProperty('joust.aiken').orElse(providers.systemProperty('joust.aiken'))
+    def aikenPath = rootProject.joustAikenProperty.orElse(providers.systemProperty('joust.aiken'))
     if (aikenPath.isPresent()) systemProperty 'joust.aiken', aikenPath.get()
 }
