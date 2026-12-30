@@ -155,8 +155,10 @@ jobs:
           python3 scripts/test/aiken_parity_test.py
           python3 .github/ci/check-aiken-parity.py --milestone-exit
 
-      # The pinned compiler (AikenPins.COMPILER_NPM): .github/ci/install-aiken.sh sets AIKEN_BIN.
+      # The pinned compiler (AikenPins.COMPILER_NPM): .github/ci/install-aiken.sh sets AIKEN_BIN. After a failure above
+      # too: the M4 step below needs it (#288 F6).
       - name: Install Aiken v1.1.23
+        if: ${{ !cancelled() }}
         run: .github/ci/install-aiken.sh
 
       - name: Test julc-state-aiken with the compiler required

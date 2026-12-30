@@ -55,9 +55,14 @@ The whole-corpus script-hash checks are not part of `:julc-state-toolchain:test`
 `:julc-state-toolchain:hashTest`, and `checkHashTestResults` checks that all three ran. `check`, and so `build`, runs
 both.
 
-On a GraalVM JDK, test JVMs use HotSpot's C2 compiler (`-XX:-UseJVMCICompiler`). With GraalVM's own JIT, test JVMs now and
-then fail with `NoClassDefFoundError` or "invalid header field" on intact jars. `-Pjoust.jvmciJit=true` keeps the GraalVM
-JIT. Temurin, which CI uses, is not affected.
+On a GraalVM JDK, test JVMs and the Aiken mutation runs' child JVMs use HotSpot's C2 compiler (`-XX:-UseJVMCICompiler`).
+With GraalVM's own JIT, they now and then fail with `NoClassDefFoundError` or "invalid header field" on intact jars.
+`-Pjoust.jvmciJit=true` keeps the GraalVM JIT.
+
+The Gradle JVM itself can fail the same way on GraalVM, which the flag does not reach. It has been seen in `--parallel`
+builds as a `compileJava` failure: "Failed to load json schema", then `NoClassDefFoundError: com/networknt/schema/Error`.
+Run Gradle on Temurin 25 (`JAVA_HOME`); keep GraalVM for `-PgraalvmHome` and the native `joust` only. Temurin, which CI
+uses, is not affected.
 
 Snapshot and development builds are not signed; a release version signs unless you pass `-PskipSigning`.
 

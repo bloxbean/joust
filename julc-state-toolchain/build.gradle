@@ -208,6 +208,8 @@ tasks.register('aikenLegClasspath') {
     description = 'Writes the test runtime class path, in order, for examples:dsl-aiken\'s four-way JVMs (ADR-0026 M2)'
     def cp = sourceSets.test.runtimeClasspath
     inputs.files(cp).withPropertyName('testRuntimeClasspath').withNormalizer(ClasspathNormalizer)
+    // The normalizer ignores where an entry is (#288 F5): the file holds the paths, so they are an input too, in order.
+    inputs.property('testRuntimeClasspathPaths', providers.provider { cp.files.collect { it.absolutePath } })
     outputs.file(aikenLegClasspathFile)
     def out = aikenLegClasspathFile
     doLast {

@@ -271,6 +271,8 @@ tasks.named('test', Test) {
     def probeClassesDir = layout.buildDirectory.dir('classes/java/probe').get().asFile
     jvmArgumentProviders.add({ ["-Djoust.aiken.leg.classpath=${toolchainTest.asPath}${File.pathSeparator}${probeClassesDir}".toString()] } as CommandLineArgumentProvider)
     systemProperty 'joust.aiken.leg.dir', project(':julc-state-toolchain').projectDir.absolutePath
+    // theCiAllowance_coversTheInnerLimits reads the workflow's timeouts (#288 F7).
+    inputs.file(rootProject.file('.github/workflows/build.yml')).withPropertyName('buildWorkflow').withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty 'joust.aiken.mutants.m2', project.hasProperty('joust.aiken.mutantsM2').toString()
     dependsOn project(':julc-state-toolchain').tasks.named('test').get().dependsOn
     // I4: the recorded script hashes (rewritten with -Djoust.aiken.writeFixtures=true).

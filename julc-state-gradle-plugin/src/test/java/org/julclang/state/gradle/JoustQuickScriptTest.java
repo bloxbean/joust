@@ -80,6 +80,24 @@ class JoustQuickScriptTest {
     }
 
     @Test
+    void anInheritedOverride_isNoOverride() throws IOException {
+        // #288 r2 F1: -Pjoust.quick.allowCi counts only from the command line, never from another project property source.
+        Files.writeString(project.resolve("gradle.properties"), "joust.quick=true\njoust.quick.allowCi=true\n");
+        assertTrue(runner(env("CI", "true"), "show").buildAndFail().getOutput().contains("but CI is set"));
+        Files.writeString(project.resolve("gradle.properties"), "joust.quick=true\nsystemProp.org.gradle.project.joust.quick.allowCi=true\n");
+        assertTrue(runner(env("CI", "true"), "show").buildAndFail().getOutput().contains("but CI is set"));
+        inherited();
+        assertTrue(runner(env("CI", "true", "ORG_GRADLE_PROJECT_joust.quick.allowCi", "true"), "show").buildAndFail().getOutput()
+                .contains("but CI is set"));
+        assertTrue(runner(env("GITHUB_ACTIONS", "true"), "show", "-Dorg.gradle.project.joust.quick.allowCi=true").buildAndFail()
+                .getOutput().contains("but GITHUB_ACTIONS is set"));
+        // Quick mode from the environment is refused on CI too.
+        Files.delete(project.resolve("gradle.properties"));
+        assertTrue(runner(env("CI", "true", "ORG_GRADLE_PROJECT_joust.quick", "true"), "show").buildAndFail().getOutput()
+                .contains("but CI is set"));
+    }
+
+    @Test
     void theReleaseBuildsOverride_turnsItOff() throws IOException {
         inherited();
         // release.yml's -Pjoust.quick=false wins over gradle.properties: the full build, on CI too.
@@ -100,9 +118,12 @@ class JoustQuickScriptTest {
     @Test
     void quickCheck_byItsNameAndAbbreviations() {
         assertFalse(quick(runner(env(), "show").build()));
-        for (String name : List.of("quickCheck", ":quickCheck", "quickC", "qC", "quick")) {
+        // Gradle's matching, then its case-insensitive fallback (#288 r2 F8).
+        for (String name : List.of("quickCheck", ":quickCheck", "quickC", "qC", "quick", "quickc", "QC", "quickcheck", "QUICKCHECK")) {
             assertTrue(quick(runner(env(), name).build()), name);
         }
+        // An option's value is not a task name (#288 r2 F62).
+        assertFalse(quick(runner(env(), "show", "help", "--task", "qC").build()));
         assertTrue(runner(env(), "quickCheck", "-Pjoust.quick=false").buildAndFail().getOutput()
                 .contains("not with -Pjoust.quick=false"));
         // On CI by name too.

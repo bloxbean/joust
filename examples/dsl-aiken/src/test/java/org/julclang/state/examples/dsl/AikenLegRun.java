@@ -3,6 +3,7 @@ package org.julclang.state.examples.dsl;
 import com.fasterxml.jackson.databind.JsonNode;
 
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -50,6 +51,11 @@ final class AikenLegRun {
             outs.add(out);
             String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
             var cmd = new ArrayList<>(List.of(java, "-Xmx2g", "--enable-native-access=ALL-UNNAMED"));
+            // #288 F61: the JIT choice the build made for this JVM (the root build.gradle's -XX:-UseJVMCICompiler on a GraalVM
+            // JDK), for its children too.
+            if (ManagementFactory.getRuntimeMXBean().getInputArguments().contains("-XX:-UseJVMCICompiler")) {
+                cmd.add("-XX:-UseJVMCICompiler");
+            }
             if (AikenMutationTest.M4) {
                 // #262 r12: the M4 legs (the M3c observer over examples:dsl-aiken-m4's classes, AikenLegM4FourWayTest's classes),
                 // as the toolchain's aikenLegM4Test sets them; joust.aiken.classes and joust.aiken.work are that module's here.

@@ -5,30 +5,48 @@
 //
 // Applied by the root build.gradle; sets ext.joustQuick (true or false) on the project that applies it. Quick mode is a
 // local mode and never a CI configuration, so it is refused:
-//   - on CI (the CI or GITHUB_ACTIONS environment variable set), unless -Pjoust.quick.allowCi=true says so on purpose:
-//     a joust.quick inherited from a gradle.properties must never silently drop checks from a CI or release build;
+//   - on CI (the CI or GITHUB_ACTIONS environment variable set), unless -Pjoust.quick.allowCi=true says so on purpose,
+//     on the command line: a joust.quick inherited from a gradle.properties must never silently drop checks from a CI or
+//     release build, so the override is read from the command line's -P only, never from a gradle.properties, an
+//     ORG_GRADLE_PROJECT_ variable or an org.gradle.project. system property (#288 r2 F1);
 //   - with -Pjoust.aiken.required=true (the Aiken jobs' mode), and with -Pjoust.aiken=<path> on the command line (a
 //     compiler asked for and then not used); a joust.aiken from a gradle.properties file is ignored;
 //   - as `quickCheck -Pjoust.quick=false`.
-// quickCheck is recognised by its name as Gradle matches it (quickCheck, :quickCheck, quickC, qC, ...); once the task graph
-// is known, a build that runs quickCheck without quick mode, or is in quick mode by a name that did not select
-// quickCheck, fails.
+// quickCheck is recognised by its name as Gradle matches it (quickCheck, :quickCheck, quickC, qC, and case-insensitively
+// quickcheck, quickc, QC); the value of --tests or --task is not a task name. Once the task graph is known, a build that
+// runs quickCheck without quick mode, or is in quick mode by a name that did not select quickCheck, fails.
 apply from: new File(buildscript.sourceFile.parentFile, 'joust-aiken-required.gradle')   // ext.joustAikenRequired
 
 def quickProperty = providers.gradleProperty('joust.quick').map { !it.strip().equalsIgnoreCase('false') }.orNull
-// Gradle's camel-case task name matching: each part of the requested name starts the corresponding part of the task's,
-// and trailing parts may be left out.
+// Gradle's task name matching (NameMatcher, Gradle 9.2): the requested name's camel-case parts, each followed by any
+// lower-case letters and digits, matched at the start of the task's name; then the same pattern case-insensitively.
 def namesQuickCheck = { String requested ->
     String n = requested.startsWith(':') ? requested.substring(1) : requested
     if (n.isEmpty() || n.contains(':') || n.startsWith('-')) return false
-    String regex = n.split('(?=[A-Z])').collect { java.util.regex.Pattern.quote(it) + '[^A-Z]*' }.join('') + '.*'
-    return 'quickCheck' ==~ regex
+    def boundary = java.util.regex.Pattern.compile('((^|\\p{Punct})\\p{javaLowerCase}+)|(\\p{javaUpperCase}\\p{javaLowerCase}*)')
+    def m = boundary.matcher(n)
+    int pos = 0
+    def b = new StringBuilder()
+    while (m.find()) {
+        if (m.start() > pos) b.append(java.util.regex.Pattern.quote(n.substring(pos, m.start())))
+        b.append(java.util.regex.Pattern.quote(m.group())).append('[\\p{javaLowerCase}\\p{Digit}]*')
+        pos = m.end()
+    }
+    if (pos < n.length()) b.append(java.util.regex.Pattern.quote(n.substring(pos)))
+    String pattern = b.toString()
+    return java.util.regex.Pattern.compile(pattern).matcher('quickCheck').lookingAt() ||
+            java.util.regex.Pattern.compile(pattern, java.util.regex.Pattern.CASE_INSENSITIVE).matcher('quickCheck').lookingAt()
 }
-boolean byName = gradle.startParameter.taskNames.any { namesQuickCheck(it) }
-if (quickProperty == false && byName) {
-    throw new GradleException('quickCheck is the quick build (-Pjoust.quick): not with -Pjoust.quick=false')
+// The requested task names, without the values of the task options that take one (`test --tests qC` names no task qC).
+def requested = []
+def args = gradle.startParameter.taskNames
+for (int i = 0; i < args.size(); i++) {
+    if (args[i] in ['--tests', '--task'] && i + 1 < args.size()) { i++; continue }
+    requested << args[i]
 }
-boolean quick = quickProperty == true || byName
+boolean byName = requested.any { namesQuickCheck(it) }
+// -Pjoust.quick=false wins; whenReady refuses it if quickCheck runs.
+boolean quick = quickProperty == true || (quickProperty == null && byName)
 ext.joustQuick = quick
 
 if (quick) {
@@ -36,10 +54,11 @@ if (quick) {
         def value = providers.environmentVariable(v).orNull
         value != null && !value.isBlank() && !value.strip().equalsIgnoreCase('false')
     }
-    boolean allowCi = providers.gradleProperty('joust.quick.allowCi').map { it.strip().equalsIgnoreCase('true') }.getOrElse(false)
+    // From the command line's -P only (#288 r2 F1): an inherited override is no override.
+    boolean allowCi = gradle.startParameter.projectProperties.get('joust.quick.allowCi')?.strip()?.equalsIgnoreCase('true') ?: false
     if (ciVariable != null && !allowCi) {
         throw new GradleException("-Pjoust.quick (quickCheck) is a local build and turns checks off, but ${ciVariable} is set: " +
-                'a CI build never runs it (pass -Pjoust.quick=false, or -Pjoust.quick.allowCi=true to run it on purpose)')
+                'a CI build never runs it (pass -Pjoust.quick=false, or -Pjoust.quick.allowCi=true on the command line to run it on purpose)')
     }
     if (joustAikenRequired) {
         throw new GradleException('-Pjoust.quick (quickCheck) turns the Aiken backend off: not with -Pjoust.aiken.required=true')
@@ -59,11 +78,15 @@ def quickCheck = tasks.register('quickCheck') {
 String quickCheckPath = (path == ':' ? '' : path) + ':quickCheck'
 gradle.taskGraph.whenReady { graph ->
     boolean runs = graph.hasTask(quickCheckPath)
+    if (runs && quickProperty == false) {
+        throw new GradleException('quickCheck is the quick build (-Pjoust.quick): not with -Pjoust.quick=false')
+    }
     if (runs && !quick) {
         throw new GradleException("${quickCheckPath} runs only in quick mode: request it by name, or with -Pjoust.quick")
     }
-    if (byName && quickProperty != true && !runs) {
-        throw new GradleException("a requested task name (${gradle.startParameter.taskNames}) looked like quickCheck and " +
-                'turned quick mode on, but quickCheck is not in the task graph: name the task in full')
+    if (quick && quickProperty == null && !runs) {
+        throw new GradleException("quick mode is on because a requested name in ${gradle.startParameter.taskNames} matches " +
+                'quickCheck as Gradle matches task names, but quickCheck is not in the task graph. If that name is an option ' +
+                'value, pass -Pjoust.quick=false for the full build (or -Pjoust.quick for the quick one)')
     }
 }
