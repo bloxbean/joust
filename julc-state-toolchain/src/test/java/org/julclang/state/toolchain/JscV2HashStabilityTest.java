@@ -346,9 +346,9 @@ class JscV2HashStabilityTest {
     }
 
     // 11 builds of each of the 67 example contracts (the base, 9 edits and the file rename). JuLC 0.1.0-pre22 compiles
-    // about 1.8x slower than pre21, and 0.1.0-pre24's default COMPACT profile about 2x slower than pre22: this test takes
-    // about 13.5 minutes locally (6.6 on pre22) and CI runs about 2.2x slower (14.8 minutes on pre22), so it gets its own
-    // limit instead of the 10-minute default.
+    // about 1.8x slower than pre21, and 0.1.0-pre24 (default COMPACT) about 2x slower than pre22: this test takes about
+    // 13.5 minutes locally (6.6 on pre22; 14.8 on CI) and ran past 20 on CI, so it gets its own limit instead of the
+    // 10-minute default.
     @Test
     @Timeout(value = 60, unit = TimeUnit.MINUTES)
     void behaviourNeutralEdits_leaveEveryScriptHash() throws Exception {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ADR-0026 D10, no silent skip (#234 review D3, D7, C13, C18): the checks after the aiken job's test runs.
+"""ADR-0026 D10, no silent skip (#234 review D3, D7, C13, C18): the checks after the aiken and aiken-legs jobs' test runs.
 
 After `:examples:dsl-aiken:test`: every parity class ran at least one test, none failed or was skipped (but the mutants
 in a run that leaves them out), and the Aiken legs evaluated a non-zero number of transactions with no mismatch. The

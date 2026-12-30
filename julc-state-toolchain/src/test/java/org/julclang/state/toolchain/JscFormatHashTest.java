@@ -44,9 +44,9 @@ class JscFormatHashTest {
         return out;
     }
 
-    // Builds every example contract formatted and in each layout. JuLC 0.1.0-pre24's default COMPACT profile compiles
-    // about 2x slower than pre22: about 8 minutes locally (4 on pre22), and CI runs about 2.2x slower, so it gets its
-    // own limit instead of the 10-minute default.
+    // Builds every example contract formatted and in each layout. JuLC 0.1.0-pre24 (default COMPACT) compiles about 2x
+    // slower than pre22: about 8 minutes locally (4 on pre22; 8.6 on CI), and it ran past 10 on CI, so it gets its own
+    // limit instead of the 10-minute default.
     @Test
     @Timeout(value = 40, unit = TimeUnit.MINUTES)
     void formattingAndLayouts_leaveEveryScriptHash() throws Exception {

@@ -5,6 +5,7 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.junit.jupiter.api.Timeout;
 import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.engine.support.descriptor.MethodSource;
 import org.junit.platform.launcher.TestExecutionListener;
@@ -20,6 +21,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -48,8 +50,11 @@ class AikenLegM4FourWayTest {
     /** Whether the four-way run below ran (rule 8's results are its by-products). */
     static volatile boolean ran;
 
+    // A nested launcher, as AikenLegFourWayTest's: 205 s on CI under JuLC 0.1.0-pre22, and JuLC 0.1.0-pre24 (default
+    // COMPACT) compiles about 2x slower, so it gets its own limit instead of the 10-minute default.
     @Test
     @Order(1)
+    @Timeout(value = 30, unit = TimeUnit.MINUTES)
     void theFourWayVectorsOfTheM4ContractsAgreeWithTheAikenValidators() {
         if (Boolean.getBoolean("joust.aiken.required")) assertTrue(AikenLeg.onM4() && AikenLeg.onM3(), "-Pjoust.aiken.required: the M4 Aiken leg must run");
         assumeTrue(AikenLeg.onM4() && AikenLeg.onM3(), "the M4 Aiken leg runs in aikenLegM4Test (joust.aiken.leg.m4classes)");

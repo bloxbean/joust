@@ -224,11 +224,34 @@ Correctness is unaffected:
     group's recordings. For example, `market/0004-Market.buy` is now `0005`.
   - `fixtures/m0/dex` has four more recordings, a second `deploy_Dex` and three composed transactions: the flow of
     `DexWalletDevnetTest` (#152), which was added after dex was last recorded.
-- **Compile time.** COMPACT compiles about 2x slower than pre22. Measured locally (JDK 25, one Gradle run each, at
-  this branch and at the pre22 base a3ba0842): `JscFormatHashTest` 237 → 474 s; `JscV2HashStabilityTest`'s
-  `behaviourNeutralEdits_leaveEveryScriptHash` 398 → 809 s and `aRealChange_movesTheScriptHash` 44 → 88 s. On CI,
-  which runs about 2.2x slower, three tests went past their limits, so they got their own: `JscFormatHashTest` 40
-  minutes, `behaviourNeutralEdits` 60 (was 20), and `AikenLegFourWayTest`'s launcher 30. The `build` job's limit went from 90
-  to 150 minutes. Execution on chain is not affected; this is the cost of building.
+- **Compile time.** pre24, with its default COMPACT profile, compiles about 2x slower than pre22. The `safe` profile was
+  not timed, so the share COMPACT has in this is not measured. Local times, from one Gradle run each on JDK 25 at
+  this branch and at the pre22 base a3ba0842:
+  - `JscFormatHashTest`: 237 → 474 s.
+  - `JscV2HashStabilityTest`'s `behaviourNeutralEdits_leaveEveryScriptHash`: 398 → 809 s.
+  - `aRealChange_movesTheScriptHash`: 44 → 88 s.
+
+  On CI the only one of these to finish on pre24, `aRealChange`, went from 98 to 158 s (1.6x). Three tests ran past
+  their limits: `JscFormatHashTest`, `behaviourNeutralEdits` and `AikenLegFourWayTest`'s launcher. From pre22's CI
+  times (518, 888 and 525 s), these limits are set:
+
+  | Limit | Was | Now |
+  |---|---:|---:|
+  | `JscFormatHashTest` | 10 min | 40 min |
+  | `behaviourNeutralEdits` | 20 min | 60 min |
+  | `AikenLegFourWayTest`'s launcher | 10 min | 30 min |
+  | `AikenLegM4FourWayTest`'s launcher (205 s on pre22) | 10 min | 30 min |
+  | `build` job | 90 min | 150 min |
+  | `devnet` jobs | 60 min | 90 min |
+
+  The `aiken` job could no longer fit its runs within GitHub's 360-minute job limit:
+  - Its mutation runs took 221 minutes on pre24 before the legs.
+  - The legs took 98 minutes on pre22.
+
+  So the Aiken legs moved to a job of their own, `aiken-legs`: the four-way vectors of M1, M3 and M4, the five-way
+  leg, rule 8 on generated programs, and the refusal-removal suites.
+
+  The CI times above are projections from those ratios, not measurements. Execution on chain is not affected: this is
+  the cost of building.
 - To keep the old output: `-Ajulc.optimization=safe` on the JuLC annotation processor. Deployed contracts are not
   affected; their scripts are what they were compiled to.

@@ -63,9 +63,9 @@ class AikenLegFourWayTest {
             "Crowdfund", "StdBytes", "Coins", "Wards", "Dex", "Pot", "Council", "Ratio", "Stash", "StashReader", "Tips", "Tipper",
             "Stall", "Kiosk", "Inbox", "Treasury", "Settle", "Booth", "Addrs");
 
-    // Runs the eleven classes above in one launcher. Under JuLC 0.1.0-pre24 (COMPACT, about 2x slower compiles than
-    // pre22) this takes about 5 minutes locally and more than 10 on CI (about 7 on pre22), so it gets its own limit
-    // instead of the 10-minute default (AikenLegM3FourWayTest has 60).
+    // Runs the eleven classes above in one launcher. Under JuLC 0.1.0-pre24 (default COMPACT, about 2x slower compiles
+    // than pre22) this takes about 5 minutes locally and ran past 10 on CI (525 s there on pre22, traced), so it gets its
+    // own limit instead of the 10-minute default (AikenLegM3FourWayTest has 60).
     @Test
     @Timeout(value = 30, unit = TimeUnit.MINUTES)
     void theFourWayVectorsOfTheM1ContractsAgreeWithTheAikenValidators() {
