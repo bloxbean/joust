@@ -229,11 +229,24 @@ final class Scaffold {
         if (!Files.isRegularFile(app.resolve("Counter.jsc")) || Files.exists(app.resolve("Counter.java"))) {
             return Optional.of("has no .jsc Counter in its contracts directory (" + dir + "/app/Counter.jsc)");
         }
-        Object dev = Json.readSmall(target.resolve("package.json")).map(m -> m.get("devDependencies")).orElse(null);
+        if (!Files.isRegularFile(app.resolve("Counter.abi.json"))) {   // PR #282 review F10: the .jsc ABI manifest
+            return Optional.of("has no Counter.abi.json beside its Counter (" + dir + "/app/Counter.abi.json)");
+        }
+        Optional<Map<String, Object>> pkg = Json.readSmall(target.resolve("package.json"));
+        Object dev = pkg.map(m -> m.get("devDependencies")).orElse(null);
         if (!(dev instanceof Map<?, ?> d) || !d.containsKey("@julclang/joust-aiken")
                 || !(AIKEN_VERSION.equals(d.get("@aiken-lang/aiken")))) {
             return Optional.of("has no @julclang/joust-aiken and @aiken-lang/aiken@" + AIKEN_VERSION
                     + " in package.json's devDependencies");
+        }
+        // PR #282 review F8: create-joust pins the Aiken engine at the project's @julclang/joust (locateEngine refuses
+        // another version).
+        Object deps = pkg.get().get("dependencies");
+        Object joust = deps instanceof Map<?, ?> m ? m.get("@julclang/joust") : null;
+        Object engine = d.get("@julclang/joust-aiken");
+        if (!(engine instanceof String e) || e.isBlank() || !e.equals(joust)) {
+            return Optional.of("has @julclang/joust-aiken at " + (engine instanceof String e2 ? "'" + e2 + "'" : "no version")
+                    + ", not at its @julclang/joust's version (" + (joust instanceof String j ? j : "none") + ")");
         }
         boolean node = Files.isRegularFile(target.resolve("index.js")) && !Files.exists(target.resolve("vite.config.js"))
                 && !Files.exists(target.resolve("page"));

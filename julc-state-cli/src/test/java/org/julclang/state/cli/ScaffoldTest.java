@@ -528,6 +528,20 @@ class ScaffoldTest {
                 "{\"devDependencies\": {\"@aiken-lang/aiken\": \"" + Scaffold.AIKEN_VERSION + "\"}}"));
         cases.put("@aiken-lang/aiken@" + Scaffold.AIKEN_VERSION, p -> Files.writeString(p.resolve("package.json"),
                 "{\"devDependencies\": {\"@aiken-lang/aiken\": \"1.1.22\", \"@julclang/joust-aiken\": \"1\"}}"));
+        cases.put("has no Counter.abi.json beside its Counter (contracts/app/Counter.abi.json)",
+                p -> Files.delete(p.resolve("contracts/app/Counter.abi.json")));
+        cases.put("has @julclang/joust-aiken at no version, not at its @julclang/joust's version (1)", p -> Files.writeString(
+                p.resolve("package.json"), "{\"dependencies\": {\"@julclang/joust\": \"1\"}, \"devDependencies\":"
+                + " {\"@aiken-lang/aiken\": \"" + Scaffold.AIKEN_VERSION + "\", \"@julclang/joust-aiken\": null}}"));
+        cases.put("has @julclang/joust-aiken at ' ', not at its @julclang/joust's version (1)", p -> Files.writeString(
+                p.resolve("package.json"), "{\"dependencies\": {\"@julclang/joust\": \"1\"}, \"devDependencies\":"
+                + " {\"@aiken-lang/aiken\": \"" + Scaffold.AIKEN_VERSION + "\", \"@julclang/joust-aiken\": \" \"}}"));
+        cases.put("has @julclang/joust-aiken at '2', not at its @julclang/joust's version (1)", p -> Files.writeString(
+                p.resolve("package.json"), "{\"dependencies\": {\"@julclang/joust\": \"1\"}, \"devDependencies\":"
+                + " {\"@aiken-lang/aiken\": \"" + Scaffold.AIKEN_VERSION + "\", \"@julclang/joust-aiken\": \"2\"}}"));
+        cases.put("has @julclang/joust-aiken at '1', not at its @julclang/joust's version (none)", p -> Files.writeString(
+                p.resolve("package.json"), "{\"devDependencies\":"
+                + " {\"@aiken-lang/aiken\": \"" + Scaffold.AIKEN_VERSION + "\", \"@julclang/joust-aiken\": \"1\"}}"));
         cases.put("devDependencies ", p -> Files.writeString(p.resolve("package.json"),
                 "{\"dependencies\": {\"@aiken-lang/aiken\": \"" + Scaffold.AIKEN_VERSION + "\", \"@julclang/joust-aiken\": \"1\"}}"));
         int i = 0;
