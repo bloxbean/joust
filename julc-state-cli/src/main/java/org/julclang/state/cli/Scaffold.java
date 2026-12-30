@@ -98,6 +98,7 @@ final class Scaffold {
         if (!gradle && r.joustRepository() != null) throw new Refused("--joust-repository is for -t gradle only");
         if (gradle) checkPackage(pkg(r));
         if (r.createJoust() != null) checkCreateJoust(r.createJoust());
+        if (r.createJoust() != null && onchain(r).equals("aiken")) checkCreateJoustOnchain(r.createJoust());
         if (r.joustRepository() != null && !REPOSITORY.matcher(r.joustRepository()).matches()) {
             throw new Refused("--joust-repository takes a file: URL of a local directory, made of letters, digits and"
                     + " . _ ~ + - / only (for CI)");
@@ -144,6 +145,62 @@ final class Scaffold {
         Path p = Path.of(spec);
         if (p.isAbsolute() && spec.endsWith(".tgz") && Files.isRegularFile(p)) return;
         throw new Refused("--create-joust takes create-joust@<exact version> or an absolute path to a .tgz");
+    }
+
+    /**
+     * The last create-joust without {@code --onchain} (ADR-0026 D11; PR #282 review F1). Every published version up to it
+     * ignores the option or refuses it: pre1-rc7 and older read only the directory and write their one template.
+     */
+    static final String LAST_CREATE_JOUST_WITHOUT_ONCHAIN = "0.1.0-pre3";
+    /** JOUST's version grammar, as .github/scripts/homebrew-formula.sh orders it. */
+    static final Pattern JOUST_VERSION = Pattern.compile("[0-9]+\\.[0-9]+\\.[0-9]+(-[a-z]+[0-9]+)*");
+
+    /** {@code --onchain aiken} with a pinned create-joust that predates it is refused before anything runs. */
+    static void checkCreateJoustOnchain(String spec) throws Refused {
+        if (!spec.startsWith("create-joust@")) return;   // a tarball: checked after it ran (checkAikenWritten)
+        String v = spec.substring("create-joust@".length());
+        if (JOUST_VERSION.matcher(v).matches() && compareVersions(v, LAST_CREATE_JOUST_WITHOUT_ONCHAIN) <= 0) {
+            throw new Refused(spec + " predates --onchain (create-joust " + LAST_CREATE_JOUST_WITHOUT_ONCHAIN
+                    + " and older have none): use a newer create-joust for --onchain aiken, or drop --onchain");
+        }
+    }
+
+    /**
+     * JOUST's version order (homebrew-formula.sh's): X.Y.Z numerically, then the parts one by one (letters as text, digits
+     * as numbers); when one version's parts are a proper prefix of the other's, the shorter is later (0.1.0-pre1 is the
+     * release of 0.1.0-pre1-rcN). Both in {@link #JOUST_VERSION}.
+     */
+    static int compareVersions(String a, String b) {
+        String[] pa = a.split("-"), pb = b.split("-");
+        String[] na = pa[0].split("\\."), nb = pb[0].split("\\.");
+        for (int i = 0; i < 3; i++) {
+            int c = new java.math.BigInteger(na[i]).compareTo(new java.math.BigInteger(nb[i]));
+            if (c != 0) return Integer.signum(c);
+        }
+        for (int i = 1; i < Math.min(pa.length, pb.length); i++) {
+            String la = pa[i].replaceAll("[0-9]+$", ""), lb = pb[i].replaceAll("[0-9]+$", "");
+            int c = la.compareTo(lb);
+            if (c != 0) return Integer.signum(c);
+            c = new java.math.BigInteger(pa[i].substring(la.length())).compareTo(new java.math.BigInteger(pb[i].substring(lb.length())));
+            if (c != 0) return Integer.signum(c);
+        }
+        return Integer.compare(pb.length, pa.length);   // the shorter is the release of the longer
+    }
+
+    /**
+     * After create-joust exited 0 for {@code --onchain aiken}: the project it wrote must be the Aiken one (a .jsc Counter,
+     * {@code "onchain": "aiken"}). An initializer that ignores unknown arguments (pre1-rc7) writes its own template and
+     * exits 0 (PR #282 review F1). The project is left as written, as after any create-joust failure.
+     */
+    static Optional<String> checkAikenWritten(Path target) {
+        Object onchain = Json.readSmall(target.resolve("joust.config.json")).map(m -> m.get("onchain")).orElse(null);
+        boolean jsc = Files.isRegularFile(target.resolve("contracts/app/Counter.jsc"))
+                && !Files.exists(target.resolve("contracts/app/Counter.java"));
+        if ("aiken".equals(onchain) && jsc) return Optional.empty();
+        return Optional.of("this create-joust ignored --onchain aiken: " + target + " has "
+                + (!"aiken".equals(onchain) ? "no \"onchain\": \"aiken\" in joust.config.json" : "no .jsc Counter")
+                + " (it predates --onchain, as create-joust " + LAST_CREATE_JOUST_WITHOUT_ONCHAIN + " and older do)."
+                + " The project it wrote is left in place: remove it and run joust new again with a newer create-joust");
     }
 
     /** The project name Gradle and the README use: the directory's name, made safe. */
@@ -363,6 +420,7 @@ final class Scaffold {
         String spec = createJoustSpec(r).orElseThrow(() -> new Refused("this joust (" + versions.cli()
                 + ") is a development build: there is no create-joust of its version on npm; pass --create-joust"
                 + " create-joust@<version> or an absolute path to a create-joust .tgz"));
+        if (onchain(r).equals("aiken")) checkCreateJoustOnchain(spec);   // this CLI's own version too, before anything runs
         Path tmp = Files.createTempDirectory(tempBase(sys.env()), "joust-new-");
         try {
             try {
@@ -392,7 +450,15 @@ final class Scaffold {
             }
             Path pkg = Tarball.extract(tgz, tmp.resolve("x")).resolve("package");
             Path bin = Tarball.bin(pkg, "create-joust");
-            return sys.run(createJoustCommand(node, bin, target, template(r), lang(r), onchain(r)), tmp, childEnv(sys.env()));
+            int code = sys.run(createJoustCommand(node, bin, target, template(r), lang(r), onchain(r)), tmp, childEnv(sys.env()));
+            if (code == 0 && onchain(r).equals("aiken")) {
+                Optional<String> wrong = checkAikenWritten(target);
+                if (wrong.isPresent()) {
+                    sys.err().println("joust new: " + wrong.get());
+                    return 1;
+                }
+            }
+            return code;
         } catch (Tarball.Bad e) {
             throw new Refused(e.getMessage());
         } finally {

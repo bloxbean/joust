@@ -58,21 +58,42 @@ const [cmd] = args;
 const end = args.indexOf('--');
 const wantsHelp = (end < 0 ? args : args.slice(0, end)).some((a) => a === '--help' || a === '-h');
 
+/** A word for the shell: as typed when plain, single-quoted otherwise (the hint is copied into a terminal). */
+const shellWord = (w) => (/^[A-Za-z0-9._\/@:+-]+$/.test(w) ? w : `'${w.replaceAll("'", "'\\''")}'`);
+
+/**
+ * The options of `joust new` as the native joust reads them (-t x, --template x, --template=x, -t=x), for the hint: the
+ * command that does what was asked, with every option kept (PR #282 review F2).
+ */
+function newOptions(rest) {
+  const names = { '-t': 'template', '--template': 'template', '-l': 'lang', '--lang': 'lang', '--onchain': 'onchain',
+    '-p': 'package', '--package': 'package' };
+  const o = {};
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    const eq = a.indexOf('=');
+    const name = a.startsWith('-') && eq > 0 ? a.slice(0, eq) : a;
+    if (names[name]) {
+      o[names[name]] = name === a ? rest[++i] : a.slice(eq + 1);
+    } else if (!a.startsWith('-') && o.dir === undefined) {
+      o.dir = a;
+    }
+  }
+  return o;
+}
+
 function newCommand(rest) {
-  const opt = (short, long) => {
-    const i = rest.findIndex((a) => a === short || a === long);
-    return i >= 0 ? rest[i + 1] : undefined;
-  };
-  const dir = rest.find((a, i) => !a.startsWith('-') && !['-t', '--template', '-l', '--lang', '--onchain', '-p', '--package']
-    .includes(rest[i - 1])) ?? 'joust-app';
-  const template = opt('-t', '--template');
-  if (template === 'gradle' || opt('-p', '--package') !== undefined) {
+  const o = newOptions(rest);
+  const dir = shellWord(o.dir ?? 'joust-app');
+  const flag = (f, v) => (v === undefined ? [] : [`${f} ${shellWord(v)}`]);
+  if (o.template === 'gradle' || o.package !== undefined) {
+    const native = ['joust new', dir, ...flag('-t', o.template), ...flag('-l', o.lang), ...flag('--onchain', o.onchain),
+      ...flag('-p', o.package)].join(' ');
     console.error('joust new: Gradle projects come from the native joust (brew install bloxbean/tap/joust, or the'
-      + ' release archive at https://github.com/bloxbean/joust/releases): joust new ' + dir);
+      + ' release archive at https://github.com/bloxbean/joust/releases): ' + native);
     return 2;
   }
-  const flags = [template && `--template ${template}`, opt('-l', '--lang') && `--lang ${opt('-l', '--lang')}`,
-    opt('--onchain', '--onchain') && `--onchain ${opt('--onchain', '--onchain')}`].filter(Boolean).join(' ');
+  const flags = [...flag('--template', o.template), ...flag('--lang', o.lang), ...flag('--onchain', o.onchain)].join(' ');
   console.error(`joust new: the npm joust creates nothing itself. Run:\n\n  npm create joust ${dir}${flags ? ` -- ${flags}` : ''}\n`);
   return 2;
 }

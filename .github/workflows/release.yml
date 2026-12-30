@@ -161,11 +161,13 @@ jobs:
           test "$("$B" --version)" == "joust ${VERSION} (native)"
           cd "$RUNNER_TEMP"
           "$B" new g-java -l java
-          "$B" new g-jsc -p org.example.counter
-          test -f g-jsc/src/main/jsc/org/example/counter/Counter.jsc   # .jsc is the default
+          "$B" new g-jsc -p org.example.counter   # .jsc is the default
+          "$B" new g-aiken --onchain aiken
           grep -q "id 'org.julclang.joust' version '${VERSION}'" g-java/build.gradle
           test -f g-java/src/main/java/app/Counter.java
           test -f g-jsc/src/main/jsc/org/example/counter/Counter.jsc
+          test -f g-jsc/src/main/jsc/org/example/counter/Counter.abi.json
+          grep -q "onchain = 'aiken'" g-aiken/build.gradle
           test -x g-java/gradlew
           tgz="$RUNNER_TEMP/$(cd "$GITHUB_WORKSPACE/js/create-joust" && npm pack --silent --pack-destination "$RUNNER_TEMP")"
           "$B" new n-app -t node --create-joust "$tgz"

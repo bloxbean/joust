@@ -17,7 +17,7 @@ Needs **JDK 25**. Gradle comes from the wrapper.
 | `src/test/java/@@path@@/CounterTest.java` | Plain-Java and on-chain tests (`StateHarness`, `Attacks`) |
 | `src/main/java/@@path@@/CounterMain.java` | Deploys a counter on DevKit, increments it and closes it |
 | `src/main/java/@@path@@/Devnet.java` | The DevKit connection: Yaci Store on `:8080`, the admin API on `:10000` |
-| `build.gradle` | The `org.julclang.joust` plugin does the JOUST setup; see the JOUST docs, "Quick start: Java & Gradle" |
+| `build.gradle` | The `org.julclang.joust` plugin does the JOUST setup; see the Gradle quick start in the JOUST docs (https://joust.julc.dev/start/quick-start-java/) |
 
 @@jscNote@@
 The build writes `CounterValidator` and `CounterClient` (Java, under `build/generated/sources/annotationProcessor`)

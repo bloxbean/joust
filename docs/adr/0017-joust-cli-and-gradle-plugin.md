@@ -163,6 +163,13 @@ use `npm create joust` or WSL. A Windows build is a follow-up with its own desig
 | `gradle` (**default**) | `java` (**default**) or `jsc` | `settings.gradle`, `build.gradle`, `gradle.properties`, the Gradle wrapper (`gradlew`, `gradle/wrapper/*`, 9.2.0, with `distributionSha256Sum`), `.gitignore` (`build/`, `.gradle/`, `.joust/`), `README.md`, `src/main/java/<pkg>/Counter.java` or `src/main/jsc/<pkg>/Counter.jsc` (its `package` line set to `<pkg>`), `CounterMain.java` and `Devnet.java` (run on DevKit), `src/test/java/<pkg>/CounterTest.java` | from templates embedded in the binary |
 | `node`, `web` | `jsc` (default) or `java` | what `npm create joust` writes (PR #53) | `create-joust` fetched with `npm pack` and run by the CLI's `node`, isolated (below); needs Node 22+ and says so if `npm` or `node` is missing |
 
+> **Amendment (2026-12-31, PR #282).** `joust new` now defaults to `.jsc` for every template, `gradle` included
+> (`-l java` for a Java contract), as `npm create joust` does, and takes `--onchain julc|aiken` (default `julc`; the
+> Aiken backend is ADR-0026). `--onchain aiken` writes `joust { onchain = 'aiken' }` into a Gradle project's
+> `build.gradle` and is passed to `create-joust` for `-t node|web`. It is refused with `-l java` (the backend builds
+> `.jsc` contracts only), and with a pinned `--create-joust` that predates `--onchain` (0.1.0-pre3 and older); a
+> `create-joust` that ignores it fails the command after it ran. The table above records the original decision.
+
 The Gradle project:
 - `build.gradle`: `plugins { id 'application'; id 'org.julclang.joust' version '<v>' }`, the repositories (Maven
   Central; the BloxBean releases repository, and the snapshots repository only when the CLI is a snapshot), and
@@ -496,9 +503,9 @@ settings for an admin.
 
 ## 6. Consequences
 
-- A Java user's path: install JDK 25 and `brew install bloxbean/tap/joust`, then `joust new my-app`, `cd my-app`,
-  `./gradlew test` (or `joust test`), `./gradlew run` (with DevKit). The quick start's Part 2 shrinks to that, plus
-  what the plugin does.
+- A Java user's path: install JDK 25 and `brew install bloxbean/tap/joust`, then `joust new my-app -l java`,
+  `cd my-app`, `./gradlew test` (or `joust test`), `./gradlew run` (with DevKit). The quick start's Part 2 shrinks to
+  that, plus what the plugin does.
 - An npm user's path is unchanged (`npm create joust`), and `joust new -t node` gives the same project.
 - Upgrading a Gradle project is one version in `build.gradle`; JuLC and CCL follow JOUST's.
 - More to release (the plugin and its marker with the Maven artifacts, three CLI archives), one more flag
@@ -536,7 +543,8 @@ settings for an admin.
 ## 10. Open questions
 
 1. **Q1. `joust new` defaults.** Lean: `-t gradle -l java` for the native CLI (its users come from Java), while
-   `npm create joust` keeps `node` + `jsc`.
+   `npm create joust` keeps `node` + `jsc`. *Amended 2026-12-31 (PR #282): the native CLI defaults to `-t gradle -l jsc`,
+   the same language as `npm create joust`, and takes `--onchain julc|aiken` (ADR-0026); see D3's amendment.*
 2. **Q2. Gradle Plugin Portal.** Lean: not now; the plugin resolves from the BloxBean repository (and Central once
    published) through `pluginManagement`.
 3. **Q3. `npm create joust -- --template gradle`.** Lean: not now; revisit if Node users ask for Java projects.
