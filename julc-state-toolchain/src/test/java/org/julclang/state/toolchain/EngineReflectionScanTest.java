@@ -9,14 +9,18 @@ import java.lang.classfile.ClassModel;
 import java.lang.classfile.CodeElement;
 import java.lang.classfile.FieldModel;
 import java.lang.classfile.MethodModel;
+import java.lang.classfile.BootstrapMethodEntry;
 import java.lang.classfile.constantpool.ClassEntry;
 import java.lang.classfile.constantpool.ConstantDynamicEntry;
 import java.lang.classfile.constantpool.InvokeDynamicEntry;
+import java.lang.classfile.constantpool.LoadableConstantEntry;
 import java.lang.classfile.constantpool.MemberRefEntry;
+import java.lang.classfile.constantpool.MethodHandleEntry;
 import java.lang.classfile.constantpool.MethodTypeEntry;
 import java.lang.classfile.constantpool.NameAndTypeEntry;
 import java.lang.classfile.constantpool.PoolEntry;
 import java.lang.classfile.instruction.ConstantInstruction;
+import java.lang.classfile.instruction.ConstantInstruction.LoadConstantInstruction;
 import java.lang.classfile.instruction.FieldInstruction;
 import java.lang.classfile.instruction.InvokeDynamicInstruction;
 import java.lang.classfile.instruction.InvokeInstruction;
@@ -166,7 +170,9 @@ class EngineReflectionScanTest {
     /**
      * Per method ({@code name + descriptor}), the reflective instructions of its code, in order, duplicates kept: calls and
      * field accesses by {@link #reflectiveMember}, and casts, instanceof, allocations, constants and invokedynamic naming a
-     * {@code java.lang.reflect} type. Methods without any are absent.
+     * {@code java.lang.reflect} type; and every reflective method handle a call site or constant carries (an invokedynamic's
+     * or a dynamic constant's bootstrap method and arguments, as a method reference {@code Output.class::getRecordComponents}
+     * compiles, #286 review F10), attributed to the method holding the call site. Methods without any are absent.
      */
     static Map<String, List<String>> instructionUses(byte[] classFile) {
         var out = new TreeMap<String, List<String>>();
@@ -197,12 +203,10 @@ class EngineReflectionScanTest {
                         }
                         case InvokeDynamicInstruction d -> {
                             if (d.typeSymbol().descriptorString().contains("L" + REFLECT)) uses.add("indy " + d.name().stringValue() + d.typeSymbol().descriptorString());
+                            bootstrapUses(d.invokedynamic().bootstrap(), uses);
                         }
-                        case ConstantInstruction c -> {
-                            if (c.constantValue() instanceof java.lang.constant.ClassDesc d && d.descriptorString().contains("L" + REFLECT)) {
-                                uses.add("ldc " + d.descriptorString());
-                            }
-                        }
+                        case LoadConstantInstruction c -> loadableUses(c.constantEntry(), uses);
+                        case ConstantInstruction c -> { }
                         default -> { }
                     }
                 }
@@ -210,6 +214,34 @@ class EngineReflectionScanTest {
             if (!uses.isEmpty()) out.put(m.methodName().stringValue() + m.methodType().stringValue(), uses);
         }
         return out;
+    }
+
+    /** A bootstrap method's reflective handles: the method itself and each static argument (recursively through condy). */
+    private static void bootstrapUses(BootstrapMethodEntry b, List<String> uses) {
+        loadableUses(b.bootstrapMethod(), uses);
+        for (LoadableConstantEntry a : b.arguments()) loadableUses(a, uses);
+    }
+
+    /** A loadable constant's reflective uses: a reflective method handle, a reflective type or method type, a dynamic constant's. */
+    private static void loadableUses(LoadableConstantEntry e, List<String> uses) {
+        switch (e) {
+            case MethodHandleEntry mh -> {
+                MemberRefEntry r = mh.reference();
+                String owner = r.owner().asInternalName(), name = r.name().stringValue(), type = r.type().stringValue();
+                if (reflectiveMember(owner, name, type)) uses.add("handle " + owner + "." + name + type);
+            }
+            case MethodTypeEntry t -> {
+                if (t.descriptor().stringValue().contains("L" + REFLECT)) uses.add("method type " + t.descriptor().stringValue());
+            }
+            case ClassEntry c -> {
+                if (c.asInternalName().contains(REFLECT)) uses.add("ldc " + c.asInternalName());
+            }
+            case ConstantDynamicEntry d -> {
+                if (d.type().stringValue().contains("L" + REFLECT)) uses.add("condy " + d.name().stringValue() + " " + d.type().stringValue());
+                bootstrapUses(d.bootstrap(), uses);
+            }
+            default -> { }
+        }
     }
 
     /** What a permitted class does beyond its {@link Permit}, exactly: empty when it matches. */
@@ -394,6 +426,25 @@ class EngineReflectionScanTest {
         var more = new TreeSet<>(pool);
         more.add("class java/lang/reflect/Field");
         assertFalse(permitProblems("PermittedTwice", b, new Permit(more, Map.of(walk, List.of(call), other, List.of(call)))).isEmpty());
+    }
+
+    /**
+     * #286 review F10: a reflective member taken as a method reference (an invokedynamic's bootstrap argument, here with a
+     * widened return type) counts in the method that holds it, so a permit for another method refuses it.
+     */
+    @Test
+    void aMethodReference_countsInItsMethod() throws Exception {
+        String handle = "handle java/lang/Class.getRecordComponents()[Ljava/lang/reflect/RecordComponent;";
+        String call = "java/lang/Class.getRecordComponents()[Ljava/lang/reflect/RecordComponent;";
+        Map<String, List<String>> refs = instructionUses(fixture(ReflectionScanFixtures.MethodReference.class));
+        assertEquals(Map.of("components(Ljava/lang/Class;)Ljava/util/function/Supplier;", List.of(handle)), refs);
+        byte[] b = fixture(ReflectionScanFixtures.PermittedAndReferenced.class);
+        String walk = "walk(Ljava/lang/Object;Ljava/lang/String;)I";
+        String other = "other()Ljava/util/function/Supplier;";
+        assertEquals(Map.of(walk, List.of(call), other, List.of(handle)), instructionUses(b));
+        List<String> onlyWalk = permitProblems("PermittedAndReferenced", b, new Permit(reflectiveUses(b), Map.of(walk, List.of(call))));
+        assertEquals(1, onlyWalk.size(), onlyWalk.toString());
+        assertTrue(onlyWalk.get(0).contains(other) && onlyWalk.get(0).contains(handle), onlyWalk.toString());
     }
 
     /** #286 review F7: a type named only in a descriptor is a reference, directly and through another class. */

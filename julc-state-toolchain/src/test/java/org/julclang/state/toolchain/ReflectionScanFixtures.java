@@ -52,6 +52,24 @@ final class ReflectionScanFixtures {
         }
     }
 
+    /** #286 review F10: a reflective member as a method reference, its return type widened (an invokedynamic argument). */
+    static final class MethodReference {
+        static java.util.function.Supplier<Object[]> components(Class<?> c) {
+            return c::getRecordComponents;
+        }
+    }
+
+    /** #286 review F10: the permitted call in walk, and the same member as a method reference in another method. */
+    static final class PermittedAndReferenced {
+        static int walk(Object o, String site) {
+            return o.getClass().getRecordComponents().length + site.length();
+        }
+
+        static java.util.function.Supplier<Object[]> other() {
+            return Pair.class::getRecordComponents;
+        }
+    }
+
     /** No reflection: methods named as Class's reflective ones, on another owner, with no reflective type in sight. */
     static final class SameNames {
         static final class Lookalike {
