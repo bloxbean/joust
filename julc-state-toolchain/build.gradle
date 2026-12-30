@@ -681,13 +681,20 @@ def injectedExec = objects.newInstance(InjectedExecOps)
 // ADR-0026 D11 r24: the Node-only Aiken engine in Node, driven by the npm build's own compiler step (js/joust/src/aiken.js),
 // builds examples/dsl-aiken's contracts as Gradle does (descriptions, build records, hand-off files), and refuses every
 // tampered compiler report the JVM build refuses. Needs the image and the pinned compiler, found as gradle/joust-aiken.gradle
-// finds it: -Pjoust.aiken, JOUST_AIKEN, aiken on PATH, then aikup's ~/.aiken/bin/aiken. The contracts are
-// examples/dsl-aiken's (its m1 list and probes).
+// finds it: -Pjoust.aiken, JOUST_AIKEN, aiken on PATH, then aikup's ~/.aiken/bin/aiken. The contracts named below are
+// examples/dsl-aiken's m1 list and probe (the tampered reports and the runtime engine's init run on them); then each
+// --module builds, through the engine, every contract a Gradle Aiken module builds (its synced .jsc files), and compares
+// with that module's outputs: examples:dsl-aiken (M1, M2: params, quorum, reads, values, deposits, events, invariants,
+// imports, and the M2 probes), examples:dsl-aiken-m3 (owned and keyed objects, moves and admits, batched intents, the
+// purpose handlers, staking, migration) and examples:dsl-aiken-m4 (BigMap state, .jsc libraries). With only the M1 list
+// here, an engine-only failure of every contract with params (a reflective IR walk, JSC0005) once passed CI.
+def aikenModules = ['dsl-aiken', 'dsl-aiken-m3', 'dsl-aiken-m4']
 tasks.register('toolchainAikenWasmTest', Exec) {
     group = 'verification'
-    description = 'Builds examples/dsl-aiken with the Node-only Aiken engine in Node and compares with Gradle (ADR-0026 D11)'
+    description = 'Builds examples/dsl-aiken, -m3 and -m4 with the Node-only Aiken engine in Node and compares with Gradle (ADR-0026 D11)'
     // #254 C140: the runtime engine initialises a contract from what phase two attached.
-    dependsOn 'toolchainAikenWasm', ':examples:dsl-aiken:classes', ':julc-state-runtime-wasm:runtimeWasm'
+    dependsOn 'toolchainAikenWasm', ':julc-state-runtime-wasm:runtimeWasm'
+    aikenModules.each { dependsOn ":examples:${it}:classes" }
     def explicit = providers.gradleProperty('joust.aiken').orElse(providers.environmentVariable('JOUST_AIKEN')).orNull
     def onPath = providers.environmentVariable('PATH').orElse('').get().split(File.pathSeparator).findAll { !it.isEmpty() }
             .collect { new File(it, 'aiken') }.find { it.isFile() && it.canExecute() }
@@ -697,7 +704,10 @@ tasks.register('toolchainAikenWasmTest', Exec) {
     commandLine 'node', 'julc-state-toolchain/src/test/js/aiken-in-node.mjs', 'julc-state-toolchain/build/wasm-aiken',
             'julc-state-runtime-wasm/build/wasm', aiken,
             'examples/dsl/src/main/jsc', 'examples/dsl-aiken/src/probe/jsc', 'examples/dsl-aiken/build/classes/java/main',
-            'Counter2', 'Pledges', 'Vectors', 'Vault', 'Escrow', 'Oracle', 'Guards', 'Branches', 'Probe'
+            'Counter2', 'Pledges', 'Vectors', 'Vault', 'Escrow', 'Oracle', 'Guards', 'Branches', 'Probe',
+            *aikenModules.collectMany { m ->
+                ['--module', m, "examples/${m}/build/jsc/src/org/julclang/state/examples/dsl", "examples/${m}/build/classes/java/main"]
+            }
 }
 
 // ADR-0015 S1: the engine compiles every example contract in Node, the same as Gradle (I1). Needs the image.
