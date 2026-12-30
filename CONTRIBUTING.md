@@ -30,12 +30,34 @@ through [SECURITY.md](SECURITY.md) instead, never a public issue.
 ./gradlew :examples:vault:test      # one module
 ```
 
-`quickCheck` (the same as `./gradlew build -Pjoust.quick`) is the everyday loop. It turns the Aiken backend off, so every
-Aiken suite skips with a notice even when `~/.aiken/bin/aiken` is installed, and it leaves out the DevKit tests and the
-short fuzz runs. CI runs those in its own jobs (the `aiken*` jobs, the DevKit shards, the fuzz step). From clean it took
-about 25 minutes (`--parallel`, no daemon) on an Apple M4 Max (16 cores, 128 GB) with other builds running. It refuses
-`-Pjoust.aiken.required=true`. Before a change to the `.jsc` compiler, the Aiken backend or the processor, also run
-`./gradlew build -PnoDevnet` with the pinned Aiken installed. `--parallel` runs several test JVMs at once (1 to 2 GB of heap each); leave it out on a small machine.
+`quickCheck` (the same as `./gradlew build -Pjoust.quick`) is the everyday loop:
+
+- **What it leaves out.** It turns the Aiken backend off: every Aiken suite skips with a notice, even when
+  `~/.aiken/bin/aiken` is installed, and a `joust.aiken` set in a `gradle.properties` is ignored. It also leaves out the
+  DevKit tests and the short fuzz runs. CI runs all of those in its own jobs (the `aiken*` jobs, the DevKit shards and
+  the fuzz step).
+- **CI-only checks.** CI's build job also passes `-PjoustHostTrace`, which runs the dev host's tests under `strace` in a
+  network namespace. That needs Linux, so a local build does not run it.
+- **How long it takes.** From clean it took about 25 minutes (`--parallel --no-daemon`) on an Apple M4 Max (16 cores, 128 GB),
+  with other builds running.
+- **Before a compiler change.** Before a change to the `.jsc` compiler, the Aiken backend or the processor, also run
+  `./gradlew build -PnoDevnet` with the pinned Aiken installed.
+- **When it refuses to run.** It refuses:
+  - `-Pjoust.aiken.required=true`;
+  - `-Pjoust.aiken=<path>` on the command line;
+  - any run on CI (the `CI` or `GITHUB_ACTIONS` variable set) unless you pass `-Pjoust.quick.allowCi=true`.
+
+  Gradle's abbreviations (`quickC`, `qC`) select it too.
+- **On a small machine.** `--parallel` runs several test JVMs at once, with 1 to 2 GB of heap each. Leave it out on a
+  small machine.
+
+The whole-corpus script-hash checks are not part of `:julc-state-toolchain:test`. They run in three parallel parts as
+`:julc-state-toolchain:hashTest`, and `checkHashTestResults` checks that all three ran. `check`, and so `build`, runs
+both.
+
+On a GraalVM JDK, test JVMs use HotSpot's C2 compiler (`-XX:-UseJVMCICompiler`). With GraalVM's own JIT, test JVMs now and
+then fail with `NoClassDefFoundError` or "invalid header field" on intact jars. `-Pjoust.jvmciJit=true` keeps the GraalVM
+JIT. Temurin, which CI uses, is not affected.
 
 Snapshot and development builds are not signed; a release version signs unless you pass `-PskipSigning`.
 

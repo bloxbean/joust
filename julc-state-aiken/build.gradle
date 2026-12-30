@@ -89,7 +89,7 @@ sourceSets.main.resources.srcDir(files(aikenResources).builtBy(bundleAikenResour
 tasks.named('test', Test) {
     def required = joustAikenRequired   // gradle/joust-aiken-required.gradle (#234 review C22)
     systemProperty 'joust.aiken.required', required.toString()
-    def aiken = rootProject.joustAikenProperty
+    def aiken = providers.gradleProperty('joust.aiken')
     if (aiken.isPresent()) systemProperty 'joust.aiken', aiken.get()
     // The support library's sources, so that the tests can hash and check them where they are edited.
     systemProperty 'joust.aiken.supportSources', file('src/main/aiken').absolutePath

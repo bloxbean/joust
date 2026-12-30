@@ -69,6 +69,11 @@ class AikenConsumerTest {
 
     @Test
     void aConsumerBuildsAJscContractWithTheAikenBackend() throws Exception {
+        // -Pjoust.quick (gradle/joust-quick.gradle): the backend is off, whatever compiler is installed.
+        if (Boolean.getBoolean("joust.aiken.off")) {
+            skip(Boolean.getBoolean("joust.aiken.required"), "the Aiken backend is off (-Pjoust.quick)");
+            return;
+        }
         String real = JoustPlugin.locateAiken(System.getProperty("joust.aiken"), System.getenv("JOUST_AIKEN"),
                 System.getenv().getOrDefault("PATH", ""), new File("."), System.getProperty("user.home"));
         boolean required = Boolean.getBoolean("joust.aiken.required");

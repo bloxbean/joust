@@ -28,6 +28,12 @@ final class AikenTestCompiler {
             if (REQUIRED) fail("the pinned Aiken compiler is required (joust.aiken.required=true): " + missing);
             return null;
         }
+        // -Pjoust.quick (gradle/joust-quick.gradle): the backend is off, whatever compiler is installed.
+        if (Boolean.getBoolean("joust.aiken.off")) {
+            missing = "the Aiken backend is off (-Pjoust.quick)";
+            if (REQUIRED) fail("the pinned Aiken compiler is required (joust.aiken.required=true), but joust.aiken.off is set");
+            return null;
+        }
         String explicit = System.getProperty("joust.aiken");
         AikenException why;
         try {

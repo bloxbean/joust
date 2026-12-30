@@ -91,7 +91,7 @@ def fourWayInputs = { Test t ->
 // compiler's path, -Pjoust.aiken, for a compiler on no PATH, as in CI) and joust.aiken.fiveway (-Djoust.aiken.fiveway or
 // -Pjoust.aiken.fiveway=false: no Aiken leg in a long campaign; ignored when required). Each is a task input.
 def aikenRequired = joustAikenRequired
-def aikenPath = rootProject.joustAikenProperty.map { it.strip() }.orNull
+def aikenPath = providers.gradleProperty('joust.aiken').map { it.strip() }.orNull
 def aikenFiveway = providers.gradleProperty('joust.aiken.fiveway').orElse(providers.systemProperty('joust.aiken.fiveway')).orNull
 tasks.withType(Test).configureEach { Test t ->
     t.systemProperty 'joust.aiken.required', aikenRequired.toString()
@@ -154,8 +154,68 @@ def hashTest = tasks.register('hashTest', Test) {
     }
     fourWayInputs(it)
     dependsOn tasks.named('test').get().dependsOn
+    // -PdevnetOnly (CI's DevKit shards' configuration) runs only tests tagged devnet: none of these (#288 F54).
+    onlyIf('not -PdevnetOnly') { !rootProject.hasProperty('devnetOnly') }
 }
-tasks.named('check') { dependsOn hashTest }
+// #288 F3: the parts all ran. failOnNoMatchingTests holds only for the three together, so this reads hashTest's JUnit XML
+// and requires exactly the part classes, each with its two tests, all passed (none skipped, failed or missing).
+def hashPartTests = ['behaviourNeutralEdits_leaveEveryScriptHash', 'formattingAndLayouts_leaveEveryScriptHash']
+def checkHashParts = tasks.register('checkHashTestResults') {
+    group = 'verification'
+    description = 'Checks from hashTest\'s JUnit XML that every HashStabilityPart<k>Test ran both its tests and passed'
+    dependsOn hashTest
+    onlyIf('not -PdevnetOnly') { !rootProject.hasProperty('devnetOnly') }
+    // No outputs: it runs whenever check does, on what hashTest last wrote (hashTest itself up to date or not).
+    def results = hashTest.get().reports.junitXml.outputLocation
+    def classes = hashPartClasses
+    def tests = hashPartTests
+    doLast {
+        def dir = results.get().asFile
+        def problems = []
+        def seen = [:]
+        (dir.listFiles({ f -> f.name.endsWith('.xml') } as FileFilter) ?: []).sort().each { f ->
+            def dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+            dbf.setFeature('http://apache.org/xml/features/disallow-doctype-decl', true)
+            def suite = dbf.newDocumentBuilder().parse(f).documentElement
+            String name = suite.getAttribute('name')
+            if (!(name in classes)) { problems << "${f.name}: an unexpected class ${name}"; return }
+            if (seen.containsKey(name)) problems << "${name}: reported twice"
+            def cases = suite.getElementsByTagName('testcase')
+            def ran = []
+            for (int i = 0; i < cases.length; i++) {
+                def c = cases.item(i)
+                String test = c.getAttribute('name').replaceAll(/\(\)$/, '')
+                ran << test
+                ['skipped', 'failure', 'error'].each { kind ->
+                    if (c.getElementsByTagName(kind).length > 0) problems << "${name}.${test}: ${kind}"
+                }
+            }
+            if (ran.sort() != tests.sort()) problems << "${name}: ran ${ran.sort()}, not ${tests.sort()}"
+            seen[name] = ran
+        }
+        classes.findAll { !seen.containsKey(it) }.each { problems << "${it}: no results in ${dir}" }
+        if (problems) throw new GradleException("hashTest did not run every part's tests:\n  " + problems.join('\n  '))
+        logger.lifecycle("[hash] ${classes.size()} parts, ${tests.size()} tests each: all passed")
+    }
+}
+tasks.named('check') { dependsOn hashTest, checkHashParts }
+
+// #288 F50: examples:dsl-aiken's mutation runs start the four-way tests in JVMs of their own on this module's test class
+// path. Under --parallel a project may resolve only its own configurations, so this task (here, under this project's
+// lock) writes the class path, in order, one entry per line, and examples:dsl-aiken reads the file.
+def aikenLegClasspathFile = layout.buildDirectory.file('aiken-leg/test-runtime-classpath.txt')
+tasks.register('aikenLegClasspath') {
+    description = 'Writes the test runtime class path, in order, for examples:dsl-aiken\'s four-way JVMs (ADR-0026 M2)'
+    def cp = sourceSets.test.runtimeClasspath
+    inputs.files(cp).withPropertyName('testRuntimeClasspath').withNormalizer(ClasspathNormalizer)
+    outputs.file(aikenLegClasspathFile)
+    def out = aikenLegClasspathFile
+    doLast {
+        def f = out.get().asFile
+        f.parentFile.mkdirs()
+        f.text = cp.files.collect { it.absolutePath }.join('\n') + '\n'
+    }
+}
 
 // ADR-0026 M1: the four-way tests of the M1 contracts with the Aiken leg on (AikenLegFourWayTest): examples:dsl-aiken's
 // validators, read from its classes by path, evaluated on every context the validator leg evaluates. Part of check.

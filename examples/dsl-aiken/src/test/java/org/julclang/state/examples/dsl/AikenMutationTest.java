@@ -300,16 +300,18 @@ class AikenMutationTest {
      * default for a hung test.
      */
     /**
-     * #245 r3: the workflow's traced mutation step allows at least {@link #TEST_MINUTES} plus {@link #CI_STEP_MARGIN_MINUTES},
+     * #245 r3: each of the workflow's mutation steps allows at least {@link #TEST_MINUTES} plus {@link #CI_STEP_MARGIN_MINUTES},
      * and its job more than the step: the inner limits always fire first, as a test failure with its diagnostics.
      */
     @Test
     void theCiAllowance_coversTheInnerLimits() throws Exception {
         Path wf = Path.of(AikenLegs.prop("joust.aiken.leg.dir")).resolve("../.github/workflows/build.yml").normalize();
         List<String> lines = java.nio.file.Files.readAllLines(wf);
-        // #262 r12: the M1+M2 run's step (the aiken job) and the M4 run's (the aiken-m4-mutants job), one budget each.
+        // #262 r12: the M1+M2 run's step (the aiken-m2-mutants job) and the M4 run's (the aiken-m4-mutants job), one budget
+        // each; #288 F2: the M1 mutants' run alone too (the aiken-m1 job), which runs the same test with the same limit.
         for (String name : List.of("- name: Test the M1 and M2 contracts traced, with their mutants",
-                "- name: Test the M4 contracts traced, with their mutants")) {
+                "- name: Test the M4 contracts traced, with their mutants",
+                "- name: Check examples:dsl-aiken with the M1 mutants only")) {
             ciAllowance(wf, lines, name);
         }
     }
@@ -329,7 +331,7 @@ class AikenMutationTest {
                 }
             }
         }
-        assertTrue(step >= TEST_MINUTES + CI_STEP_MARGIN_MINUTES, wf + ": " + name + ": the traced mutation step allows " + step + " minutes, the test "
+        assertTrue(step >= TEST_MINUTES + CI_STEP_MARGIN_MINUTES, wf + ": " + name + ": the mutation step allows " + step + " minutes, the test "
                 + TEST_MINUTES + " plus " + CI_STEP_MARGIN_MINUTES);
         assertTrue(job > step, wf + ": the job allows " + job + " minutes, the step " + step);
     }

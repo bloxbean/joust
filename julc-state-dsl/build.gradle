@@ -21,7 +21,7 @@ tasks.named('test') {
     // under -Pjoust.aiken.required=true (or -Djoust.aiken.required=true).
     systemProperty 'joust.aiken.required', joustAikenRequired.toString()   // gradle/joust-aiken-required.gradle (#234 review C22)
     inputs.property('joust.aiken.required', joustAikenRequired)
-    def aikenPath = rootProject.joustAikenProperty.orElse(providers.systemProperty('joust.aiken'))
+    def aikenPath = providers.gradleProperty('joust.aiken').orElse(providers.systemProperty('joust.aiken'))
     if (aikenPath.isPresent()) systemProperty 'joust.aiken', aikenPath.get()
     // -Djsc.writeModels=true: JscLangTest rewrites the language core's golden document models (ADR-0021 D12).
     systemProperty 'jsc.writeModels', System.getProperty('jsc.writeModels', 'false')

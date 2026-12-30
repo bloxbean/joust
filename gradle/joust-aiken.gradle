@@ -86,7 +86,7 @@ def checkAiken = tasks.register('checkAikenCompiler') {
 }
 
 if (!available && !required) {
-    logger.warn("[aiken] ${project.path} SKIPPED: ${reason} (set -Pjoust.aiken.required=true to fail instead)")
+    logger.warn("[aiken] ${project.path} SKIPPED: ${reason}" + (quick ? '' : ' (set -Pjoust.aiken.required=true to fail instead)'))
     // Every task of the module but the check itself: nothing is generated, compiled or tested without the compiler.
     tasks.configureEach { t -> if (t.name != 'checkAikenCompiler') t.enabled = false }
 }

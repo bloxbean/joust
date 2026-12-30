@@ -257,8 +257,16 @@ tasks.named('test', Test) {
     systemProperty 'joust.aiken.scenarios', m1.join(',')
     // ADR-0026 M2: the other contracts' mutants run on the toolchain's four-way tests (AikenLegMutants, on its test class
     // path, in JVMs of their own): the class path and the directory the tests read their sources from.
-    def toolchainTest = project(':julc-state-toolchain').extensions.getByType(SourceSetContainer).named('test').get().runtimeClasspath
+    // #288 F50: read from the file :julc-state-toolchain:aikenLegClasspath writes (a project resolves only its own
+    // configurations under --parallel); every entry is an input, as the resolved class path was.
+    def legClasspathFile = project(':julc-state-toolchain').layout.buildDirectory.file('aiken-leg/test-runtime-classpath.txt').get().asFile
+    dependsOn ':julc-state-toolchain:aikenLegClasspath'
+    def toolchainTest = files({ legClasspathFile.isFile() ? legClasspathFile.readLines().findAll { !it.isEmpty() } : [] })
+    inputs.file(legClasspathFile).withPropertyName('toolchainTestClasspathList').withPathSensitivity(PathSensitivity.NONE)
     inputs.files(toolchainTest).withPropertyName('toolchainTestClasspath').withNormalizer(ClasspathNormalizer)
+    doFirst {
+        if (!legClasspathFile.isFile() || toolchainTest.isEmpty()) throw new GradleException("no four-way class path in ${legClasspathFile}")
+    }
     // The M2 probes' JuLC build joins it (their generated classes; the four-way tests load them by name).
     def probeClassesDir = layout.buildDirectory.dir('classes/java/probe').get().asFile
     jvmArgumentProviders.add({ ["-Djoust.aiken.leg.classpath=${toolchainTest.asPath}${File.pathSeparator}${probeClassesDir}".toString()] } as CommandLineArgumentProvider)
