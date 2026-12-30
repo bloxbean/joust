@@ -2,7 +2,7 @@
   "name": "JOUST",
   "url": "https://joust.julc.dev",
   "repo": "https://github.com/bloxbean/joust",
-  "generatedAt": "2026-12-18T15:06:43.857Z",
+  "generatedAt": "2026-12-30T04:58:33.347Z",
   "annotations": [
     {
       "name": "@Action",
@@ -124,6 +124,27 @@
           "type": "String",
           "default": null,
           "doc": null
+        }
+      ]
+    },
+    {
+      "name": "@OnchainBinding",
+      "target": [
+        "TYPE"
+      ],
+      "summary": "ADR-0026 D3a (r9): the contract was lowered for another on-chain backend, and this is the SHA-256 of its binding file. julc-state-dsl writes it on the contract class it generates for the Aiken backend: `@OnchainBinding(backend = \"aiken\", sha256 = \"<64 lower-case hex>\")`. Nothing else selects that backend: the processor reads this annotation through javac's model (never the Javadoc), builds the contract's Aiken validator from the binding file whose bytes have this SHA-256, and refuses (JSC1405) another backend, a digest that is not exactly 64 lower-case hex characters, a repeated annotation, and every JuLC build of an annotated contract. Source-retained: it never reaches a class file, and the scripts do not depend on it.",
+      "elements": [
+        {
+          "name": "backend",
+          "type": "String",
+          "default": null,
+          "doc": "ADR-0026 D3a (r9): the contract was lowered for another on-chain backend, and this is the SHA-256 of its binding file. julc-state-dsl writes it on the contract class it generates for the Aiken backend: `@OnchainBinding(backend = \"aiken\", sha256 = \"<64 lower-case hex>\")`. Nothing else selects that backend: the processor reads this annotation through javac's model (never the Javadoc), builds the contract's Aiken validator from the binding file whose bytes have this SHA-256, and refuses (JSC1405) another backend, a digest that is not exactly 64 lower-case hex characters, a repeated annotation, and every JuLC build of an annotated contract. <p> Source-retained: it never reaches a class file, and the scripts do not depend on it. / @Retention(RetentionPolicy.SOURCE) @Target(ElementType.TYPE) public @interface OnchainBinding { /** The on-chain backend the contract was lowered for: `\"aiken\"`."
+        },
+        {
+          "name": "sha256",
+          "type": "String",
+          "default": null,
+          "doc": "The SHA-256 of the contract's binding file (`bindings/<fqcn>.aiken.json`), 64 lower-case hex characters."
         }
       ]
     },
@@ -844,6 +865,12 @@
       "title": ".jsc standard library",
       "description": "Every function a .jsc contract can call: the prelude and the std modules, with each one's signature, domain, time rule and the Java it binds to.",
       "url": "https://joust.julc.dev/languages/jsc-std/",
+      "group": "Languages"
+    },
+    {
+      "title": "The Aiken backend",
+      "description": "Build a .jsc contract's validator with the Aiken compiler instead of JuLC (Gradle or npm) - same clients, same wire format, smaller scripts - and what it builds today.",
+      "url": "https://joust.julc.dev/languages/aiken-backend/",
       "group": "Languages"
     },
     {

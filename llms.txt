@@ -92,6 +92,7 @@ Key facts an AI agent should know before generating JOUST code:
 - [.jsc](https://joust.julc.dev/languages/jsc/): Write a JOUST contract in .jsc, an immutable, expression-oriented contract language that reads like TypeScript and lowers to a Java @StateContract.
 - [.jsc reference](https://joust.julc.dev/languages/jsc-reference/): The precise .jsc language: lexical rules, grammar, types and encodings, names, operators, effects, the time rule, BigMaps, the ABI manifest and diagnostics.
 - [.jsc standard library](https://joust.julc.dev/languages/jsc-std/): Every function a .jsc contract can call: the prelude and the std modules, with each one's signature, domain, time rule and the Java it binds to.
+- [The Aiken backend](https://joust.julc.dev/languages/aiken-backend/): Build a .jsc contract's validator with the Aiken compiler instead of JuLC (Gradle or npm) - same clients, same wire format, smaller scripts - and what it builds today.
 - [TypeScript](https://joust.julc.dev/languages/typescript/): The TypeScript types JOUST generates for each contract, how schemas map to TS types, the In input types, and typing a page against the packages.
 - [Editors](https://joust.julc.dev/languages/editors/): Edit .jsc with diagnostics and navigation in VS Code, Neovim, Helix and any LSP client, plus completion, quick fixes, rename and formatting in VS Code; joust fmt formats everywhere, and the tree-sitter grammar highlights.
 
