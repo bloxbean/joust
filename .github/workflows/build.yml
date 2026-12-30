@@ -230,8 +230,9 @@ jobs:
 
   # The Aiken legs (the four-way vectors of M1, M3 and M4 with the Aiken validator as a further leg, the five-way leg on
   # generated programs, rule 8 on generated programs, the refusal-removal suites), split from the aiken job: under JuLC
-  # 0.1.0-pre24 (COMPACT, about 2x slower compiles than pre22) the aiken job's mutation runs take about 221 minutes on
-  # the runner and these steps took 98 minutes on pre22, so together they would reach GitHub's 360-minute job limit.
+  # 0.1.0-pre24 (default COMPACT, about 2x slower compiles than pre22) the aiken job took 221 minutes on the runner to
+  # reach these steps (measured; 197 of them in its two mutation runs), and these steps took 98 minutes on pre22
+  # (measured), so together they are projected past GitHub's 360-minute job limit.
   # Every input is built here by Gradle (examples:dsl-aiken, -m3 and -m4's classes); none is an earlier step's result.
   aiken-legs:
     if: ${{ !inputs.fuzz_minutes }}

@@ -244,14 +244,15 @@ Correctness is unaffected:
   | `build` job | 90 min | 150 min |
   | `devnet` jobs | 60 min | 90 min |
 
-  The `aiken` job could no longer fit its runs within GitHub's 360-minute job limit:
-  - Its mutation runs took 221 minutes on pre24 before the legs.
-  - The legs took 98 minutes on pre22.
+  The `aiken` job is projected past GitHub's 360-minute job limit:
+  - On pre24 it took 221 minutes to reach the legs (measured). 197 of those were its two mutation runs.
+  - The legs took 98 minutes on pre22 (measured), and they compile, so they will slow down too.
 
   So the Aiken legs moved to a job of their own, `aiken-legs`: the four-way vectors of M1, M3 and M4, the five-way
   leg, rule 8 on generated programs, and the refusal-removal suites.
 
-  The CI times above are projections from those ratios, not measurements. Execution on chain is not affected: this is
-  the cost of building.
+  The CI times quoted above are measurements. The new limits are sized from projections: pre22's CI times × 1.6–2.
+  `aRealChange` is the only one of these tests with a measured pre24 CI time so far. Execution on chain is not
+  affected: this is the cost of building.
 - To keep the old output: `-Ajulc.optimization=safe` on the JuLC annotation processor. Deployed contracts are not
   affected; their scripts are what they were compiled to.
