@@ -15,7 +15,14 @@ to reject other versions. From the repo root, run the [Counter example](../../ju
 ```
 
 This development runner reads the source directory relative to the proof module. It bypasses
-project build checks. In an application with the matching plugin or npm package, run one of
+project build checks. In an npm project, add the optional runner at the installed CLI version.
+The CLI also checks the runner digest, since development builds can share a version.
+
+```sh
+npm i -D --save-exact "@julclang/joust-proof@$(node -p "require('./node_modules/@julclang/joust/package.json').version")"
+```
+
+Gradle resolves the runner through the plugin. In an application, run one of
 
 ```sh
 joust verify
@@ -83,7 +90,21 @@ Each run creates a new directory under `build/joust/verification` (npm uses the 
 `verification` directory). Read the path printed by this invocation. The report includes the source
 hashes, inventory, SMT queries, statuses and replay data. With the JVM runner, set
 `JOUST_JSC_RUN_VECTORS` to the absolute path of `js/jsc-interpreter/bin/run-vectors.js`
-for a second check of JSC counterexamples. The npm command supplies that path.
+for a second check of JSC transitions and full calls. The npm command supplies that path.
+The JVM independently evaluates the induction premise and the predicate on the concrete transition.
+A failed replay keeps the solver assignment for inspection and fails the gate. The JSON
+`violation` field distinguishes a solver-only assignment from a reproduced violation.
+
+The schema 2 inventory lists route-specific assumptions and translation coverage. A modeled
+route can have no selected property. Read the result rows to see exactly what was checked.
+The CLI marks filtered runs as partial and names excluded and unsupported routes.
+Each invocation that starts the proof runner retains its own report directory, including failures.
+Archive any evidence you need, then remove old `run-*` directories or clean the build output.
+Keep reviewed inventories outside the output tree. Regenerate and review older inventories before use.
+
+Exit 0 means every requested check passed. The npm and native launchers use 2 for verification usage
+errors they diagnose directly. A refutation, missing tool, unsupported check or inventory mismatch
+returns nonzero (normally 1). Gradle may combine these into the same failure code.
 
 Only `MODEL-VALID` passes the source gate. Each passing route also needs a successful call.
 A false property, contradictory guards, unsupported translation, empty selection, missing solver,
@@ -157,10 +178,14 @@ verify action withdraw {
 ```
 
 The model checks nine obligations. It assumes a signed caller for a call with context, a finite
-window with `0 < validTo - validFrom <= maxValidityMs` (default 3,600,000 ms), and a nonnegative
+window **only on routes that use Ctx** with `0 < validTo - validFrom <= maxValidityMs` (default 3,600,000 ms), and a nonnegative
 `received` for payable calls, zero otherwise. These assumptions restrict the input domain compared
 with arbitrary raw interpreter calls. `before(t)` uses the end of the window, `validTo <= t`.
-`after(t)` uses its start, `validFrom >= t`. Balance is a symbolic integer with no ledger relation.
+`after(t)` uses its start, `validFrom >= t`. Time and balance claims on context-free routes are unsupported.
+An `only` guard requires the named signer. A read supplies a typed snapshot. Neither introduces
+a caller or time window. Replay may fill unused transaction fields to carry signers or reads
+through the interpreter. Those placeholders are absent from the symbolic inputs.
+Balance on a Ctx route is a symbolic integer with no ledger relation.
 Use `params.field` in either kind of predicate. Parameters are symbolic and fixed across a transition.
 An induction proof applies to every modeled deployment. A feasibility witness shows one possible call,
 not that every possible configuration permits one.

@@ -264,6 +264,11 @@ class JoustMainTest {
         FakeSys npm = sys(npmProject("app", "1.0.0"));
         assertThat(run(npm, "verify", "--assurance", "high")).isZero();
         assertThat(npm.runs.get(0).command()).endsWith("verify", "--assurance", "high");
+        assertThat(run(npm, "build", "--verify", "--expected", "policy")).isZero();
+        assertThat(npm.runs.get(1).command()).endsWith("verify", "--expected", "policy");
+        assertThat(run(npm, "build", "--assurance", "high")).isEqualTo(JoustMain.USAGE);
+        assertThat(run(npm, "build", "--expected=policy")).isEqualTo(JoustMain.USAGE);
+        assertThat(npm.runs).hasSize(2);
     }
 
     @Test

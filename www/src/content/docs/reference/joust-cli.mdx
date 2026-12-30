@@ -28,7 +28,8 @@ shows all recorded networks by default and requires an explicit network for inst
 
 | Command | Flags | What it does |
 |---|---|---|
-| `joust build` | `--src <dir>` (default config `contracts`), `--out <dir>` (default config `out`), `--accept-abi`, `--accept-lock`, `--traces` | compiles every `.java` and `.jsc` file under the source folder into the output folder, with the libraries of the project's npm packages (`joust-lib/`); exits 1 on a compile error, on a `.jsc` ABI manifest that is missing or changed unless `--accept-abi` writes it ([the ABI manifest](/languages/jsc/#the-abi-manifest)), or on a library from a package that `joust.lock` does not pin at its hash unless `--accept-lock` writes it ([library packages](/languages/jsc-reference/#library-packages-and-joustlock)). `--traces` keeps the contracts' traces in the scripts (larger scripts; for debugging) |
+| `joust verify` | `--property <id>` (repeatable), `--backend z3`, `--expected <file>`, `--assurance high` | Builds and checks [source properties](#source-verification-preview). |
+| `joust build` | `--verify`, `--src <dir>` (default config `contracts`), `--out <dir>` (default config `out`), `--accept-abi`, `--accept-lock`, `--traces` | compiles every `.java` and `.jsc` file under the source folder into the output folder, with the libraries of the project's npm packages (`joust-lib/`); exits 1 on a compile error, on a `.jsc` ABI manifest that is missing or changed unless `--accept-abi` writes it ([the ABI manifest](/languages/jsc/#the-abi-manifest)), or on a library from a package that `joust.lock` does not pin at its hash unless `--accept-lock` writes it ([library packages](/languages/jsc-reference/#library-packages-and-joustlock)). `--traces` keeps the contracts' traces in the scripts (larger scripts; for debugging) |
 | `joust fmt` | `[--check]`, `[<file or dir>...]` (default: the configured contracts directory, only inside the project) | formats `.jsc` files in place, changing only whitespace (style version 1: [editors](/languages/editors/)). A file that does not parse, is not valid UTF-8, or is read-only is refused and left as it was; a formatted file keeps its permissions. `--check` writes nothing and lists the files that are not formatted. Exits 0 formatted (with `--check`: already was), 1 not formatted (`--check`), 2 a file refused, 3 a usage error. Gradle projects use `JscMain --fmt [--check]`, with the same codes |
 | `joust test` | `[--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>] [-- <node --test args>]` | builds, then runs `test/*.test.js` with Node's test runner (one file at a time). Tests that use `@julclang/joust/test` run offline: see [offline tests](#offline-tests) |
 | `joust visualize` | `<Contract> --output <file.html>` | export an offline [diagram and interactive reference](/apps/playground/#transitions) |
@@ -50,6 +51,29 @@ with `joust.config.json`, or a `package.json` that depends on `@julclang/joust`)
 `joust` with no command prints the usage; an unknown command prints it and exits 1. Errors are printed as
 `joust: <message>` with exit status 1. `joust dev` and `joust serve` bind to `127.0.0.1` and stop on `SIGINT` or
 `SIGTERM`.
+
+### Source verification preview
+
+Install `@julclang/joust-proof` as a development dependency at the same version as
+`@julclang/joust`. Put JDK 25 and Z3 on PATH. In a Gradle application the plugin resolves
+the verifier when you run `./gradlew joustVerify`.
+
+```sh
+npx joust verify
+npx joust build --verify
+npx joust verify --property app.Counter/action/increment/grows
+```
+
+The first two commands check all declared properties. The last checks one property and
+marks the report as partial. Read the assumptions, excluded routes and counterexamples
+under `build/joust/verification/`. Copy a reviewed inventory outside the build directory
+and pass it to `--expected` in CI. Each run writes a new directory, retained until cleaned.
+A failed, inconclusive or unsupported check returns a nonzero status.
+
+Both on-chain backends use the same JSC source model. `--assurance high` requests a compiled
+validator proof, which is unavailable and always fails. See the
+[verification guide](https://github.com/bloxbean/joust/blob/main/docs/reference/verification.md)
+for the supported constructs and [Java annotations](/reference/annotations/#proof-declarations).
 
 ### Outputs of `joust build`
 
@@ -367,7 +391,7 @@ archives (macOS arm64, Linux x86_64 and arm64). It creates projects and hands pr
 | `joust version` | `joust <version> (native)`, and in an npm project `project: @julclang/joust <version> (npm)` |
 | `joust help`, `<command> --help` | the usage; never runs a command |
 | any other command, in an npm project | the project's own `@julclang/joust` (`node_modules`), at the project's root, with the arguments unchanged and its exit code; `run npm install first` if it is missing, never a stand-in |
-| `joust build`, `test`, `run`, in a Gradle build | the build's `./gradlew <task>` (a subproject's directory selects the subproject); `deploy`, `dev` and `serve` explain that they are npm commands |
+| `joust build`, `test`, `run`, `verify`, in a Gradle build | the build's `./gradlew <task>` (a subproject's directory selects the subproject); `deploy`, `dev` and `serve` explain that they are npm commands |
 | `joust playground`, in a Gradle build | the `@julclang/joust` of this `joust`'s own version, installed once into `~/.joust/playground/<version>` (needs Node 22), over `./gradlew build joustHostSpec` and the JVM dev host; never a copy from the project |
 
 Both `joust` commands answer `new`, `version` and `help` themselves, and both hand project commands to the project's

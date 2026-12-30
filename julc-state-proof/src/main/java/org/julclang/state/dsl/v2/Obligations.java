@@ -4,9 +4,10 @@ import java.util.*;
 
 /** Independent induction steps and local postconditions. Output filters belong only in feasibility. */
 final class Obligations {
-    record Claim(String id, String action, Syntax.Pos pos, boolean explicit, Predicate predicate) {}
-    interface Predicate {
-        String test(Symbolic execution, Symbolic.Value state);
+    record Claim(String id, String action, Syntax.Pos pos, boolean explicit, Ir.Invariant invariant, Ir.Proof proof) {
+        String test(Symbolic execution, Symbolic.Value state) {
+            return invariant != null ? execution.invariant(invariant, state) : execution.proof(proof, state);
+        }
     }
 
     static List<Claim> claims(Ir.Program p) {
@@ -15,13 +16,12 @@ final class Obligations {
         for (var inv : p.invariants()) {
             if (inv.on() != null) continue; // Only direct state declarations are selectable.
             boolean requested = p.proofs().stream().anyMatch(q -> q.action() == null && q.predicate() == null && q.name().equals(inv.name()));
-            claims.add(new Claim(prefix + "/invariant/" + inv.name(), null, inv.pos(), requested,
-                    (s, state) -> s.invariant(inv, state)));
+            claims.add(new Claim(prefix + "/invariant/" + inv.name(), null, inv.pos(), requested, inv, null));
         }
         for (var proof : p.proofs()) {
             if (proof.predicate() == null) continue;
             String id = prefix + (proof.action() == null ? "/invariant/" : "/action/" + proof.action() + "/") + proof.name();
-            claims.add(new Claim(id, proof.action(), proof.pos(), true, (s, state) -> s.proof(proof, state)));
+            claims.add(new Claim(id, proof.action(), proof.pos(), true, null, proof));
         }
         return claims;
     }
@@ -39,6 +39,10 @@ final class Obligations {
         if (value.atom() != null && value.atom().startsWith("v")) ids.add(value.atom());
         value.fields().values().forEach(v -> symbols(v, ids));
     }
+
+    private final String solverVersion;
+    Obligations() { this(null); }
+    Obligations(String solverVersion) { this.solverVersion = solverVersion; }
 
     private final Map<String, Object> row = new LinkedHashMap<>();
     private final Map<String, String> queries = new LinkedHashMap<>();
@@ -70,9 +74,12 @@ final class Obligations {
 
     private String evaluate(Ir.Program p, Claim claim, Ir.Method route, String digest) {
         var s = new Symbolic(p, route);
+        var assumptions = s.assumptions();
+        if (claim.action() == null && !route.kind().createsInstance()) assumptions.add("old state satisfies " + claim.id());
+        row.put("assumptions", assumptions);
         s.execute();
-        String premise = claim.action == null && s.old != null ? claim.predicate.test(s, s.old) : "true";
-        String goal = claim.predicate.test(s, s.next);
+        String premise = claim.action == null && s.old != null ? claim.test(s, s.old) : "true";
+        String goal = claim.test(s, s.next);
         String base = s.prelude() + "(assert " + premise + ")\n";
         var ids = new LinkedHashSet<String>();
         s.inputs.values().forEach(v -> symbols(v, ids));
@@ -94,7 +101,9 @@ final class Obligations {
             case "sat" -> {
                 row.put("model", bad.values());
                 row.put("witness", Replay.witness(s,bad.values()));
-                row.put("replay", Replay.run(s, bad.values(), digest));
+                row.put("violation", "solver only");
+                row.put("replay", Replay.confirm(s, bad.values(), digest, claim, false));
+                row.put("violation", "reproduced");
                 return "REFUTED";
             }
             case "unsat" -> {}
@@ -108,7 +117,7 @@ final class Obligations {
         return switch (feasible.status()) {
             case "sat" -> {
                 row.put("successWitness", feasible.values());
-                var replay = Replay.run(s, feasible.values(), digest);
+                var replay = Replay.confirm(s, feasible.values(), digest, claim, true);
                 if (!"accepted".equals(replay.get("call"))) throw new IllegalStateException("full call feasibility mismatch");
                 row.put("successReplay", replay);
                 yield "MODEL-VALID";
@@ -120,7 +129,7 @@ final class Obligations {
 
     private Z3.Answer query(String name, String prelude, List<String> ids) {
         queries.put(name, prelude + "(check-sat)\n");
-        return Z3.solve(prelude, ids);
+        return Z3.solve(prelude, ids, solverVersion);
     }
 
     private static String inconclusive(String status) {

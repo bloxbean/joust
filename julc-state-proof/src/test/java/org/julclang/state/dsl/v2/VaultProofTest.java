@@ -46,8 +46,9 @@ class VaultProofTest {
 
     @Test void negativeControls() throws Exception {
         String src = example();
+        // Removing the last context use removes the validity window altogether.
+        assertEquals("UNSUPPORTED", check(src.replace(" after unlockAt",""), "unlocked", "withdraw").get("status"));
         for (var edit : List.of(
-                List.of(" after unlockAt","","unlocked","withdraw"),
                 List.of("Int) only owner","Int) open","authorized","withdraw"),
                 List.of("pay(owner, amount)","pay(owner, amount - 1)","paid","withdraw"),
                 List.of("received > 0,","received >= 0,","positive","deposit"),

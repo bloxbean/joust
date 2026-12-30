@@ -47,6 +47,10 @@ final class Z3 {
     }
 
     static Answer solve(String prelude, List<String> symbols) {
+        return solve(prelude, symbols, null);
+    }
+
+    static Answer solve(String prelude, List<String> symbols, String discovered) {
         if (prelude.length() > MAX_BYTES) throw new IllegalStateException("Z3 query too large");
         // Keep command framing under the runner's control, especially check-sat, get-value and exit.
         int depth = 0;
@@ -69,7 +73,7 @@ final class Z3 {
             left -= symbol.length() + 1;
             if (left < 0 || !SYMBOL.matcher(symbol).matches() || !seen.add(symbol)) throw malformedQuery();
         }
-        return run(command(), prelude, List.copyOf(symbols), WALL_MILLIS);
+        return run(command(), prelude, List.copyOf(symbols), WALL_MILLIS, discovered);
     }
 
     private static IllegalStateException malformedQuery() {
@@ -78,9 +82,13 @@ final class Z3 {
 
     // Include all pipe I/O in the deadline: even a stalled reader must not hang a verifier.
     static Answer run(ProcessBuilder builder, String prelude, List<String> symbols, int timeoutMillis) {
+        return run(builder, prelude, symbols, timeoutMillis, null);
+    }
+
+    static Answer run(ProcessBuilder builder, String prelude, List<String> symbols, int timeoutMillis, String discovered) {
         try {
             Process worker = builder.redirectErrorStream(true).start();
-            var task = new FutureTask<>(() -> exchange(worker, prelude, symbols));
+            var task = new FutureTask<>(() -> exchange(worker, prelude, symbols, discovered));
             try {
                 Thread.startVirtualThread(task);
                 return task.get(timeoutMillis, TimeUnit.MILLISECONDS);
@@ -98,11 +106,11 @@ final class Z3 {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Z3 interrupted", e);
         } catch (ExecutionException e) {
-            throw new IllegalStateException("Z3 failed: " + e.getCause().getMessage(), e.getCause());
+            throw new IllegalStateException("Z3 protocol failed (expected an interactive SMT2 solver): " + e.getCause().getMessage(), e.getCause());
         }
     }
 
-    private static Answer exchange(Process worker, String prelude, List<String> symbols)
+    private static Answer exchange(Process worker, String prelude, List<String> symbols, String discovered)
             throws IOException, InterruptedException {
         try (var output = worker.outputWriter(StandardCharsets.US_ASCII);
              var input = new BufferedInputStream(worker.getInputStream())) {
@@ -111,6 +119,8 @@ final class Z3 {
             String header = line(input);
             var version = VERSION.matcher(header);
             if (!version.matches()) throw invalid(header);
+            if (discovered != null && !discovered.equals(version.group(1)))
+                throw new IllegalStateException("Z3 changed during verification: expected " + discovered + ", found " + version.group(1));
             String pin = System.getenv("JOUST_Z3_VERSION");
             if (pin != null && !pin.equals(version.group(1))) {
                 throw new IllegalStateException("Expected Z3 " + pin + ", found " + version.group(1));

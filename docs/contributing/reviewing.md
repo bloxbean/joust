@@ -29,6 +29,14 @@ scripts/fetch-ci-build.sh "$(git -C ../review-<n> rev-parse HEAD)" --worktree ..
 bash scripts/setup-js.sh ../review-<n>     # the JS packages' dependencies and links, as CI sets them up
 ```
 
+For source verification, `fetch-ci-build.sh` installs the CLI engine and its expected runner digest.
+The optional JVM runner is a separate `joust-proof` artifact from the same run. Download it into
+`js/joust-proof/proof/` in the reviewed worktree and link `js/joust-proof` into the test project's
+`node_modules/@julclang/joust-proof`. The CLI refuses a missing or stale runtime before launching Java.
+For local builds, `:julc-state-proof:stageNpmProof` produces the runner and
+`js/joust-proof/toolchain-package.json`. Copy that metadata to `js/joust/engine/package.json` alongside
+the matching Wasm engine as in `js/publish-local.sh`.
+
 `fetch-ci-build.sh` works as follows, failing closed at every step:
 
 - It reads the run's record from GitHub's API. The repository and the head repository must both be `bloxbean/joust`

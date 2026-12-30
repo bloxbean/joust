@@ -33,6 +33,7 @@ import java.util.List;
 @DisableCachingByDefault(because = "Verification runs the installed solver and writes fresh, run-specific evidence")
 public abstract class JoustVerify extends DefaultTask {
     static void register(Project project, JavaPluginExtension java, String version) {
+        VerificationSources.register(project, java.getSourceSets().getByName("main").getCompileJavaTaskName());
         var proof = project.getConfigurations().register("joustProof", c -> {
             c.setCanBeConsumed(false);
             c.setCanBeResolved(true);
@@ -54,6 +55,7 @@ public abstract class JoustVerify extends DefaultTask {
                 task.getLibraryLock().set(project.getLayout().getProjectDirectory().file("joust.lock"));
             }
             task.getJavaSources().from(compile.map(JavaCompile::getSource));
+            task.getBuiltSources().set(project.getLayout().getBuildDirectory().dir("joust/inputs"));
             task.getRunnerClasspath().from(proof);
             task.getContractClasspath().from(compile.map(JavaCompile::getClasspath));
             task.getClassesDirectory().set(compile.flatMap(JavaCompile::getDestinationDirectory));
@@ -70,6 +72,7 @@ public abstract class JoustVerify extends DefaultTask {
     @Classpath public abstract ConfigurableFileCollection getRunnerClasspath();
     @Classpath public abstract ConfigurableFileCollection getContractClasspath();
     @Internal public abstract ConfigurableFileCollection getSourceRoots();
+    @Internal public abstract DirectoryProperty getBuiltSources();
     @Internal public abstract DirectoryProperty getClassesDirectory();
     @Internal public abstract DirectoryProperty getIrRoot();
     @Internal public abstract RegularFileProperty getLibraryLock();
@@ -131,6 +134,7 @@ public abstract class JoustVerify extends DefaultTask {
     @TaskAction
     public void verify() {
         var args = arguments();
+        args.addAll(List.of("--built-sources", getBuiltSources().get().getAsFile().getAbsolutePath()));
         getExecOperations().javaexec(spec -> {
             spec.setExecutable(getLauncher().get().getExecutablePath().getAsFile());
             spec.setClasspath(getRunnerClasspath());

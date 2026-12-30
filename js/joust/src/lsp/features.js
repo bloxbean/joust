@@ -106,6 +106,7 @@ const SIGNATURE = /^[A-Za-z0-9_<>,.:()[\] ?|=-]*$/;
 const code = (s) => (SIGNATURE.test(s) && !s.includes('```') ? `\`\`\`jsc\n${s}\n\`\`\`` : escapeMarkdown(s));
 
 const KIND_LABEL = {
+  verifyInvariant: 'verification invariant', verifyAction: 'action verification', ensures: 'postcondition',
   contract: 'contract', state: 'state', stateField: 'state field', init: 'init', action: 'action', destroy: 'destroy', view: 'view',
   fn: 'fn', param: 'parameter', type: 'type', field: 'field', enum: 'enum', variant: 'variant', const: 'const', loopVar: 'loop variable',
   binding: 'match binding', lambdaParam: 'lambda parameter', import: 'import', event: 'event', param_: 'parameter',

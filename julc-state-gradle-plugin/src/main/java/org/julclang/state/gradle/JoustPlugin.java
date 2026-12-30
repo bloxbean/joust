@@ -255,6 +255,8 @@ public class JoustPlugin implements Plugin<Project> {
         File lockFile = project.file("joust.lock");
         TaskProvider<JavaExec> generate = project.getTasks().register("generateJsc", JavaExec.class, t -> {
             t.setGroup("build");
+            VerificationSources.jsc(t, project.fileTree(src), lockFile,
+                    project.getLayout().getBuildDirectory().file("joust/inputs/jsc.sha256").get().getAsFile());
             t.setDescription("Lowers " + MAIN_JSC + "/**/*.jsc to Java @StateContract sources");
             t.setClasspath(tool);
             t.getMainClass().set("org.julclang.state.dsl.JscMain");

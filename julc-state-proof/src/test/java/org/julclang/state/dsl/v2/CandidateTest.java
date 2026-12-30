@@ -1,6 +1,9 @@
 package org.julclang.state.dsl.v2;
 
 import java.nio.file.*;
+import org.julclang.state.aiken.AikenPins;
+import org.julclang.state.aiken.AikenResources;
+import org.julclang.state.aiken.BuildRecord;
 import java.util.*;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
@@ -50,14 +53,17 @@ class CandidateTest {
         Files.writeString(meta.resolve("demo.Counter.json"), doc.toString());
         assertThrows(IllegalArgumentException.class, () -> Candidate.read(root,"Counter","demo",false));
         Path record = Files.createDirectory(meta.resolve("onchain")).resolve("demo.Counter.json");
-        String valid = """
-                {"backend":"aiken","compiler":{"version":"v1.1.23"},"scriptHash":"%s"}
-                """.formatted(HASH);
+        String valid = new BuildRecord("v1.1.23", "a".repeat(64), AikenPins.STDLIB_VERSION,
+                AikenPins.STDLIB_TREE_HASH, AikenPins.joustVersion(), AikenResources.supportTreeHash(), "silent", HASH).json();
         Files.writeString(record, valid);
         var identity = Candidate.read(root,"Counter","demo",false).identity();
         assertEquals("aiken", identity.get("backend"));
         assertEquals("v1.1.23", identity.get("compiler"));
-        for (var bad : List.of(valid.replace(HASH,"wrong"),valid.replace("aiken","julc"),valid.replace("v1.1.23",""))) {
+        for (var bad : List.of(valid.replace(HASH,"wrong"),valid.replace("aiken","julc"),valid.replace("v1.1.23",""),
+                valid.replace("v1.1.23","v1.1.24"), valid.replace("sha256","missing"),
+                valid.replace("a".repeat(64),"bad"), valid.replace("silent","unknown"),
+                valid.replace(AikenPins.STDLIB_TREE_HASH,"0".repeat(64)),
+                valid.replace(AikenResources.supportTreeHash(),"1".repeat(64)), valid.replace("supportLibrary","other"))) {
             Files.writeString(record, bad);
             assertThrows(IllegalArgumentException.class, () -> Candidate.read(root,"Counter","demo",false));
         }

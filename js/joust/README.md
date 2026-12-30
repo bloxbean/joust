@@ -105,12 +105,15 @@ requires at least one declared transition. Failed tests always fail the command.
 
 ## `joust verify` (preview)
 
-The package includes a JVM verifier matched to its Wasm compiler. For verification, install a JDK 25 distribution
+Install the optional `@julclang/joust-proof` development dependency at the exact version of `@julclang/joust`.
+The CLI compares a digest of the runner and interpreter against its engine metadata.
+For verification, install a JDK 25 distribution
 and a Z3 release and put `java` and `z3` on `PATH`. Ordinary npm builds still run without either. Pin
 `@julclang/joust` in the npm lockfile and pin the JDK and Z3 distributions in CI. Set `JOUST_Z3_VERSION` to
 the exact numeric solver version you installed, for example `4.13.0`.
 
 ```sh
+npm i -D --save-exact "@julclang/joust-proof@$(node -p "require('./node_modules/@julclang/joust/package.json').version")"
 npx joust verify                                      # every declared verification request
 npx joust build --verify                              # same checked build and verification
 npx joust verify --property demo.Counter/invariant/nonNegative

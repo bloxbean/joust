@@ -89,6 +89,22 @@ class AikenConsumerTest {
     }
 
     @Test @org.junit.jupiter.api.Tag("z3")
+    void refusesJavaEditedAfterCompilation() throws Exception {
+        createProject("""
+                def source = file("src/main/java/org/julclang/state/examples/counter/Counter.java")
+                classes.doLast { source.text = source.text.replace("by.compareTo(BigInteger.ZERO) >= 0", "by.compareTo(BigInteger.ZERO) > 0") }
+                """);
+        Path source = project.resolve("src/main/java/org/julclang/state/examples/counter/Counter.java");
+        Files.createDirectories(source.getParent());
+        String original = Files.readString(Path.of(System.getProperty("joust.hostSpec.counter")));
+        String weaker = original.replace("by.compareTo(BigInteger.ZERO) > 0", "by.compareTo(BigInteger.ZERO) >= 0");
+        assertNotEquals(original, weaker);
+        Files.writeString(source, weaker);
+        String output = runner("joustVerify", "--configuration-cache").buildAndFail().getOutput();
+        assertTrue(output.contains("source differs from compiled inputs") && !output.contains("MODEL-VALID"), output);
+    }
+
+    @Test @org.junit.jupiter.api.Tag("z3")
     void verifiesSourceOnBothBackends() throws Exception {
         Path jsc = createProject("compileJava.exclude('Excluded.java')").resolve("Counter2.jsc");
         Files.writeString(jsc, Files.readString(jsc).replace("init() {",

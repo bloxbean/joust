@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { verify } from '../src/verify.js';
+import { verify, runtimeDigest } from '../src/verify.js';
 
 const config = { contracts: 'my contracts', out: 'my build' };
 function temp(t) {
@@ -21,7 +21,7 @@ function runtime(t) {
   for (const name of ['proof', 'dsl', 'api']) writeFileSync(join(proof, 'lib', `julc-state-${name}-1.2.3.jar`), '');
   const snapshot = { engine: '1.2.3', files: { 'app/Test.jsc': 'source', 'app/Other.java': 'other' },
     artifacts: new Map([['generated/app/Test.java', 'generated'], ['Test.plutus', 'script'], ['Test.json', '{}']]) };
-  return { proof, snapshot, compile: () => ({ ok: true, snapshot }) };
+  return { proof, snapshot, probe: () => ({ status: 0, stderr: 'openjdk version "25.0.1"' }), compile: () => ({ ok: true, snapshot }) };
 }
 
 test('both verification commands require a checked build, and help does not load a project', (t) => {
@@ -39,6 +39,26 @@ test('both verification commands require a checked build, and help does not load
     assert.match(cli(...args, '--accept-abi').stderr, /unsupported option/);
   }
   assert.match(cli('build', '--verify=false').stderr, /unsupported option/);
+});
+
+test('a legacy npm delegate that ignores unknown build options cannot report verification success', t => {
+  const root = temp(t);
+  const dir = join(root, 'node_modules/@julclang/joust');
+  mkdirSync(join(dir, 'bin'), { recursive: true });
+  writeFileSync(join(root, 'joust.config.json'), '{}');
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@julclang/joust', version: '0.1.0', bin: { joust: 'bin/joust.js' } }));
+  writeFileSync(join(dir, 'bin/joust.js'), 'console.log(process.argv.slice(2).join(" ")); process.exit(process.argv[2] === "build" ? 0 : 2);');
+  const cli = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/joust.js', import.meta.url)), ...args],
+    { cwd: root, encoding: 'utf8' });
+  assert.equal(cli('build').status, 0);
+  const result = cli('build', '--verify', '--assurance', 'high', '--expected', 'reviewed.json');
+  assert.equal(result.status, 2, result.stderr);
+  assert.equal(result.stdout.trim(), 'verify --assurance high --expected reviewed.json');
+  for (const option of ['--assurance', '--expected', '--backend=z3', '--property']) {
+    const r = cli('build', option, 'high');
+    assert.equal(r.status, 2);
+    assert.equal(r.stdout, '');
+  }
 });
 
 test('invalid options cannot bypass the ABI or lock gate, override the artifact path, or silently narrow a proof', async () => {
@@ -78,6 +98,19 @@ test('the matching JVM runner gets the checked build, exact selection and isolat
   });
   assert.equal(status, 7);
   assert.ok(!existsSync(staged));
+});
+
+test('old or missing Java is diagnosed before the JVM worker starts', async t => {
+  for (const reply of [{ status: 0, stderr: 'java version "15.0.1"' }, { status: null }]) {
+    await assert.rejects(verify(config, ['verify'], { ...runtime(t), probe: () => reply, spawn: assert.fail }), /JDK 25/);
+  }
+});
+
+test('same-version runner edits change the pairing digest', t => {
+  const { proof } = runtime(t);
+  const before = runtimeDigest(proof);
+  writeFileSync(join(proof, 'lib/julc-state-proof-1.2.3.jar'), 'different commit');
+  assert.notEqual(runtimeDigest(proof), before);
 });
 
 test('high assurance is forwarded and a missing JVM fails closed', async (t) => {

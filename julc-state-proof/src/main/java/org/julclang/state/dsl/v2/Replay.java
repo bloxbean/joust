@@ -26,7 +26,12 @@ final class Replay {
     }
 
     static Map<String, Object> run(Symbolic s, Map<String, String> model, String sourceSha256) {
-        return new Replay(model).replay(s, sourceSha256);
+        return confirm(s, model, sourceSha256, null, true);
+    }
+
+    static Map<String, Object> confirm(Symbolic s, Map<String, String> model, String digest,
+                                       Obligations.Claim claim, boolean expected) {
+        return new Replay(model).replay(s, digest, claim, expected);
     }
 
     /** Keep names and values readable without the solver's generated identifiers. */
@@ -166,7 +171,7 @@ final class Replay {
         return result;
     }
 
-    private Map<String, Object> replay(Symbolic s, String sourceSha256) {
+    private Map<String, Object> replay(Symbolic s, String sourceSha256, Obligations.Claim claim, boolean expected) {
         String name = s.method.name();
         Interpreter.Rec old = s.old == null ? null : (Interpreter.Rec) value(s.old);
         var args = s.arguments.values().stream().map(this::value).toList();
@@ -176,16 +181,25 @@ final class Replay {
             Boolean previous = signed.put(key(term), present);
             if (previous != null && previous != present) throw new IllegalStateException("Inconsistent signer witness");
         });
+        // Both interpreters require the carrier caller to sign. If no key is
+        // positive, extend the finite assignment with one *unobserved* key.
+        if (!s.method.usesCtx() && (!signed.isEmpty() || !s.reads.isEmpty()) && !signed.containsValue(true)) {
+            int n = 0;
+            while (signed.containsKey(key(Integer.toString(n)))) n++;
+            signed.put(key(Integer.toString(n)), true);
+        }
         var signers = signed.keySet().stream().filter(signed::get).toList();
         var keys = signers.stream().map(Replay::hex).toList();
         var vector = new LinkedHashMap<String, Object>();
         vector.put("method", name);
         vector.put("state", tagged(old));
         vector.put("args", args.stream().map(Replay::tagged).toList());
+        // Tx also transports reads and signers on routes without Ctx. Its unused
+        // fields are replay placeholders only. They must never become solver inputs.
         Interpreter.Tx tx = null;
-        if (s.inputs.containsKey("caller")) {
-            var caller = key(s.inputs.get("caller").scalar());
-            if (!signers.contains(caller)) throw new IllegalStateException("Witness caller did not sign");
+        if (s.method.usesCtx() || !s.signatures.isEmpty() || !s.reads.isEmpty()) {
+            var caller = s.method.usesCtx() ? key(s.inputs.get("caller").scalar()) : signers.getFirst();
+            if (s.method.usesCtx() && !signers.contains(caller)) throw new IllegalStateException("Witness caller did not sign");
             tx = new Interpreter.Tx(caller, context(s, "received", BigInteger.ZERO), context(s, "balance", BigInteger.ZERO),
                     context(s, "validFrom", BigInteger.ZERO), context(s, "validTo", BigInteger.ONE), signers);
             var reads = new LinkedHashMap<String, Object>();
@@ -218,6 +232,13 @@ final class Replay {
         }
         if (!transition.value().equals(value(s.next))) throw new IllegalStateException("Solver and transition states differ");
         if (!transition.payouts().equals(payments(s))) throw new IllegalStateException("Solver and transition payouts differ");
+        if (claim != null) {
+            if (claim.action() == null && old != null
+                    && !holds(interpreter, claim, s.method, old, old, args, tx, transition))
+                throw new IllegalStateException("Replay does not satisfy the induction premise");
+            if (holds(interpreter, claim, s.method, (Interpreter.Rec) transition.value(), old, args, tx, transition) != expected)
+                throw new IllegalStateException("Replay disagrees with the claimed predicate outcome");
+        }
         // A violation can be found before the feasibility pass sees an unrelated, possibly
         // recursive runtime filter. Do not run an unmodeled body just to qualify a witness.
         Object result = tagged(transition.value());
@@ -244,6 +265,13 @@ final class Replay {
         }
         return Map.of("vector", vector, "signers", keys, "transition", result, "payouts", payouts, "call", call,
                 "javascript", javascript(s, sourceSha256, vector, Map.of("value", result, "payouts", payouts), call));
+    }
+
+    private static boolean holds(Interpreter interpreter, Obligations.Claim claim, Ir.Method method,
+                                 Interpreter.Rec subject, Interpreter.Rec old, List<Object> args,
+                                 Interpreter.Tx tx, Interpreter.Outcome transition) {
+        return claim.invariant() != null ? interpreter.invariantHolds(claim.invariant(), subject)
+                : interpreter.proofHolds(claim.proof(), method, subject, old, args, tx, transition);
     }
 
     // Never discover executables in an arbitrary contract's working directory.

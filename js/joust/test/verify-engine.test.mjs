@@ -15,6 +15,8 @@ function project(t) {
     { cwd: root, encoding: 'utf8', timeout: 240_000 });
   mkdirSync(join(root, 'node_modules/@julclang'), { recursive: true });
   symlinkSync(fileURLToPath(new URL('..', import.meta.url)), join(root, 'node_modules/@julclang/joust'), 'junction');
+  symlinkSync(fileURLToPath(new URL('../../joust-proof/', import.meta.url)),
+    join(root, 'node_modules/@julclang/joust-proof'), 'junction');
   writeFileSync(join(root, 'joust.config.json'), '{}');
   return { root, cli };
 }
@@ -46,6 +48,10 @@ test('verify the create-joust counter, reject a false proof, and keep the ABI ga
   const [dir] = readdirSync(out);
   const report = JSON.parse(readFileSync(join(out, dir, 'report.json'), 'utf8'));
   assert.equal(report.passed, true);
+  assert.match(checked.stdout, /source\/preservation/);
+  assert.match(checked.stdout, /Source-model preview/);
+  assert.match(checked.stdout, /Excluded: .*DESTROY close/);
+  assert.match(checked.stdout, /3\/3 direct routes modeled/);
   assert.equal(report.selection, 'declared');
   assert.deepEqual(Object.keys(report.sources).sort(), ['app/Counter.abi.json', 'app/Counter.jsc']);
   assert.deepEqual(report.results.map((r) => r.route).sort(), ['increment', 'init', 'reset']);
@@ -54,6 +60,7 @@ test('verify the create-joust counter, reject a false proof, and keep the ABI ga
   assert.equal(report.candidates['app.Counter'].scriptHash, lock.contracts['app.Counter'].scriptHash);
   const high = cli('verify', '--assurance', 'high');
   assert.equal(high.status, 1, high.stderr);
+  assert.match(high.stdout, /artifact\/creation/);
   const highDir = readdirSync(out).find((name) => name !== dir);
   const exact = JSON.parse(readFileSync(join(out, highDir, 'report.json'), 'utf8'));
   assert.equal(exact.passed, false);
@@ -63,6 +70,7 @@ test('verify the create-joust counter, reject a false proof, and keep the ABI ga
   contract('> 0');
   const failed = cli('build', '--verify', '--property', 'app.Counter/invariant/nonNegative');
   assert.equal(failed.status, 1, failed.stderr);
+  assert.match(failed.stdout, /partial selection/);
   assert.match(failed.stdout, /REFUTED app.Counter\/invariant\/nonNegative/);
   const second = readdirSync(out).find((name) => name !== dir && name !== highDir);
   const negative = JSON.parse(readFileSync(join(out, second, 'report.json'), 'utf8'));
@@ -155,6 +163,11 @@ test('verify a typed oracle snapshot on a contract with owned objects', { timeou
   const [run] = readdirSync(out);
   const report = JSON.parse(readFileSync(join(out, run, 'report.json'), 'utf8'));
   assert.equal(report.results.length, 1);
+  const coverage = report.routeCoverage['org.julclang.state.examples.dsl.Desk'];
+  assert.equal(coverage.quote, 'modeled');
+  for (const route of ['credit', 'shelve']) assert.match(coverage[route], /^unsupported: /);
+  assert.match(result.stdout, /credit unsupported/);
+  assert.match(result.stdout, /shelve unsupported/);
   const [row] = report.results;
   assert.equal(row.status, 'MODEL-VALID');
   assert.equal(row.successReplay.javascript, 'matched');

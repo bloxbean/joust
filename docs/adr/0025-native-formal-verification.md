@@ -181,7 +181,10 @@ the evaluated branch semantics. Do not present an unreachable branch as separate
 | Arithmetic | Mathematical integers, comparisons, equality, addition, subtraction, negation and multiplication by integer constants. Generate quantifier-free linear integer arithmetic with Boolean connectives and conditional terms. Never approximate with machine integers. |
 | Keys and signers | Equality by content. Use symbolic key identities for the finite observed keys, with consistent membership for equal identities and fresh concrete 28-byte representatives for distinct ones. Permit any signer set consistent with the modeled calls. When the context supplies a caller, it must sign. A context-free action gains no signature premise. |
 | Flow | Direct init and action, `open`, `only`, caller, `require`, conditionals, lazy Boolean operators and explicit returns. Include both arms with path conditions. Explicitly represent success or refusal. |
-| Initially unsupported | Division and remainder, nonlinear products, recursive calls, loops, collections, opaque libraries, parameters, time, payable flows, payouts and other effects on the selected route, owned/keyed objects, batches, migrations, composition and script-purpose handlers. |
+| Parameters and reads | Deployment parameters remain fixed across the step. Reads are typed snapshots without foreign invariants or ledger linkage. |
+| Time and receipts | Only `usesCtx` routes assume a signed caller and `0 < validTo - validFrom <= maxValidityMs` (default 3,600,000 ms). `after(t)` uses `validFrom >= t` and `before(t)` uses `validTo <= t`. Context-free time and balance claims are unsupported. Payable receipts are nonnegative and other receipts are zero. Balance is independent of ledger outputs. |
+| Payouts | Negative payments refuse the call. Sum positive declared lovelace payments by recipient on the executed branches. |
+| Unsupported | Division and remainder, nonlinear products, recursive calls, loops, collection contents beyond §8, opaque libraries, asset effects, owned writers, batches, migrations, composition and script-purpose handlers. |
 
 Unknown operations fail at the smallest complete dependent obligation. Reject any translation that would use an unconstrained
 replacement value, drop a guard, assume a helper succeeds or infer a ledger rule. Bounded unrolling never
@@ -220,11 +223,14 @@ JSC checked Ir.Program + checked declarations     Java attributed trees + Contra
    where available. Do not parse generated Java text or make that refactor a prerequisite. Derive each property
    from the author's declaration independently of the code being checked. Generating a desired expression by
    copying the implementation would test the translator against itself.
-3. Both the Gradle and npm compilation paths must produce the same verification input from the same project.
-   Emit a separate versioned file per qualified contract under the build directory. Keep the strict
-   [executable IR format 2](../reference/jsc-2-ir.md), ABI and deployment descriptions unchanged. Build a fresh
-   inventory on each verification run. Reject unsupported schema versions, duplicate identities, stale inputs,
-   omitted entries and unknown fields. Bind the input to the actual checked source closure, including libraries.
+3. Recheck the source closure in memory for verification. Gradle records relative names and SHA-256
+   digests at generation and Java compilation, checks them again at task completion, and caches the
+   manifests with the outputs. Compare those inputs before proof construction, including imported
+   JSC libraries against the exported IR. npm passes a private snapshot of the checked Wasm build.
+   Keep [executable IR format 2](../reference/jsc-2-ir.md), ABI and descriptions unchanged.
+   Write the verification inventory and evidence separately (schema 2). The proof and DSL jars
+   share the package `org.julclang.state.dsl.v2` for access to package-private checked nodes.
+   Run them together on the classpath at the same version.
 4. Add an off-chain `julc-state-proof` runner and keep solver dependencies out of the on-chain
    `julc-state-verifier`, annotation processor, Web Image, editor and runtime. Generate deterministic, inspectable
    [SMT-LIB](https://smt-lib.org/logics.shtml) queries from typed nodes. Use generated symbol IDs and a separate
@@ -325,6 +331,10 @@ joust build --verify
   and wire the build dependency explicitly. The npm CLI delegates to the same versioned JVM runner for the
   preview, requiring JDK 25 only for that additional command in npm projects. Document tool acquisition and
   pinning. Keep ordinary npm builds independent of a local JDK. No solving in browser workers.
+- Keep the JVM runner in the opt-in `@julclang/joust-proof` package. Bundling the jars would
+  increase the base CLI tarball from about 12.6 MB to 24 MB. Pin the runner version and verify
+  its content digest against the engine package metadata before launch. An npm delegation of
+  `build --verify` uses the dedicated `verify` command so an old CLI cannot ignore a build flag.
 - Write a human summary and machine-readable report under `build/joust/verification/`. A successful invocation
   requires every selected obligation at every requested level to pass. All other outcomes exit nonzero. Read the
   report for classification, since a Gradle task failure can collapse different exit codes.
@@ -345,20 +355,23 @@ property fails. Never average coverage into a passing score.
 For example, after changing addition to subtraction in D1, a source diagnostic should read like this.
 
 ```text
-Counter.jsc:13   REFUTED   demo.Counter/invariant/nonNegative
-  Source preservation on increment     old.count = 0    args.by = 1    next.count = -1
-  Transition replay                    returned -1
-  Full call replay                     refused by invariant nonNegative
-  Exact validator                      not requested
+Counter.jsc:24 REFUTED demo.Counter/invariant/nonNegative [increment] source/preservation
+  Assumes arbitrary typed inputs, mathematical integers, received = 0, old state satisfies demo.Counter/invariant/nonNegative
+  old.count = 0
+  args.by = 1
+  next.count = -1
+  Full call invariant:nonNegative
+Source-model preview (declared properties). No proof of compiled validators or ledger acceptance.
+demo.Counter: 3/3 direct routes modeled (translation only)
+  Excluded: DESTROY close
 ```
 
-For every violation, retain the assignment when available and attempt a typed replay. Use the JVM JSC interpreter and JS
-reference interpreter, then generated Java, transition UPLC and `StateHarness` when the inputs can be reconstructed.
-Use the Java method directly for Java contracts. Record which legs ran, their inputs, results or refusal classes
-and why a leg could not run. Qualify witnesses as model-only, reproduced transition, reproduced full call or
-reproduced validator execution. Report a trace from init only when replayed. A discrepancy on shared semantics is
-a translation error. A refusal due to an excluded constraint is a reported limitation. Never discard a solver
-witness just because replay failed.
+Replay reconstructs typed bindings and executes the JVM transition. It checks the selected premise
+and conclusion with the concrete interpreter, including declared payments and signer membership.
+A mismatch fails the run and retains solver-only evidence. JS independently checks the transition and
+full call when enabled and supported. Unused transaction fields used to carry signers and reads through
+the interpreter contribute no symbolic assumptions. Java uses the attributed projection. Execution of
+compiled Java and UPLC is separate compatibility testing. A replay establishes no reachability claim.
 
 Retain a versioned JSON report, canonical properties, exact queries, input digests, witnesses and original
 certificates. Include source spans, the complete route inventory, supported and excluded constructs, premises,

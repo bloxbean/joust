@@ -30,6 +30,23 @@ class ExpandedCoverageTest {
         return row;
     }
 
+    @Test void signerAndReadOnlyRoutesCannotAssumeAWindow() throws Exception {
+        for (String predicate : List.of("validFrom < validTo", "validTo - validFrom <= 3600000", "balance >= 0")) {
+            for (String name : List.of("Counter2", "Desk")) {
+                String route = name.equals("Desk") ? "quote" : "reset";
+                String src = example(name, "verify action " + route + " { ensures narrow = " + predicate + " }");
+                var row = check(name, src, route, "UNSUPPORTED");
+                assertTrue(row.get("reason").toString().contains("no context"));
+                assertFalse(row.get("assumptions").toString().contains("validTo"));
+            }
+        }
+        var row = check("Counter2", example("Counter2", "verify action reset { ensures unsigned = !signedBy(old.owner) }"),
+                "reset", "REFUTED");
+        assertEquals("reproduced", row.get("violation"));
+        var witness = (Map<?,?>) row.get("witness");
+        for (String key : List.of("caller", "validFrom", "validTo")) assertFalse(witness.containsKey(key));
+    }
+
     @Test void snapshotsAreTypedButNoForeignInvariantIsAssumed() throws Exception {
         String src = example("Desk", "verify action quote { ensures fresh = next.price == reads.feed.price }");
         check("Desk", src, "quote", "MODEL-VALID");

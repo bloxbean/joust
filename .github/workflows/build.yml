@@ -981,6 +981,54 @@ jobs:
           command -v wasm-as
           wasm-as --version
 
+      - name: Build the engines
+        run: >-
+          ./gradlew :julc-state-runtime-wasm:runtimeWasm :julc-state-toolchain:toolchainWasm
+          :julc-state-toolchain:toolchainAikenWasm :julc-state-proof:stageNpmProof -PgraalvmHome="$GRAALVM_HOME" --stacktrace
+
+      # The digests are written before anything runs the engines, from the files the build wrote.
+      - name: Pack the packages with their engines
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p js/joust-runtime/engine js/joust/engine
+          cp julc-state-runtime-wasm/build/wasm/{joust-runtime.js,joust-runtime.js.wasm,package.json} js/joust-runtime/engine/
+          cp julc-state-toolchain/build/wasm/{joust-toolchain.js,joust-toolchain.js.wasm} js/joust/engine/
+          cp js/joust-proof/toolchain-package.json js/joust/engine/package.json
+          (cd js && sha256sum joust/engine/* joust-runtime/engine/* | tee engines.sha256)
+          echo "${HEAD_SHA}" > js/engines.head
+          { echo '### Engines'; echo '```'; cat js/engines.sha256; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          ls -l js/joust-runtime/engine js/joust/engine
+          for p in state-client joust-runtime joust joust-proof create-joust; do (cd "js/$p" && npm pack --dry-run --ignore-scripts); done
+          # ADR-0026 D11 r24: @julclang/joust-aiken, the Node-only Aiken engine (release.yml publishes it with the others).
+          # Its digest is in the summary only: no later job uses it, so it is not uploaded.
+          mkdir -p js/joust-aiken/engine
+          cp julc-state-toolchain/build/wasm-aiken/{joust-toolchain-aiken.js,joust-toolchain-aiken.js.wasm,package.json} js/joust-aiken/engine/
+          { echo '### Aiken engine (@julclang/joust-aiken)'; echo '```'; (cd js && sha256sum joust-aiken/engine/*); echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          ls -l js/joust-aiken/engine
+          (cd js/joust-aiken && npm pack --dry-run --ignore-scripts)
+
+      # Uploaded at once (before the steps below run the engines), for the cli and vscode jobs and for reviewers.
+      - name: Upload the engines
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engines
+          path: |
+            js/joust/engine/
+            js/joust-runtime/engine/
+            js/engines.sha256
+            js/engines.head
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload the matching optional verification runner
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: joust-proof
+          path: js/joust-proof/proof/
+          if-no-files-found: error
+          retention-days: 14
+
       # ADR-0025 D7. The JVM and npm checks use the same solver. Extract only the Linux
       # x86_64 executable from the pinned z3-solver wheel, without installing Python packages.
       - name: Install Z3 for contract verification
@@ -1006,45 +1054,6 @@ jobs:
           ./gradlew :julc-state-proof:test :julc-state-proof:verifyContracts --stacktrace \
             --args='--src src/test/resources/verified --expected src/test/resources/Counter.expected.json'
 
-      - name: Build the engines
-        run: >-
-          ./gradlew :julc-state-runtime-wasm:runtimeWasm :julc-state-toolchain:toolchainWasm
-          :julc-state-toolchain:toolchainAikenWasm :julc-state-proof:stageNpmProof -PgraalvmHome="$GRAALVM_HOME" --stacktrace
-
-      # The digests are written before anything runs the engines, from the files the build wrote.
-      - name: Pack the packages with their engines
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p js/joust-runtime/engine js/joust/engine
-          cp julc-state-runtime-wasm/build/wasm/{joust-runtime.js,joust-runtime.js.wasm,package.json} js/joust-runtime/engine/
-          cp julc-state-toolchain/build/wasm/{joust-toolchain.js,joust-toolchain.js.wasm,package.json} js/joust/engine/
-          (cd js && sha256sum joust/engine/* joust-runtime/engine/* | tee engines.sha256)
-          echo "${HEAD_SHA}" > js/engines.head
-          { echo '### Engines'; echo '```'; cat js/engines.sha256; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          ls -l js/joust-runtime/engine js/joust/engine
-          for p in state-client joust-runtime joust create-joust; do (cd "js/$p" && npm pack --dry-run --ignore-scripts); done
-          # ADR-0026 D11 r24: @julclang/joust-aiken, the Node-only Aiken engine (release.yml publishes it with the others).
-          # Its digest is in the summary only: no later job uses it, so it is not uploaded.
-          mkdir -p js/joust-aiken/engine
-          cp julc-state-toolchain/build/wasm-aiken/{joust-toolchain-aiken.js,joust-toolchain-aiken.js.wasm,package.json} js/joust-aiken/engine/
-          { echo '### Aiken engine (@julclang/joust-aiken)'; echo '```'; (cd js && sha256sum joust-aiken/engine/*); echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          ls -l js/joust-aiken/engine
-          (cd js/joust-aiken && npm pack --dry-run --ignore-scripts)
-
-      # Uploaded at once (before the steps below run the engines), for the cli and vscode jobs and for reviewers.
-      - name: Upload the engines
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: engines
-          path: |
-            js/joust/engine/
-            js/joust-runtime/engine/
-            js/engines.sha256
-            js/engines.head
-          if-no-files-found: error
-          retention-days: 14
-
       # ADR-0026 D11 r24: the Aiken engine in Node, driven by the npm build's own compiler step, builds examples/dsl-aiken
       # as Gradle does and refuses every tampered compiler report (julc-state-toolchain/src/test/js/aiken-in-node.mjs).
       - name: Install Aiken v1.1.23
@@ -1053,7 +1062,7 @@ jobs:
       - name: Verify the same JSC contract through both Gradle backends
         run: |
           export JOUST_JSC_RUN_VECTORS="$PWD/js/jsc-interpreter/bin/run-vectors.js"
-          ./gradlew :julc-state-gradle-plugin:test --tests '*AikenConsumerTest.verifiesSourceOnBothBackends' -PjoustProof -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          ./gradlew :julc-state-gradle-plugin:test --tests '*AikenConsumerTest.verifiesSourceOnBothBackends' --tests '*AikenConsumerTest.refusesJavaEditedAfterCompilation' -PjoustProof -Pjoust.aiken="$AIKEN_BIN" --stacktrace
 
       - name: Test the Aiken engine in Node
         run: >-
@@ -1541,7 +1550,7 @@ jobs:
         if: always()
         run: >-
           bash scripts/stage-artifact.sh build/artifact-mutation 'build/mutation/**' 'julc-state-toolchain/build/reports/pitest/**'
-          'julc-state-dsl/build/reports/pitest/**'
+          'julc-state-dsl/build/reports/pitest/**' 'julc-state-proof/build/reports/pitest/**'
 
       - name: Upload the mutation reports
         if: always()

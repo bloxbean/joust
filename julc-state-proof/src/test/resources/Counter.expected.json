@@ -2,6 +2,7 @@
   "assurance" : "source",
   "candidates" : { },
   "checks" : [ {
+    "assumptions" : [ "arbitrary typed inputs, mathematical integers", "signed caller", "0 < validTo - validFrom <= 3600000 ms", "balance independent of ledger", "received = 0" ],
     "backend" : "z3",
     "goal" : "base",
     "id" : "demo.Counter/invariant/nonNegative",
@@ -10,6 +11,7 @@
     "status" : "MODEL-VALID",
     "subject" : "source"
   }, {
+    "assumptions" : [ "arbitrary typed inputs, mathematical integers", "received = 0", "old state satisfies demo.Counter/invariant/nonNegative" ],
     "backend" : "z3",
     "goal" : "preservation",
     "id" : "demo.Counter/invariant/nonNegative",
@@ -18,14 +20,16 @@
     "status" : "MODEL-VALID",
     "subject" : "source"
   }, {
+    "assumptions" : [ "arbitrary typed inputs, mathematical integers", "received = 0", "signature of owner", "old state satisfies demo.Counter/invariant/nonNegative" ],
     "backend" : "z3",
     "goal" : "preservation",
     "id" : "demo.Counter/invariant/nonNegative",
-    "querySha256" : "8d78f10a7a389f902b21ea0056ec8560ac70ba853d9daf432f5a39d00ea4c2e3",
+    "querySha256" : "3f9c67107bca201b590a9ef238353b9abc2bc438abe1be709bfbe735270b38dc",
     "route" : "reset",
     "status" : "MODEL-VALID",
     "subject" : "source"
   }, {
+    "assumptions" : [ "arbitrary typed inputs, mathematical integers", "received = 0" ],
     "backend" : "z3",
     "goal" : "postcondition",
     "id" : "demo.Counter/action/increment/exactDelta",
@@ -34,6 +38,7 @@
     "status" : "MODEL-VALID",
     "subject" : "source"
   }, {
+    "assumptions" : [ "arbitrary typed inputs, mathematical integers", "received = 0" ],
     "backend" : "z3",
     "goal" : "postcondition",
     "id" : "demo.Counter/action/increment/grows",
@@ -42,6 +47,7 @@
     "status" : "MODEL-VALID",
     "subject" : "source"
   }, {
+    "assumptions" : [ "arbitrary typed inputs, mathematical integers", "received = 0" ],
     "backend" : "z3",
     "goal" : "postcondition",
     "id" : "demo.Counter/action/increment/sameOwner",
@@ -50,24 +56,26 @@
     "status" : "MODEL-VALID",
     "subject" : "source"
   }, {
+    "assumptions" : [ "arbitrary typed inputs, mathematical integers", "received = 0", "signature of owner" ],
     "backend" : "z3",
     "goal" : "postcondition",
     "id" : "demo.Counter/action/reset/clears",
-    "querySha256" : "ab0659ba2107d531859900ab00f4aa29087f2fcd1bcf796b902d6fbfa7ce4d05",
+    "querySha256" : "cee4230caa0bb5cc8fd93f97cb725ab55793b24e645f25507f4043cd148c636f",
     "route" : "reset",
     "status" : "MODEL-VALID",
     "subject" : "source"
   }, {
+    "assumptions" : [ "arbitrary typed inputs, mathematical integers", "received = 0", "signature of owner" ],
     "backend" : "z3",
     "goal" : "postcondition",
     "id" : "demo.Counter/action/reset/authorized",
-    "querySha256" : "c39605e07ed44e4bf5c08322dcd45c5e67718dfb284c2a08cef73026d7a7ba54",
+    "querySha256" : "0848be28d1b7e0946788fda3c0f328e041adb7bbd46d4dd5577ea8b787288a30",
     "route" : "reset",
     "status" : "MODEL-VALID",
     "subject" : "source"
   } ],
   "domain" : "JSC and attributed Java direct calls, typed inputs, mathematical integers, content keys, pre-output-check transitions",
-  "environment" : "fixed symbolic parameters, 28-byte keys, nonempty bounded windows, nonnegative payable receipts, zero otherwise, declared payouts only",
+  "environment" : "28-byte keys, declared payouts only, route assumptions listed per source obligation",
   "excludedRoutes" : {
     "demo.Counter" : [ "DESTROY close" ]
   },
@@ -82,12 +90,19 @@
   "javaFeature" : 25,
   "julc" : "0.1.0-pre24",
   "limits" : {
-    "solverMs" : 5000,
     "wallMs" : 10000,
-    "memoryMiB" : 256,
-    "queryBytes" : 1048576
+    "solverMs" : 5000,
+    "queryBytes" : 1048576,
+    "memoryMiB" : 256
   },
-  "schema" : 1,
+  "routeCoverage" : {
+    "demo.Counter" : {
+      "increment" : "modeled",
+      "init" : "modeled",
+      "reset" : "modeled"
+    }
+  },
+  "schema" : 2,
   "selected" : [ ],
   "selection" : "declared",
   "sources" : {

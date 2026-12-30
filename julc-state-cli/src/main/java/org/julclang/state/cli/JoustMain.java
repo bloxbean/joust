@@ -30,7 +30,7 @@ public final class JoustMain {
     static {
         COMMANDS.put("new", "new <dir> [-t gradle|node|web] [-l java|jsc] [-p <package>]   create a project");
         COMMANDS.put("build", "build [--verify]   npm: compile contracts/ into build/joust/ · Gradle: ./gradlew build (and tests)");
-        COMMANDS.put("verify", "verify [--property <id>]... [--backend z3] [--assurance high] [--expected <file>]   check contract properties (JDK 25 and Z3)");
+        COMMANDS.put("verify", "verify [--property <id>]... [--backend z3] [--assurance high] [--expected <file>]   source-model preview (JDK 25 and Z3)");
         COMMANDS.put("test", "test        Gradle: ./gradlew test · npm: test [--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>]");
         COMMANDS.put("run", "run         Gradle: ./gradlew run (the DevKit demo) · npm: the project's joust run");
         COMMANDS.put("deploy", "deploy      npm: publish the reference scripts to a network (--network <name>)");
@@ -219,6 +219,12 @@ public final class JoustMain {
     // ---- project commands
 
     int project(List<String> args) {
+        if (args.get(0).equals("build") && (java.util.Collections.frequency(args, "--verify") > 1
+                || args.stream().anyMatch(a -> a.startsWith("--verify="))
+                || !args.contains("--verify") && args.stream().anyMatch(a -> a.matches("--(assurance|expected|property|backend)(=.*)?")))) {
+            sys.err().println("joust build: invalid verification options. See joust verify --help.");
+            return USAGE;
+        }
         Locator.Project p = locator.locate();
         return switch (p.kind()) {
             case NPM -> npm(p.root(), args);
@@ -236,7 +242,7 @@ public final class JoustMain {
         };
     }
 
-    /** D4.2: the project's own {@code @julclang/joust}, at the project root, with the arguments unchanged. */
+    /** D4.2: the project's own {@code @julclang/joust}, at the project root, with verification delegated as a dedicated command. */
     int npm(Path root, List<String> args) {
         Optional<Locator.Npm> pkg = locator.resolveNpm(root);
         if (pkg.isEmpty()) {
@@ -252,7 +258,11 @@ public final class JoustMain {
         List<String> cmd = new ArrayList<>();
         cmd.add(node.get().toString());
         cmd.add(pkg.get().bin().toString());
-        cmd.addAll(args);
+        if (args.get(0).equals("build") && args.contains("--verify")) {
+            // Older npm builds silently ignore unknown flags. They reject the dedicated command.
+            cmd.add("verify");
+            args.stream().skip(1).filter(a -> !a.equals("--verify")).forEach(cmd::add);
+        } else cmd.addAll(args);
         return sys.run(cmd, root, Scaffold.childEnv(sys.env()));
     }
 

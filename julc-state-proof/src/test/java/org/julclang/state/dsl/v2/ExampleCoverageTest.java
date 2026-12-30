@@ -42,7 +42,8 @@ class ExampleCoverageTest {
                     continue;
                 }
                 modeled.add(label);
-                var probe = new Obligations.Claim("coverage", null, m.pos(), false, (s, state) -> "true");
+                var probe = new Obligations.Claim("coverage", null, m.pos(), false, null,
+                        new Ir.Proof("coverage", null, new Ir.Lit(true, Ty.BOOL, m.pos()), m.pos()));
                 var row = new Obligations().check(p, probe, m, IrJson.sourceHash(text));
                 if (!"MODEL-VALID".equals(row.get("status"))) {
                     failures.add(label + " " + row.get("status") + " " + row.get("reason"));

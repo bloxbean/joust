@@ -1,6 +1,11 @@
 package org.julclang.state.dsl.v2;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import org.julclang.state.aiken.AikenPins;
+import org.julclang.state.aiken.AikenResources;
+import org.julclang.state.aiken.AikenCompiler;
+import org.julclang.state.aiken.AikenVersion;
+import org.julclang.state.aiken.BuildRecord;
 import org.bouncycastle.crypto.digests.Blake2bDigest;
 import java.io.IOException;
 import java.nio.file.*;
@@ -14,6 +19,10 @@ record Candidate(JsonNode description, Map<String,String> identity) {
     }
 
     static Candidate read(Path root, String name, String pkg, boolean template) throws IOException {
+        return read(root, name, pkg, template, List.of());
+    }
+
+    static Candidate read(Path root, String name, String pkg, boolean template, List<Ir.Library> libraries) throws IOException {
         String fq = pkg + "." + name;
         String validator = fq + "Validator";
         boolean npm = Files.isRegularFile(root.resolve("contracts.json"));
@@ -75,7 +84,17 @@ record Candidate(JsonNode description, Map<String,String> identity) {
             require(computed.equals(onchain.path("scriptHash").asText()) && computed.equals(record.path("scriptHash").asText()),
                     "Aiken build record or description script hash mismatch");
             String version = record.at("/compiler/version").asText();
-            require(!version.isBlank(), "missing Aiken compiler version");
+            require(version.equals(AikenVersion.parse("aiken " + version))
+                    && AikenPins.COMPILER_VERSION.equals(AikenVersion.release(version)), "unexpected Aiken compiler version");
+            String compilerHash = record.at("/compiler/sha256").asText();
+            require(compilerHash.matches("[a-f0-9]{64}"), "invalid Aiken compiler hash");
+            String trace = record.path("traceLevel").asText();
+            require(Arrays.stream(AikenCompiler.TraceLevel.values()).anyMatch(l -> l.flag().equals(trace)), "invalid trace level");
+            var imports = new TreeMap<String,BuildRecord.Library>();
+            for (var lib : libraries) imports.put(lib.qualified(), new BuildRecord.Library(lib.fileName(), lib.sourceSha256()));
+            var expected = new BuildRecord(version, compilerHash, AikenPins.STDLIB_VERSION, AikenPins.STDLIB_TREE_HASH,
+                    AikenPins.joustVersion(), AikenResources.supportTreeHash(), trace, computed, imports);
+            require(record.equals(ProofMain.JSON.readTree(expected.json())), "Aiken provenance differs from the pinned build");
             identity.put("backend", "aiken");
             identity.put("compiler", version);
             identity.put("buildRecordSha256", IrJson.sourceHash(ProofMain.JSON.writeValueAsString(record)));

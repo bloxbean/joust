@@ -42,6 +42,13 @@ class Z3Test {
     }
 
     @Test
+    void everyQueryMustMatchDiscoveryEvenWithoutAnEnvironmentPin() {
+        var ex = assertThrows(IllegalStateException.class, () ->
+                Z3.run(worker("other"), BASE, List.of(), 5000, "0.0.1"));
+        assertTrue(ex.getMessage().contains("changed during verification"));
+    }
+
+    @Test
     void stalledWorkerHasAnIndependentWallDeadline() {
         assertEquals("timeout", Z3.run(worker("stall"), BASE, List.of(), 200).status());
     }

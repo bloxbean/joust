@@ -28,14 +28,15 @@ for f in joust-toolchain-aiken.js joust-toolchain-aiken.js.wasm package.json; do
 done
 mkdir -p joust-runtime/engine joust/engine joust-aiken/engine
 cp "$ROOT"/julc-state-runtime-wasm/build/wasm/{joust-runtime.js,joust-runtime.js.wasm,package.json} joust-runtime/engine/
-cp "$ROOT"/julc-state-toolchain/build/wasm/{joust-toolchain.js,joust-toolchain.js.wasm,package.json} joust/engine/
+cp "$ROOT"/julc-state-toolchain/build/wasm/{joust-toolchain.js,joust-toolchain.js.wasm} joust/engine/
+cp joust-proof/toolchain-package.json joust/engine/package.json
 cp "$ROOT"/julc-state-toolchain/build/wasm-aiken/{joust-toolchain-aiken.js,joust-toolchain-aiken.js.wasm,package.json} joust-aiken/engine/
 
 # Anonymous publishing (the local registry allows it for these packages only); a token is still sent by npm.
 export npm_config__auth=""
 NPMRC=$(mktemp)
 echo "//127.0.0.1:4873/:_authToken=joust-local" > "$NPMRC"
-for p in state-client joust-runtime joust joust-aiken create-joust; do
+for p in state-client joust-runtime joust joust-aiken joust-proof create-joust; do
   name=$(node -p "require('./$p/package.json').name")
   version=$(node -p "require('./$p/package.json').version")
   npm unpublish "$name@$version" --force --registry "$REG" --userconfig "$NPMRC" >/dev/null 2>&1 || true

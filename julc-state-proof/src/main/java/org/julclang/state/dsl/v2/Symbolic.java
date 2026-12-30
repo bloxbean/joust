@@ -44,6 +44,26 @@ final class Symbolic {
         this.method = method;
     }
 
+    BigInteger validityLimit() {
+        return program.options().stream().filter(o -> o.name().equals("maxValidityMs"))
+                .map(Ir.ContractOption::value).findFirst().orElse(BigInteger.valueOf(3_600_000));
+    }
+
+    List<String> assumptions() {
+        var facts = new ArrayList<String>();
+        facts.add("arbitrary typed inputs, mathematical integers");
+        if (program.params() != null) facts.add("fixed symbolic parameters");
+        if (!method.reads().isEmpty()) facts.add("typed reads without foreign invariants or ledger linkage");
+        if (method.usesCtx()) {
+            facts.add("signed caller");
+            facts.add("0 < validTo - validFrom <= " + validityLimit() + " ms");
+            facts.add("balance independent of ledger");
+        }
+        facts.add(method.mods().stream().anyMatch(m -> m.name().equals("payable")) ? "received >= 0" : "received = 0");
+        for (var mod : method.mods()) if (mod.name().equals("only")) facts.add("signature of " + mod.field());
+        return facts;
+    }
+
     void execute() {
         if (program.params() != null) params = input("params", new Ty.Rec(Ir.PARAMS));
         // Owned objects have separate methods and output checks. A direct State writer
@@ -61,13 +81,12 @@ final class Symbolic {
             arguments.put(param.name, value);
             locals.put(param, value);
         }
-        if (!reads.isEmpty() || method.usesCtx() || method.mods().stream().anyMatch(m ->
-                Set.of("only","payable","after","before").contains(m.name()))) {
+        // Signing a field or reading a reference does not require ctxValid in the validator.
+        if (method.usesCtx()) {
             guard(signed(input("caller", Ty.KEY)));
             var start = input("validFrom", Ty.INT).scalar();
             var end = input("validTo", Ty.INT).scalar();
-            var limit = program.options().stream().filter(o -> o.name().equals("maxValidityMs"))
-                    .map(Ir.ContractOption::value).findFirst().orElse(BigInteger.valueOf(3_600_000));
+            var limit = validityLimit();
             guard("(< " + start + " " + end + ")");
             guard("(<= (- " + end + " " + start + ") " + limit + ")");
         }
@@ -116,7 +135,7 @@ final class Symbolic {
 
     private Value context(String name) {
         if (name.equals("received") && !inputs.containsKey(name)) return integer(BigInteger.ZERO);
-        if (!inputs.containsKey("caller")) throw new Unsupported("no context for " + name);
+        if (!method.usesCtx()) throw new Unsupported("no context for " + name);
         if (name.equals("balance") && !inputs.containsKey(name)) {
             // The source can observe balance. No relationship to ledger outputs is inferred.
             input(name, Ty.INT);

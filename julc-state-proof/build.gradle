@@ -3,6 +3,7 @@ description = 'Joust source verification and counterexample replay (ADR-0025)'
 dependencies {
     implementation project(':julc-state-dsl')
     implementation project(':julc-state-api')
+    implementation project(':julc-state-aiken')
     implementation libs.jackson.databind
     implementation libs.bouncycastle.bcprov
 }
@@ -26,7 +27,26 @@ tasks.register('verifyContracts', JavaExec) {
 tasks.register('stageNpmProof', Sync) {
     group = 'distribution'
     description = 'Stage the JVM proof runner and JSC replay interpreter for @julclang/joust'
-    into rootProject.layout.projectDirectory.dir('js/joust/proof')
+    into rootProject.layout.projectDirectory.dir('js/joust-proof/proof')
+    // Pin the whole optional runtime, including the replay interpreter. Workspace
+    // snapshots can have the same public version even when their contents differ.
+    def pairing = rootProject.layout.projectDirectory.file('js/joust-proof/toolchain-package.json')
+    outputs.file(pairing)
+    doLast {
+        def root = destinationDir.toPath()
+        def digest = java.security.MessageDigest.getInstance('SHA-256')
+        def files = new TreeMap<String, File>()
+        destinationDir.eachFileRecurse(groovy.io.FileType.FILES) { file ->
+            files[root.relativize(file.toPath()).toString().replace(File.separator, '/')] = file
+        }
+        files.each { name, file ->
+            digest.update(name.getBytes('UTF-8'))
+            digest.update((byte) 0)
+            digest.update(java.security.MessageDigest.getInstance('SHA-256').digest(file.bytes))
+        }
+        pairing.asFile.parentFile.mkdirs()
+        pairing.asFile.text = groovy.json.JsonOutput.toJson([type: 'commonjs', joustProof: digest.digest().encodeHex().toString()]) + '\n'
+    }
     duplicatesStrategy = DuplicatesStrategy.FAIL
     into('lib') {
         from tasks.named('jar')
@@ -61,3 +81,8 @@ tasks.named('jar') {
 tasks.named('test') {
     systemProperty 'proof.test.classpath', sourceSets.main.runtimeClasspath.asPath
 }
+
+// Exercise the witness decoder and replay boundary without an external solver.
+ext.pitTargets = ['org.julclang.state.dsl.v2.ByteRank', 'org.julclang.state.dsl.v2.Replay']
+ext.pitTests = ['org.julclang.state.dsl.v2.ByteRankTest', 'org.julclang.state.dsl.v2.ReplayTest']
+apply from: rootProject.file('gradle/pitest.gradle')

@@ -29,7 +29,7 @@ delete process.env.JOUST_DEFERRED;
 const handedOver = deferredTo === SELF;
 
 const COMMANDS = {
-  verify: 'verify [--property <id>]... [--backend z3] [--assurance high] [--expected <file>] [--traces] [--src <dir>] [--out <dir>]   build and check properties (JDK 25 and Z3)',
+  verify: 'verify [--property <id>]... [--backend z3] [--assurance high] [--expected <file>] [--traces] [--src <dir>] [--out <dir>]   source-model preview (JDK 25, Z3 and @julclang/joust-proof)',
   build: 'build [--verify | [--accept-abi[=<Contract>@<committed>..<new>]] [--accept-lock]] [--traces]   compile contracts/ (.java, .jsc) into build/joust/',
   scenario: 'scenario replay <file.json> | scenario test [dir] [--profile] [--compare <file.json>] [--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>]   replay Playground scenarios offline',
   explore: 'explore <Contract> --output <file.html> [--network <name> [--instance <unit>]]   browse deployments and optional token history',
@@ -78,6 +78,21 @@ function newCommand(rest) {
 }
 
 async function project() {
+  // Previous releases ignored unknown build flags. Never send them a verification
+  // request disguised as an ordinary build, even through a global launcher.
+  const delegated = [...args];
+  if (cmd === 'build') {
+    const count = args.filter(a => a === '--verify').length;
+    if (count > 1 || args.some(a => a.startsWith('--verify=')) ||
+        (!count && args.some(a => /^--(?:assurance|expected|property|backend)(?:=|$)/.test(a)))) {
+      console.error('joust build: unsupported option or missing --verify (see joust verify --help)');
+      return 2;
+    }
+    if (count) {
+      delegated[0] = 'verify';
+      delegated.splice(delegated.indexOf('--verify'), 1);
+    }
+  }
   const p = locate();
   if (!p) {
     // No trusted project from here (none, the filesystem root, or one in a directory another user owns): never act on
@@ -111,7 +126,7 @@ async function project() {
       }
       // Ctrl-C reaches the child too: this process waits for it and returns its status (128 + n for a signal).
       process.on('SIGINT', () => {});
-      const r = spawnSync(process.execPath, [own.bin, ...args], {
+      const r = spawnSync(process.execPath, [own.bin, ...delegated], {
         cwd: p.root, stdio: 'inherit', env: { ...process.env, JOUST_DEFERRED: own.bin },
       });
       if (r.status !== null) return r.status;
@@ -322,5 +337,5 @@ try {
   if (code !== undefined) process.exit(code);
 } catch (e) {
   console.error('joust: ' + e.message);
-  process.exit(1);
+  process.exit(e.code === 'JOUST_USAGE' ? 2 : 1);
 }

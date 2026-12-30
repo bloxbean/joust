@@ -61,6 +61,28 @@ class ProofDslTest {
         assertFalse(ProofMain.run(args));
     }
 
+    @Test @Tag("z3") void rejectChangedImportedHelperEvenWhenTheContractMatches(@TempDir Path root) throws Exception {
+        String source = example().replace("package demo", "package demo\nimport { step } from \"./steps.jsc\"")
+                .replace("count: count + by", "count: step(count, by)");
+        String lib = "jsc 1\nlibrary demo\nfn step(n: Int, b: Int): Int = n - b\n";
+        Path src = Files.createDirectory(root.resolve("src"));
+        Files.writeString(src.resolve("Counter.jsc"), source);
+        Path helper = Files.writeString(src.resolve("steps.jsc"), lib);
+        var modules = JscModules.of(Map.of("Counter.jsc", source, "steps.jsc", lib));
+        var checked = JscV2.check(source, "Counter.jsc", "Counter.jsc", modules, JavaLibraries.NONE, null);
+        Path ir = Files.createDirectories(root.resolve("ir/demo"));
+        Files.writeString(ir.resolve("Counter.ir.json"), IrJson.write(checked, IrJson.sourceHash(source)));
+        Files.writeString(helper, lib.replace("n - b", "n + b"));
+        var args = List.of("--src", src.toString(), "--ir-root", ir.getParent().toString(),
+                "--out", root.resolve("out").toString(), "--property", "demo.Counter/action/increment/grows");
+        assertFalse(ProofMain.run(args));
+        try (var runs = Files.list(root.resolve("out"))) {
+            var report = ProofMain.JSON.readTree(runs.findFirst().orElseThrow().resolve("report.json").toFile());
+            assertTrue(report.path("error").asText().contains("imported libraries differ"), report::toString);
+            assertTrue(report.path("results").isEmpty());
+        }
+    }
+
     @Test @Tag("z3") void guardAndSignerControls() throws Exception {
         String mutant = example().replace("by > 0","by >= 0").replace("reset() only owner","reset()");
         var p = JscV2.check(mutant, "Counter.jsc", null);

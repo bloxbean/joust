@@ -1,14 +1,48 @@
 // ADR-0025 D7. The Wasm build owns the ABI and lock checks. The JVM proof runner gets a
 // private copy of that successful build, never a directory containing stale outputs.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { packageJsonOf } from './aiken.js';
 import { build } from './build.js';
 import { VERSION_RE } from './project.js';
 
-const PROOF = fileURLToPath(new URL('../proof/', import.meta.url));
+const PKG = '@julclang/joust-proof';
+
+export function runtimeDigest(proof) {
+  const files = [];
+  for (const entry of readdirSync(proof, { recursive: true, withFileTypes: true })) {
+    if (entry.isDirectory()) continue;
+    if (!entry.isFile()) throw new Error('unexpected file type in ' + PKG);
+    files.push(join(entry.parentPath, entry.name).slice(proof.length + 1).split(sep).join('/'));
+  }
+  const hash = createHash('sha256');
+  for (const name of files.sort()) {
+    hash.update(name).update('\0').update(createHash('sha256').update(readFileSync(join(proof, name))).digest());
+  }
+  return hash.digest('hex');
+}
+
+function installedProof() {
+  const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+  const pkg = packageJsonOf(process.cwd(), PKG);
+  const hint = 'Run npm i -D --save-exact ' + PKG + '@' + version + ' in this project.';
+  if (!pkg || JSON.parse(readFileSync(pkg, 'utf8')).version !== version) throw new Error('Verification needs ' + PKG + '. ' + hint);
+  const proof = join(dirname(pkg), 'proof');
+  try {
+    if (runtimeDigest(proof) === JSON.parse(readFileSync(new URL('../engine/package.json', import.meta.url), 'utf8')).joustProof) return proof;
+  } catch { /* Missing or incomplete installation. */ }
+  throw new Error('The verification runtime does not match this build of JOUST. ' + hint);
+}
+
+function checkJava(probe) {
+  const r = probe('java', ['-version'], { encoding: 'utf8', timeout: 10000 });
+  const version = /version "(\d+)/.exec((r.stderr ?? '') + (r.stdout ?? ''));
+  if (r.status !== 0 || !version || Number(version[1]) < 25)
+    throw new Error('joust verify needs JDK 25 or newer on PATH. Check java -version.');
+}
 
 function options(config, [cmd, ...args]) {
   const input = { src: config.contracts, out: config.out, forVerification: true };
@@ -60,15 +94,23 @@ function runner(proof, engine) {
   if (lib.includes(delimiter) || !VERSION_RE.test(engine) || !['julc-state-proof', 'julc-state-dsl', 'julc-state-api'].every((module) => {
     const matches = jars.filter((j) => j.name.startsWith(module + '-'));
     return matches.length === 1 && matches[0].isFile() && matches[0].name === `${module}-${engine}.jar`;
-  })) throw new Error(`missing or mismatched proof runtime for JOUST ${engine}. Reinstall @julclang/joust.`);
+  })) throw new Error(`missing or mismatched proof runtime for JOUST ${engine}. Reinstall @julclang/joust-proof.`);
   return join(lib, '*');
 }
 
-export async function verify(config, args, { compile = build, spawn = spawnSync, proof = PROOF } = {}) {
-  const { input, forward } = options(config, args);
+export async function verify(config, args, { compile = build, spawn = spawnSync, probe = spawnSync, proof } = {}) {
+  let parsed;
+  try {
+    parsed = options(config, args);
+  } catch (e) {
+    e.code = 'JOUST_USAGE';
+    throw e;
+  }
+  const { input, forward } = parsed;
   const result = await compile(input);
   if (!result.ok) return 1;
   const { engine, files, artifacts } = result.snapshot;
+  proof ??= installedProof();
   const classpath = runner(proof, engine);
   const dir = mkdtempSync(join(tmpdir(), 'joust-verify-'));
   try {
@@ -76,6 +118,7 @@ export async function verify(config, args, { compile = build, spawn = spawnSync,
     const outputs = join(dir, 'artifacts');
     stage(sources, Object.entries(files));
     stage(outputs, artifacts);
+    checkJava(probe);
     const run = spawn('java', ['-cp', classpath, 'org.julclang.state.dsl.v2.ProofMain',
       '--src', sources, '--artifacts', outputs, '--out', resolve(input.out, 'verification'), ...forward], {
       stdio: 'inherit',

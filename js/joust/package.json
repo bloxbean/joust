@@ -18,7 +18,6 @@
     "bin",
     "src",
     "engine",
-    "proof",
     "playground"
   ],
   "dependencies": {
