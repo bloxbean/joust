@@ -106,7 +106,8 @@ this order:
    the compiler at the pinned version:
 
    ```sh
-   npm i -D @julclang/joust-aiken@<your @julclang/joust version> @aiken-lang/aiken@1.1.23
+   V=$(npx joust version | cut -d' ' -f2)
+   npm i -D --save-exact "@julclang/joust-aiken@$V" @aiken-lang/aiken@1.1.23
    ```
 
    The engine is always needed. Only the compiler package can be left out, in favour of `aiken` on your `PATH`
@@ -208,8 +209,8 @@ these tests.
   `joust dev` mounts no playground for one; `joust test` and `joust dev` run Aiken builds. A Gradle project's
   playground runs its Aiken contracts. Pages and workers never compile: `joust dev` and `vite build` serve them the
   Aiken build, checked against its scripts.
-- **Methods that read `params`, on npm.** {/* known-issue: aiken-wasm-params */} On `main`, the npm toolchain's
-  Aiken build stops with an internal error (`JSC0005`) on a contract whose method bodies read `params` (declaring
+- **Contracts that read `params`, on npm.** {/* known-issue: aiken-wasm-params */} On `main`, the npm toolchain's
+  Aiken build stops with an internal error (`JSC0005`) on a contract whose method bodies or invariants read `params` (declaring
   them is not enough to trigger it): build such a contract with Gradle for Aiken until that is fixed.
 - **What it builds.** Almost every `.jsc` feature. A feature the backend does not build yet, such as `std/math`'s
   `expMod` (Aiken v1.1.23 has no builtin for it), is refused with `JSC1400`, naming it; a `java:` import is refused
