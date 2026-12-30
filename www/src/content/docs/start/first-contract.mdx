@@ -1,8 +1,5 @@
 ---
 title: Your first contract
-next:
-  link: /tutorials/vault/
-  label: 'Vault: deposits, time and payouts'
 description: Build the counter step by step in .jsc (or Java) - state, init, actions, only owner, a view, a destroy - then test it offline and run it on Yaci DevKit.
 ---
 
@@ -99,8 +96,8 @@ testnets, not to hold value.
    **instance id**. Because the seed can be spent only once, no one can ever mint a second token for the same
    instance.
 
-   On its own, this much would build with a warning, which step 5 removes: it has no way to end, so its deposit would
-   be locked forever.
+   With an ABI manifest of its own, this much would build with a warning, which step 5 removes: it has no way to end,
+   so its deposit would be locked forever.
 
 2. **Add an action anyone can call.**
 

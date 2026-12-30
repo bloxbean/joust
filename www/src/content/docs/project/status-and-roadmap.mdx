@@ -140,7 +140,7 @@ page and signed by a browser wallet, is the path's end-to-end check.
 - **The Aiken backend** takes `.jsc` contracts only, and refuses `std/math`'s `expMod`, `java:` libraries and a script
   over the size limit. The npm playground refuses an Aiken project (a Gradle project's playground runs it); pages and
   workers never compile, and `joust dev` and `vite build` serve them the Aiken build. {/* known-issue: aiken-wasm-params */} On `main`, the npm toolchain's
-  Aiken build fails on contracts with `params` (`JSC0005`); Gradle builds them.
+  Aiken build fails on contracts whose method bodies read `params` (`JSC0005`); Gradle builds them.
 
 ## What is next
 

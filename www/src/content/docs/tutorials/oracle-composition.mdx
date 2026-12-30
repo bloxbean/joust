@@ -177,10 +177,12 @@ manifests into `contracts/app/`, as in the [vault tutorial](/tutorials/vault/#ru
 `./Oracle.jsc`, so both go in the same folder:
 
 ```sh
-V=$(npx joust version | cut -d' ' -f2)   # your project's JOUST version: fetch the files of its tag
+V=$(npx joust version | cut -d' ' -f2)
 B=https://raw.githubusercontent.com/bloxbean/joust/v$V/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
 for f in Oracle.jsc Oracle.abi.json Kiosk.jsc Kiosk.abi.json; do curl -fsS -o contracts/app/$f $B/$f; done
 ```
+
+`V` is your project's JOUST version, so the files come from that release's tag and match your toolchain.
 
 <Steps>
 

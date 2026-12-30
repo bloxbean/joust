@@ -17,7 +17,9 @@ The Aiken backend is on `main` and comes with the next JOUST release; the newest
 [release](https://github.com/bloxbean/joust/releases) does not have it yet. With the newest release,
 `npm create joust@latest my-app -- --onchain aiken` is refused (an unknown option), and `"onchain": "aiken"` in
 `joust.config.json` is ignored. What works today: follow the [Quick start](/start/quick-start/), which builds with
-JuLC, and read the `.jsc` side of this page; after the release, set `"onchain": "aiken"` in that project (below).
+JuLC, and read [From Aiken to JOUST](#from-aiken-to-joust) and [Read the generated Aiken](#read-the-generated-aiken)
+here. After the release, upgrade that project first and then turn the backend on, as
+[In an existing project](#in-an-existing-project) describes: a project keeps the JOUST version it was made with.
 </Aside>
 
 **What you write, and what stays Java underneath.** You write `.jsc`, not Aiken: there are no hand-written Aiken
@@ -92,12 +94,27 @@ You need Node 22 or newer ([Install JOUST](/start/install/)). No JDK.
 
 </Steps>
 
-To turn the backend on in an existing npm project, add `"onchain": "aiken"` to `joust.config.json` and the two dev
-dependencies, the compiler at the pinned version and `@julclang/joust-aiken` at your `@julclang/joust` version
-(always with the version: `npm i -D @julclang/joust-aiken@<version>`). Without the compiler
-package, `joust build` uses `aiken` on your `PATH` (from `aikup install v1.1.23`).
+### In an existing project
 
-In a Gradle project, set `joust { onchain = 'aiken' }` in `build.gradle`, or pass `-Pjoust.onchain=aiken`; the plugin
+An npm project keeps the JOUST version it was created with, and only a JOUST with the backend reads `"onchain"`. In
+this order:
+
+1. **Upgrade JOUST.** Set the three JOUST packages (`@julclang/joust`, `@julclang/joust-runtime`,
+   `@julclang/state-client`) to the same new version together, and run `npm install`
+   ([Which JOUST version a project uses](/start/install/#which-joust-version-a-project-uses)).
+2. **Add the Aiken engine and the compiler** as dev dependencies: `@julclang/joust-aiken` at exactly that version, and
+   the compiler at the pinned version:
+
+   ```sh
+   npm i -D @julclang/joust-aiken@<your @julclang/joust version> @aiken-lang/aiken@1.1.23
+   ```
+
+   The engine is always needed. Only the compiler package can be left out, in favour of `aiken` on your `PATH`
+   (from `aikup install v1.1.23`).
+3. **Turn it on**: add `"onchain": "aiken"` to `joust.config.json`, then `npm test`.
+
+In a Gradle project, raise the plugin's version to a JOUST with the backend first, then set
+`joust { onchain = 'aiken' }` in `build.gradle`, or pass `-Pjoust.onchain=aiken`; the plugin
 finds the compiler through `-Pjoust.aiken=<path>`, the `JOUST_AIKEN` variable, `aiken` on `PATH`, then
 `~/.aiken/bin/aiken`. See [JOUST for Java](/java/).
 
@@ -191,9 +208,9 @@ these tests.
   `joust dev` mounts no playground for one; `joust test` and `joust dev` run Aiken builds. A Gradle project's
   playground runs its Aiken contracts. Pages and workers never compile: `joust dev` and `vite build` serve them the
   Aiken build, checked against its scripts.
-- **Contracts with `params` on npm.** {/* known-issue: aiken-wasm-params */} On `main`, the npm toolchain's Aiken
-  build stops with an internal error (`JSC0005`) on a contract that declares `params`: build such a contract with
-  Gradle for Aiken until that is fixed.
+- **Methods that read `params`, on npm.** {/* known-issue: aiken-wasm-params */} On `main`, the npm toolchain's
+  Aiken build stops with an internal error (`JSC0005`) on a contract whose method bodies read `params` (declaring
+  them is not enough to trigger it): build such a contract with Gradle for Aiken until that is fixed.
 - **What it builds.** Almost every `.jsc` feature. A feature the backend does not build yet, such as `std/math`'s
   `expMod` (Aiken v1.1.23 has no builtin for it), is refused with `JSC1400`, naming it; a `java:` import is refused
   with `JSC1402`. JOUST never falls back to JuLC on its own: build such a contract with `"onchain": "julc"`.
@@ -205,7 +222,7 @@ these tests.
 Aiken's scripts are **not** smaller than JuLC's in general. With the JuLC of the next release, JuLC's script is smaller
 on all 24 contracts of the first Aiken test set (133,818 bytes in all, against Aiken's 163,245), and cheaper on 48 of
 the 57 calls measured. Across the 66 contracts both backends build, 8 are smaller as Aiken, all of them contracts built
-around BigMaps. The starter counter is 3,430 bytes under JuLC and 3,508 bytes under Aiken.
+around BigMaps. The starter counter is 3,430 bytes under JuLC and 3,508 bytes under Aiken, as `joust build` prints them.
 [The measurements](https://github.com/bloxbean/joust/blob/main/docs/research/julc-0.1.0-pre24-impact.md) {/* joust-version-ok: 0.1.0-pre24-impact.md */} give every
 figure.
 

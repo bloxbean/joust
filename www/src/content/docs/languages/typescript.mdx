@@ -136,9 +136,11 @@ is the variant's constructor title, for example `{ $variant: "Increment", by: 1n
 | `batched` | the method submits an intent | `@Batched` |
 | `owned T { … }` | creation methods returning `{ object: C<Type>Object }`, a lookup method, `objects()`, and a class `C<Type>Object` | `@Owned` |
 
-`args` is optional (`args?`) when an action or destroy takes no arguments, is not payable, and has no `quorum` or
-`authorized`. It is always required for `deploy`, and for a `quorum` or `authorized` call: pass `{}` when there are
-no arguments (`counter.deploy(wallet, {})`). The generated JavaScript defaults `args` to `{}` everywhere, so plain
+On an instance's methods, `args` is optional (`args?`) when an action or destroy takes no arguments, is not payable,
+and has no `quorum` or `authorized`. It is always required for `deploy`, and for an instance's `quorum` or
+`authorized` call: pass `{}` when there are no arguments (`counter.deploy(wallet, {})`). The methods of owned and
+keyed objects follow a simpler rule: `args` is optional whenever the call takes no arguments and is not payable,
+`quorum` or not (`Vouch.jsc`'s `Card.endorse` gives `endorse(wallet: Cip30Api, args?: Record<string, never>)`). The generated JavaScript defaults `args` to `{}` everywhere, so plain
 JavaScript accepts `counter.deploy(wallet)`; the TypeScript declaration does not. For an owned type, the bank of
 `examples/dsl` ([Bank.jsc](https://github.com/bloxbean/joust/blob/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Bank.jsc),
 with `owned Account { owner: Key, saved: Int }`, `owned init Account.open`, `owned action Account.deposit` and

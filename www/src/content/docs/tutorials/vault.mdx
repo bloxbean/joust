@@ -255,11 +255,13 @@ compiles to the validator is pending.
    `contracts/app/`:
 
    ```sh
-   V=$(npx joust version | cut -d' ' -f2)   # your project's JOUST version: fetch the files of its tag
+   V=$(npx joust version | cut -d' ' -f2)
    B=https://raw.githubusercontent.com/bloxbean/joust/v$V/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
    curl -fsS -o contracts/app/Vault.jsc $B/Vault.jsc
    curl -fsS -o contracts/app/Vault.abi.json $B/Vault.abi.json
    ```
+
+   `V` is your project's JOUST version, so the files come from that release's tag and match your toolchain.
 
    The ABI manifest records how the state and the calls are encoded on chain: a build refuses a `.jsc` contract
    without one (`JSC0003`). Keep the file's `package` line. The package need not match the folder, so the contract's

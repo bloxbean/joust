@@ -162,7 +162,7 @@ const ecosystem = [
             <a class="btn btn-ghost" href="/start/for-aiken-developers/">For Aiken developers</a>
             <a class="link-arrow" href="/languages/aiken-backend/">On-chain backends: JuLC and Aiken &rarr;</a>
           </div>
-          <p class="note left">The Aiken backend is on <code>main</code> and comes with the next JOUST release; the newest <a href="https://github.com/bloxbean/joust/releases">release</a> does not have it yet, and refuses <code>--onchain aiken</code>. Until then, start with the <a href="/start/quick-start/">Quick start</a> (JuLC) and set <code>"onchain": "aiken"</code> after the release.</p>
+          <p class="note left">The Aiken backend is on <code>main</code> and comes with the next JOUST release; the newest <a href="https://github.com/bloxbean/joust/releases">release</a> does not have it yet, and refuses <code>--onchain aiken</code>. Until then, start with the <a href="/start/quick-start/">Quick start</a> (JuLC). After the release, <a href="/start/for-aiken-developers/#in-an-existing-project">upgrade the project's JOUST packages first</a>, then add the Aiken engine and compiler and set <code>"onchain": "aiken"</code>.</p>
         </div>
         <ul class="checks">
           <li><strong>One switch.</strong> <code>npm create joust@latest my-app -- --onchain aiken</code>, or <code>"onchain": "aiken"</code> in <code>joust.config.json</code>. With Gradle: <code>joust {'{'} onchain = 'aiken' {'}'}</code>.</li>

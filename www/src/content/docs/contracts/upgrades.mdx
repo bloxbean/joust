@@ -56,7 +56,7 @@ contract CounterV1 {
 `migrates to f` goes on an instance `destroy` (`JSC1330`). `f` is a `Bytes` or `Hash` state field holding the
 successor's policy id, never a params field (`JSC1331`) and never a time value. A migrating destroy has no effects
 (`JSC1332`), so it is exempt from an ordinary destroy's rule that it pay out (`JSC0409`) and from the warning when it
-never reads `balance`. It needs an audience: `only`, `quorum` or `authorized` (`JSC1333`; `open` is refused).
+never reads `balance`. It needs an audience: `only`, `quorum` or `authorized` (`JSC1333`; `open` alone is not enough).
 
 The checker warns about `setSuccessor` (`JSC9014`): whoever may call it can change the successor after users relied
 on it. To fix the successor once, require it unset, `require(successor == #, "the successor is set once")`, and check

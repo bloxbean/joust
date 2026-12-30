@@ -133,11 +133,13 @@ In a project from the [Quick start](/start/quick-start/) (no DevKit needed), cop
 into `contracts/app/`, as in the [vault tutorial](/tutorials/vault/#run-it):
 
 ```sh
-V=$(npx joust version | cut -d' ' -f2)   # your project's JOUST version: fetch the files of its tag
+V=$(npx joust version | cut -d' ' -f2)
 B=https://raw.githubusercontent.com/bloxbean/joust/v$V/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
 curl -fsS -o contracts/app/Pool.jsc $B/Pool.jsc
 curl -fsS -o contracts/app/Pool.abi.json $B/Pool.abi.json
 ```
+
+`V` is your project's JOUST version, so the files come from that release's tag and match your toolchain.
 
 Save this test as `test/pool.test.js`, then run `npx joust test`:
 

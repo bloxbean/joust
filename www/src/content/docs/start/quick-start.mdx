@@ -300,30 +300,6 @@ The same calls as a test, on DevKit, after `npm run build` and `npm run deploy`:
 node --test 'test/devkit/*.test.js'
 ```
 
-## Other kinds of project
-
-Three options of `npm create joust` change what it writes (after `--`, as `npm create` passes them on):
-
-| Option | Values |
-|---|---|
-| `--template` | `node` (the default): `index.js`; `web`: a browser page instead ([below](#a-browser-page)) |
-| `--lang` | `jsc` (the default) or `java`: the same counter in Java, `contracts/app/Counter.java` |
-| `--onchain` | `julc` (the default): JuLC compiles the validator; `aiken`: the validator is generated in Aiken, for `.jsc` contracts only |
-
-```sh
-npm create joust@latest my-app -- --lang java      # the contract in Java, built in Node: still no JDK
-```
-
-{/* unreleased: the Aiken backend (create-joust --onchain) */}
-<Aside type="note" title="In the next release">
-The Aiken backend (`--onchain aiken`) is on `main` and comes with the next JOUST release; the newest
-[release](https://github.com/bloxbean/joust/releases) does not have it yet, and refuses `--onchain`.
-</Aside>
-
-`npm create joust@latest my-app -- --onchain aiken` makes the same project with its validator generated in Aiken
-and compiled by a pinned Aiken compiler. Its build, its offline test and its DevKit run work as on this page; the
-npm playground refuses it. See [For Aiken developers](/start/for-aiken-developers/).
-
 ## The project
 
 {/* unreleased: the template's scenarios/ folder */}
@@ -369,6 +345,30 @@ way, in Node. `package.json` holds these scripts:
 | `npm run build` | `joust build` | compile `contracts/` into `build/joust/` |
 | `npm run deploy` | `joust deploy` | publish the reference scripts on the config's network (DevKit) |
 | `npm test` | `joust test` | build, then the offline tests |
+
+## Other kinds of project
+
+Three options of `npm create joust` change what it writes (after `--`, as `npm create` passes them on):
+
+| Option | Values | With the native `joust new` |
+|---|---|---|
+| `--template` | `node` (the default): `index.js`; `web`: a browser page instead ([below](#a-browser-page)) | `-t node`, `-t web` |
+| `--lang` | `jsc` (the default) or `java`: the same counter in Java, `contracts/app/Counter.java` | `-l jsc`, `-l java` |
+| `--onchain` | `julc` (the default): JuLC compiles the validator; `aiken`: the validator is generated in Aiken, for `.jsc` contracts only | not yet: use `npm create joust` |
+
+```sh
+npm create joust@latest my-app -- --lang java      # the contract in Java, built in Node: still no JDK
+```
+
+{/* unreleased: the Aiken backend (create-joust --onchain) */}
+<Aside type="note" title="In the next release">
+The Aiken backend (`--onchain aiken`) is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet, and refuses `--onchain`.
+</Aside>
+
+`npm create joust@latest my-app -- --onchain aiken` makes the same project with its validator generated in Aiken
+and compiled by a pinned Aiken compiler. Its build, its offline test and its DevKit run work as on this page; the
+npm playground refuses it. See [For Aiken developers](/start/for-aiken-developers/).
 
 ## A browser page
 

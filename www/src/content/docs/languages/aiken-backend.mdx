@@ -225,8 +225,9 @@ Every contract in `examples/dsl` builds with it except Guarded (a `java:` import
 written as a plain Java validator (as an `authorized` contract may name) keeps JuLC.
 
 {/* known-issue: aiken-wasm-params */}
-On `main`, the npm toolchain's Aiken build stops with an internal error (`JSC0005`) on a contract that declares
-`params`, which the Gradle build builds: build such a contract with Gradle for Aiken until that is fixed.
+On `main`, the npm toolchain's Aiken build stops with an internal error (`JSC0005`) on a contract whose method bodies
+read `params` (declaring them is not enough to trigger it), which the Gradle build builds: build such a contract with
+Gradle for Aiken until that is fixed.
 
 What it refuses, each at build time and naming the cause:
 

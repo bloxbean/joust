@@ -224,10 +224,12 @@ manifests into `contracts/app/`, as in the [vault tutorial](/tutorials/vault/#ru
 `./CounterV1.jsc`, so both go in the same folder:
 
 ```sh
-V=$(npx joust version | cut -d' ' -f2)   # your project's JOUST version: fetch the files of its tag
+V=$(npx joust version | cut -d' ' -f2)
 B=https://raw.githubusercontent.com/bloxbean/joust/v$V/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
 for f in CounterV1.jsc CounterV1.abi.json CounterV2.jsc CounterV2.abi.json; do curl -fsS -o contracts/app/$f $B/$f; done
 ```
+
+`V` is your project's JOUST version, so the files come from that release's tag and match your toolchain.
 
 `npx joust build` prints the `JSC9014` warning about `setSuccessor` described above. Save this test as
 `test/upgrade.test.js`, then run `npx joust test`:

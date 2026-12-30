@@ -49,7 +49,7 @@ networks by default and needs an explicit network for instance history.
 | `joust fmt` | `[--check]`, `[<file or dir>...]` (default: the configured contracts directory, only inside the project) | formats `.jsc` files in place, changing only whitespace (style version 1: [editors](/languages/editors/)). A file that does not parse, is not valid UTF-8, or is read-only is refused and left as it was; a formatted file keeps its permissions. `--check` writes nothing and lists the files that are not formatted. Exits 0 formatted (with `--check`: already was), 1 not formatted (`--check`), 2 a file refused, 3 a usage error. Gradle projects use `JscMain --fmt [--check]`, with the same codes |
 | `joust test` | `[--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>] [--traces] [-- <node --test args>]` | builds, then runs `test/*.test.js` with Node's test runner, one file at a time. Tests that use `@julclang/joust/test` run offline: see [offline tests](#offline-tests). Exits 1 when the build or a test fails, or when there is no `test/*.test.js`; 2 on a malformed coverage flag. The coverage flags: next release, see [transition coverage](#transition-coverage) |
 | `joust scenario` | `replay <file.json>`, or `test [dir]`; both take `--coverage`, `--min-coverage <percent>`, `--merge-coverage <file.json>`, `--profile`, `--compare <file.json>`, `--traces` | next release. [Replays Playground scenarios](#scenario-tests) offline, in npm or Gradle projects |
-| `joust visualize` | `<Contract> --output <file.html>` | next release. Exports an offline [diagram and interactive reference](/apps/playground/#transitions) of the contract's transitions, in npm or Gradle projects. Exits 2 unless given exactly these arguments (the file ends in `.html` or `.htm`) |
+| `joust visualize` | `<Contract> --output <file.html>` | next release. Exports an offline [diagram and interactive reference](/apps/playground/#transitions) of the contract's transitions, in npm or Gradle projects. Exits 2 unless given exactly these arguments (the file ends in `.html` or `.htm`). In an npm project it compiles with JuLC whatever `"onchain"` says; the transitions it draws come from the `.jsc` lowering, which both backends share |
 | `joust abi diff` | `<Contract> [--upgrade] [--out <file.json>]` | prints the committed ABI manifest of a `.jsc` contract and the one the build computes now, with their SHA-256 and the bound `--accept-abi=` to accept the change. Writes nothing into the project (the build runs in memory); `--out` writes the diff as JSON. `<Contract>` is `package.Name`, or a `Name` only one contract has. `--upgrade` (next release) also [compares the scripts](#reviewing-deployments) with the recorded deployments; it builds the candidate with JuLC whatever `"onchain"` says, so in an Aiken project its script comparison does not hold |
 | `joust explore` | `<Contract> --output <file.html> [--network <name> [--instance <unit>]]` | next release. Browse current and superseded [deployments](#reviewing-deployments) |
 | `joust deploy` | `--network <name>` | publishes each contract's reference script (once) and writes `<out>/deployments.<network>.json` |
@@ -74,14 +74,28 @@ it, as [the native `joust`](#the-native-joust) does. In a Gradle build, the npm 
 |---|---|
 | 0 | the command succeeded (`help`, `version`, a passing build or test) |
 | 1 | the command failed: a compile error, a failing test, a refused deployment. Errors are printed as `joust: <message>` |
-| 2 | a usage error the CLI checks: an unknown command, a project command run where there is no project (none found, or one in a directory another user owns), `joust new`, and the arguments a command validates itself (a malformed `--accept-abi=` bound form, a malformed coverage flag, `abi` without `diff <Contract>`, `visualize` without exactly its arguments) |
+| 2 | a usage error the CLI checks: an unknown top-level option, an unknown command in a project that has its own `@julclang/joust`, a project command run where there is no project (none found, or one in a directory another user owns), `joust new`, and the arguments a command validates itself (below) |
 | 128 + n | the project's own `joust`, handed over to, stopped by signal n |
 
-`joust` with no command prints the usage and exits 0. An unknown command prints the usage and exits 2, inside or
-outside a project. An option a command does not know is not refused: most commands read only the flags they know and
-ignore the rest, so a mistyped flag can go unnoticed. An invalid `--mode` for `joust playground` is an error (1), not a
-usage error. `joust fmt` has codes of its own (above). `joust dev`, `joust serve` and `joust playground` keep
-running: they bind to `127.0.0.1` and stop on `SIGINT`, `SIGTERM` or `SIGHUP` (a closed terminal).
+`joust` with no command prints the usage and exits 0; `--help` or `-h` before `--` prints a command's usage and exits
+0 without running it. Unknown arguments are handled per command, as `joust` on `main` does:
+
+| Invocation | Status |
+|---|---|
+| `joust --bogus` (an unknown top-level option) | 2 |
+| `joust bogus` in a project with `@julclang/joust` installed | 2, after the usage |
+| `joust bogus` outside any project | 2: no project found |
+| `joust bogus` (or any command) in an npm project without its own `@julclang/joust` installed | 1: run `npm install` first |
+| `joust test --bogus`, `joust scenario test --bogus` | 2: an unknown test option (Node's options go after `--`) |
+| `joust visualize` without exactly `<Contract> --output <file.html>`; `joust abi` without `diff <Contract>`; a malformed `--accept-abi=` bound form | 2 |
+| `joust explore <Contract> --bogus x` | 1 |
+| `joust playground --mode <other>` | 1 |
+| `joust fmt --bogus` | 3 (its own codes, above) |
+| `joust build --bogus`, and `deploy`, `dev`, `serve`, `playground` with an unknown flag | the command's own result: the flag is ignored |
+
+The last row matters: `build`, `deploy`, `dev`, `serve` and `playground` read only the flags they know, so a mistyped flag there
+goes unnoticed. `joust dev`, `joust serve` and `joust playground` keep running: they bind to `127.0.0.1` and stop on
+`SIGINT`, `SIGTERM` or `SIGHUP` (a closed terminal).
 
 ### Outputs of `joust build`
 
@@ -289,7 +303,7 @@ work with a new client. Check changed fields, constructor indexes and applied pa
 {/* known-issue: abi-diff-upgrade-onchain */}
 <Aside type="caution" title="Not for Aiken projects yet">
 `joust abi diff --upgrade` builds its candidate with JuLC, whatever the project's `"onchain"` says. In a project with
-`"onchain": "aiken"`, the script it compares is not the one `joust build` makes and deploys, so don't rely on its
+`"onchain": "aiken"`, the script it compares is not the one `joust build` produces and `joust deploy` publishes, so don't rely on its
 script comparison there. `joust build` compares its own scripts with the records: it warns when
 `deployments.<network>.json` records a contract with another script than the build's. The ABI
 comparison is not affected: the manifest does not depend on the backend.

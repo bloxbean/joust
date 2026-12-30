@@ -162,11 +162,13 @@ ends and everything it holds goes to the winner.
 Copy `Escrow.jsc` and `Escrow.abi.json` into `contracts/app/`, as in the [vault tutorial](/tutorials/vault/#run-it):
 
 ```sh
-V=$(npx joust version | cut -d' ' -f2)   # your project's JOUST version: fetch the files of its tag
+V=$(npx joust version | cut -d' ' -f2)
 B=https://raw.githubusercontent.com/bloxbean/joust/v$V/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
 curl -fsS -o contracts/app/Escrow.jsc $B/Escrow.jsc
 curl -fsS -o contracts/app/Escrow.abi.json $B/Escrow.abi.json
 ```
+
+`V` is your project's JOUST version, so the files come from that release's tag and match your toolchain.
 
 Save this test as `test/escrow.test.js`, then run `npx joust test`:
 
