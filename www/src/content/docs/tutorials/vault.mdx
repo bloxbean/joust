@@ -261,7 +261,9 @@ compiles to the validator is pending.
    curl -fsS -o contracts/app/Vault.abi.json $B/Vault.abi.json
    ```
 
-   `V` is your project's JOUST version, so the files come from that release's tag and match your toolchain.
+   `V` is your project's JOUST version, so the files come from that release's tag and match your toolchain. A
+   toolchain built from a checkout reports a snapshot version that has no tag: copy the files from that checkout's
+   `examples/dsl` instead.
 
    The ABI manifest records how the state and the calls are encoded on chain: a build refuses a `.jsc` contract
    without one (`JSC0003`). Keep the file's `package` line. The package need not match the folder, so the contract's

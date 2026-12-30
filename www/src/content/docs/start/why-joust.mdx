@@ -132,7 +132,8 @@ No UTxOs, no datums, no redeemers, no thread tokens. The code that calls it is j
 const counter = new Counter(rt.options('app.Counter'));   // the client joust build generated
 const { instance } = await counter.deploy(wallet, {});     // init: a new counter, owned by this wallet
 await instance.increment(wallet, { by: 5n });              // anyone may call it
-await instance.increment(wallet, { by: 0n });              // throws: increment must be positive; nothing is signed
+await instance.increment(wallet, { by: 0n })              // refused: increment must be positive; nothing is signed
+  .catch((e) => console.log('refused', e.message));
 await instance.close(wallet);                              // owner only; the deposit goes back to the owner
 ```
 
