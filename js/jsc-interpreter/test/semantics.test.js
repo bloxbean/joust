@@ -716,6 +716,16 @@ test('§1.3 a value keeps the ledger order (a prefix first, then bytewise) and d
   assert.equal(p.evalExpr(eq(ledger('asset', [b(POL), b('01'), lit(1n)], VALUE), ledger('asset', [b(POL), b('01'), lit(1n)], VALUE), VALUE)), true);
 });
 
+test('§3.12 withoutLovelace drops only (empty, empty), as on-chain insertCoin("", "", 0, v) (#237)', () => {
+  const p = program();
+  const wl = (v) => toJson(p.evalExpr(std('std/value', 'withoutLovelace', [v], VALUE)));
+  const odd = ledger('asset', [b(''), b('01'), lit(1n)], VALUE);
+  assert.deepEqual(wl(odd), vjson(['', '01', 1n]));
+  assert.deepEqual(wl(ledger('add', [ledger('lovelace', [lit(10n)], VALUE), odd], VALUE)), vjson(['', '01', 1n]));
+  assert.deepEqual(wl(ledger('lovelace', [lit(10n)], VALUE)), vjson());
+  assert.deepEqual(wl(ledger('add', [ledger('lovelace', [lit(2n)], VALUE), ledger('asset', [b(POL), b('01'), lit(3n)], VALUE)], VALUE)), vjson([POL, '01', 3n]));
+});
+
 test('§1.4 credentials and addresses compare by kind and bytes; §4 a 28-byte hash wherever one crosses', () => {
   const p = program();
   const k = 'aa'.repeat(28);
