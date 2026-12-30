@@ -102,8 +102,8 @@ this order:
 1. **Upgrade JOUST.** Set the three JOUST packages (`@julclang/joust`, `@julclang/joust-runtime`,
    `@julclang/state-client`) to the same new version together, and run `npm install`
    ([Which JOUST version a project uses](/start/install/#which-joust-version-a-project-uses)).
-2. **Add the Aiken engine and the compiler** as dev dependencies: `@julclang/joust-aiken` at exactly that version, and
-   the compiler at the pinned version:
+2. **Add the Aiken engine and the compiler** as dev dependencies: `@julclang/joust-aiken` at exactly that version (a release
+   that has the backend: earlier releases have no engine to install), and the compiler at the pinned version:
 
    ```sh
    V=$(npx joust version | cut -d' ' -f2)

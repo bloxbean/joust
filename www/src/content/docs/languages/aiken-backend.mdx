@@ -226,7 +226,7 @@ written as a plain Java validator (as an `authorized` contract may name) keeps J
 
 {/* known-issue: aiken-wasm-params */}
 On `main`, the npm toolchain's Aiken build stops with an internal error (`JSC0005`) on a contract whose method bodies
-read `params` in a method body or an invariant (declaring them is not enough to trigger it), which the Gradle build builds: build such a contract with
+or invariants read `params` (declaring them is not enough to trigger it). The Gradle build builds such a contract: use
 Gradle for Aiken until that is fixed.
 
 What it refuses, each at build time and naming the cause:
