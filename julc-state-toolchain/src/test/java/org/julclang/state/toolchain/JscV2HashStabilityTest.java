@@ -349,12 +349,14 @@ class JscV2HashStabilityTest {
     // about 1.8x slower than pre21, and 0.1.0-pre24 (default COMPACT) about 2x slower than pre22: this test takes about
     // 13.5 minutes locally (6.6 on pre22; 14.8 on CI) and ran past 20 on CI, so it gets its own limit instead of the
     // 10-minute default.
-    @Test
-    @Timeout(value = 60, unit = TimeUnit.MINUTES)
-    void behaviourNeutralEdits_leaveEveryScriptHash() throws Exception {
+    //
+    // The check runs in HashStabilityPart.PARTS parts (HashStabilityPart<k>Test, julc-state-toolchain's hashTest task, one
+    // test JVM each): part k builds the examples whose index in examples() is k modulo the parts, so the parts together
+    // build every example exactly as one run did.
+    static void behaviourNeutralEdits(int part, int parts) throws Exception {
         var table = new StringBuilder();
         int checked = 0;
-        for (Path f : examples()) {
+        for (Path f : HashStabilityPart.of(examples(), part, parts)) {
             String name = f.getFileName().toString();
             String src = Files.readString(f);
             Built base = build(name, src);

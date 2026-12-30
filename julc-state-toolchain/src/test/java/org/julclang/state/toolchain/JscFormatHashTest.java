@@ -11,9 +11,6 @@ import java.util.Map;
 import java.util.Random;
 import org.julclang.state.dsl.v2.JscFormat;
 import org.julclang.state.dsl.v2.Layouts;
-import java.util.concurrent.TimeUnit;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
 
 /**
  * ADR-0021 r9 §15 F1 (L12) and F2, the script-hash leg: every {@code .jsc} example is built by the toolchain (javac, the
@@ -47,15 +44,24 @@ class JscFormatHashTest {
     // Builds every example contract formatted and in each layout. JuLC 0.1.0-pre24 (default COMPACT) compiles about 2x
     // slower than pre22: about 8 minutes locally (4 on pre22; 8.6 on CI), and it ran past 10 on CI, so it gets its own
     // limit instead of the 10-minute default.
-    @Test
-    @Timeout(value = 40, unit = TimeUnit.MINUTES)
-    void formattingAndLayouts_leaveEveryScriptHash() throws Exception {
+    //
+    // Runs in HashStabilityPart.PARTS parts (HashStabilityPart<k>Test, the hashTest task): part k builds the examples whose
+    // index is k modulo the parts. Every example's layouts are drawn from the one seeded generator in the examples' order,
+    // in every part (drawing is cheap; building is not), so each example gets the layouts one whole run gives it.
+    static void formattingAndLayouts(int part, int parts) throws Exception {
         var libraries = JscV2HashStabilityTest.libraries();
         var formattedLibraries = new LinkedHashMap<String, String>();
         for (var e : libraries.entrySet()) formattedLibraries.put(e.getKey(), format(e.getKey(), e.getValue()));
         var rnd = new Random(20261115);
+        var all = JscV2HashStabilityTest.examples();
+        var mine = HashStabilityPart.of(all, part, parts);
+        var layouts = new java.util.HashMap<Path, String[]>();
+        for (Path f : all) {
+            String src = Files.readString(f);
+            layouts.put(f, new String[]{Layouts.relayout(src, rnd), Layouts.relayout(src, rnd)});
+        }
         int contracts = 0, builds = 0, changed = 0;
-        for (Path f : JscV2HashStabilityTest.examples()) {
+        for (Path f : mine) {
             String name = f.getFileName().toString();
             String src = Files.readString(f);
             var base = JscV2HashStabilityTest.build(name, src, libraries);
@@ -65,7 +71,7 @@ class JscFormatHashTest {
             assertSame(name + " formatted, its libraries formatted", base, JscV2HashStabilityTest.build(name, formatted, formattedLibraries));
             builds += 2;
             for (int i = 0; i < 2; i++) {
-                String layout = Layouts.relayout(src, rnd);
+                String layout = layouts.get(f)[i];
                 assertNotEquals(src, layout, name + ": a layout changed nothing");
                 String again = format(name, layout);
                 assertSame(name + " layout " + i, base, JscV2HashStabilityTest.build(name, layout, libraries));

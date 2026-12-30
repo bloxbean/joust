@@ -132,6 +132,31 @@ tasks.named('test') {
             ':examples:upgrade:classes', ':examples:locker:classes', ':examples:registry:classes'
 }
 
+// The two whole-corpus script-hash checks (JscV2HashStabilityTest's behaviour-neutral edits, JscFormatHashTest's
+// formatting and layouts; about 46 of this module's 67 test minutes on CI) in HashStabilityPart.PARTS parts, one test JVM
+// each, side by side (maxParallelForks): every example is built in exactly one part, as one whole run built it
+// (HashStabilityPartsTest, in test, checks the parts). Part of check. Their builds are independent, so the parts share
+// nothing but the read-only sources.
+def hashParts = 3
+def hashPartClasses = (0..<hashParts).collect { "org.julclang.state.toolchain.HashStabilityPart${it}Test".toString() }
+tasks.named('test', Test) {
+    filter { hashPartClasses.each { excludeTestsMatching it } }
+}
+def hashTest = tasks.register('hashTest', Test) {
+    group = 'verification'
+    description = 'Runs the whole-corpus script-hash checks in parallel parts (HashStabilityPart<k>Test)'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    maxParallelForks = hashParts
+    filter {
+        hashPartClasses.each { includeTestsMatching it }
+        failOnNoMatchingTests = true
+    }
+    fourWayInputs(it)
+    dependsOn tasks.named('test').get().dependsOn
+}
+tasks.named('check') { dependsOn hashTest }
+
 // ADR-0026 M1: the four-way tests of the M1 contracts with the Aiken leg on (AikenLegFourWayTest): examples:dsl-aiken's
 // validators, read from its classes by path, evaluated on every context the validator leg evaluates. Part of check.
 // Without the pinned compiler examples:dsl-aiken is skipped, and so is this task (-Pjoust.aiken.required=true fails).
