@@ -5,13 +5,14 @@
 // refusal of joust.onchain=aiken is build-in-node.mjs (issue #250 V400).
 // #254 C140: the transition programs are the JuLC build's (the image's own joust.build on the same files), and the runtime
 // engine initialises a contract from what phase two attached.
-// Each `--module <label> <synced .jsc dir> <classes dir>` (after the contracts) then builds a whole Aiken module of the
-// Gradle path through the engine, every .jsc file it syncs, as AikenToolchainParityTest and its M3/M4
-// twins do on the JVM: the module's hand-off files and build records (the same set, byte for byte), descriptions, pins and
-// transition programs must be Gradle's. Every feature the JVM Aiken path builds then runs in the engine too (params,
+// Each `--module <label> <synced .jsc dir> <classes dir> <contracts>` (after the contracts; at least one) then builds a whole
+// Aiken module of the Gradle path through the engine, every .jsc file it syncs (exactly <contracts> contracts), as
+// AikenToolchainParityTest and its M3/M4 twins do on the JVM: the module's hand-off files and build records (the same set,
+// byte for byte), each returned script, hash and size (the hand-off's), descriptions, pins and transition programs must be
+// Gradle's. Every feature the JVM Aiken path builds then runs in the engine too (params,
 // reads, owned and keyed objects, purposes, batched intents, maps, libraries), not only the M1 contracts above.
 // Usage: node aiken-in-node.mjs <aiken engine dir> <runtime engine dir> <aiken binary> <dsl .jsc dir> <probe .jsc dir>
-//   <dsl-aiken classes dir> <contract>... [--module <label> <synced .jsc dir> <classes dir>]...
+//   <dsl-aiken classes dir> <contract>... --module <label> <synced .jsc dir> <classes dir> <contracts> [--module ...]...
 
 import { mkdtempSync, readFileSync, readdirSync, rmSync, existsSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,9 +24,13 @@ const argv = process.argv.slice(2);
 const firstModule = argv.indexOf('--module');
 const [engineDir, runtimeDir, binary, dslJsc, probeJsc, classes, ...contracts] = firstModule < 0 ? argv : argv.slice(0, firstModule);
 const modules = [];
-for (let i = firstModule; i >= 0 && i < argv.length; i += 4) {
-  if (argv[i] !== '--module' || i + 3 >= argv.length) throw new Error(`usage: --module <label> <synced .jsc dir> <classes dir> (at ${argv.slice(i)})`);
-  modules.push({ label: argv[i + 1], synced: argv[i + 2], classes: argv[i + 3] });
+// #286 F4: the modules are required (without them only the M1 list above would run, and pass).
+if (firstModule < 0) throw new Error('usage: at least one --module <label> <synced .jsc dir> <classes dir> <contracts>');
+for (let i = firstModule; i < argv.length; i += 5) {
+  if (argv[i] !== '--module' || i + 4 >= argv.length || !/^[1-9][0-9]*$/.test(argv[i + 4])) {
+    throw new Error(`usage: --module <label> <synced .jsc dir> <classes dir> <contracts> (at ${argv.slice(i)})`);
+  }
+  modules.push({ label: argv[i + 1], synced: argv[i + 2], classes: argv[i + 3], count: Number(argv[i + 4]) });
 }
 const PKG = 'org/julclang/state/examples/dsl';
 const started = Date.now();
@@ -256,7 +261,8 @@ const filesUnder = (root, dir = root, out = []) => {
   return out;
 };
 const isLibrary = (text) => /^jsc 1\s+library\s/.test(text);
-for (const { label, synced, classes: gradle } of modules) {
+let moduleContracts = 0;
+for (const { label, synced, classes: gradle, count } of modules) {
   t = Date.now();
   // The .jsc files only: the npm build checks the ABI manifests itself (abiGate), and phase one refuses them.
   const all = {};
@@ -264,8 +270,8 @@ for (const { label, synced, classes: gradle } of modules) {
     all[`${PKG}/${name}`] = readFileSync(join(synced, name), 'utf8');
   }
   const expected = Object.values(all).filter((text) => !isLibrary(text)).length;
-  if (!expected) {
-    fail(`${label}: no .jsc contracts in ${synced}`);
+  if (expected !== count) {
+    fail(`${label}: ${expected} .jsc contracts in ${synced}, ${count} expected`);
     continue;
   }
   const o = phaseOne(all);
@@ -312,6 +318,17 @@ for (const { label, synced, classes: gradle } of modules) {
     const record = existsSync(recordFile) ? JSON.parse(readFileSync(recordFile, 'utf8')) : {};
     if (!c.scriptCborHex) fail(`${label}: ${c.name}: no script after phase two`);
     if (c.scriptHash && record.scriptHash !== c.scriptHash) fail(`${label}: ${c.name}: Gradle's build record names ${record.scriptHash}, the engine built ${c.scriptHash}`);
+    // #286 F4: the returned script, hash and size are the hand-off's (npm writes the returned values to .plutus and the
+    // bundle): a parameterized validator's hash is empty in both.
+    const handOff = join(gradle, 'META-INF', 'plutus', ...c.packageName.split('.'), `${c.validatorName}.plutus.json`);
+    if (!existsSync(handOff)) fail(`${label}: ${c.name}: no hand-off file ${handOff}`);
+    else {
+      const h = JSON.parse(readFileSync(handOff, 'utf8'));
+      if (c.scriptCborHex !== h.cborHex) fail(`${label}: ${c.name}: the returned script is not the hand-off's`);
+      if (c.scriptHash !== h.hash) fail(`${label}: ${c.name}: the returned hash "${c.scriptHash}" is not the hand-off's "${h.hash}"`);
+      if (c.scriptSizeBytes !== h.sizeBytes) fail(`${label}: ${c.name}: the returned size ${c.scriptSizeBytes} is not the hand-off's ${h.sizeBytes}`);
+      if ((h.params !== '') !== (h.hash === '')) fail(`${label}: ${c.name}: the hand-off's hash "${h.hash}" and params "${h.params}" disagree`);
+    }
     const pin = a.sources[`${c.packageName}.${c.validatorName}`.replaceAll('.', '/') + 'Aiken.java'];
     if (!record.scriptHash || !pin?.includes(`SCRIPT_HASH = "${record.scriptHash}";`)) fail(`${label}: ${c.name}: no pin naming ${record.scriptHash}`);
   }
@@ -329,11 +346,15 @@ for (const { label, synced, classes: gradle } of modules) {
       fail(`${label}: ${c.name}: the transition programs differ from the JuLC build's`);
     }
   }
+  moduleContracts += a.result.contracts.length;
   if (failures === before) {
     console.log(`${label}: ${a.result.contracts.length} contracts (${a.result.contracts.map((c) => c.name).join(', ')}), ${handed.length}`
       + ` hand-off files and build records, ${Object.keys(a.sources).length} pins and every description: Gradle's (${Date.now() - t} ms)`);
   }
 }
 
+const expectedContracts = modules.reduce((n, m) => n + m.count, 0);
+if (moduleContracts !== expectedContracts) fail(`the modules built ${moduleContracts} contracts, ${expectedContracts} expected`);
+else console.log(`the modules: ${moduleContracts} contracts through the engine, Gradle's`);
 console.log(failures ? `${failures} failure(s)` : `the Aiken engine builds what Gradle builds, and refuses what it refuses (${Date.now() - started} ms)`);
 process.exit(failures ? 1 : 0);

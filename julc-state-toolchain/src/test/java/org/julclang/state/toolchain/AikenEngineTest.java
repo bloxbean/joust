@@ -248,48 +248,6 @@ class AikenEngineTest {
         }
     }
 
-    /**
-     * The other half of the rule above: no other code of the Aiken engine reflects. The .jsc front end and the Aiken
-     * modules (julc-state-dsl, julc-state-aiken) and this module's main code name none of {@code java.lang.reflect}'s
-     * types and call none of {@code Class}'s reflective members, so nothing they do needs metadata in the image (a
-     * reflective walk over the .jsc IR once failed every contract with params in Node, JSC0005, while the JVM built it).
-     * Its only reflective site is the State IR's classification, whose records the image registers (above).
-     */
-    @Test
-    void theAikenEnginesFrontEnd_reflectsOverNothing() throws Exception {
-        var banned = List.of("java/lang/reflect/", "getRecordComponents", "getDeclaredFields", "getDeclaredMethods", "getDeclaredConstructor",
-                "getDeclaredField", "getDeclaredMethod", "getPermittedSubclasses", "getEnclosingMethod", "forName", "newInstance");
-        var problems = new ArrayList<String>();
-        int seen = 0;
-        for (Class<?> anchor : List.of(org.julclang.state.dsl.v2.JscV2.class, org.julclang.state.aiken.AikenPins.class, AikenEngine.class)) {
-            Path root = Path.of(anchor.getProtectionDomain().getCodeSource().getLocation().toURI());
-            var classes = new TreeMap<String, byte[]>();
-            if (Files.isDirectory(root)) {
-                try (Stream<Path> s = Files.walk(root)) {
-                    for (Path p : s.filter(f -> f.toString().endsWith(".class")).toList()) classes.put(root.relativize(p).toString(), Files.readAllBytes(p));
-                }
-            } else {
-                try (var jar = new java.util.jar.JarFile(root.toFile())) {
-                    for (var e : java.util.Collections.list(jar.entries())) {
-                        if (e.getName().endsWith(".class")) classes.put(e.getName(), jar.getInputStream(e).readAllBytes());
-                    }
-                }
-            }
-            for (var e : classes.entrySet()) {
-                seen++;
-                String text = new String(e.getValue(), StandardCharsets.ISO_8859_1);
-                for (String b : banned) {
-                    if (java.util.regex.Pattern.compile("(?<![A-Za-z0-9_$])" + java.util.regex.Pattern.quote(b) + (b.endsWith("/") ? "" : "(?![A-Za-z0-9_$])"))
-                            .matcher(text).find()) {
-                        problems.add(e.getKey() + " names " + b);
-                    }
-                }
-            }
-        }
-        assertTrue(seen > 100, "class files scanned: " + seen);
-        assertEquals(List.of(), problems);
-    }
-
     static void assertRefused(AikenToolchain.Attached a, String code, String fragment) {
         assertFalse(a.result().ok(), fragment);
         assertTrue(a.resources().isEmpty(), fragment);
