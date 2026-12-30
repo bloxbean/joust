@@ -37,7 +37,7 @@ It checks owner permissions, state changes and closure, and includes a feature a
 
 - [Java and Gradle](https://joust.julc.dev/start/quick-start-java/) covers the native CLI and JVM client.
 - [JSC](https://joust.julc.dev/languages/jsc/) covers the preview language and its ABI manifest.
-- [Node and npm](https://joust.julc.dev/start/quick-start-npm/) covers the CLI, browser app and DevKit.
+- [Node and npm](https://joust.julc.dev/start/quick-start/) covers the CLI, browser app and DevKit.
 - [TypeScript](https://joust.julc.dev/languages/typescript/) explains the generated client types.
 - [Examples](examples/README.md) range from Counter to escrow, token, multisig and upgrade contracts.
 
