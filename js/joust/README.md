@@ -338,6 +338,17 @@ saved. It serves the page (with Vite when the project has it) and, for the page:
 | `/joust/...` | the build (`contracts.json`, clients, deployments) |
 | `/dev/topup` | on a DevKit, funds a page's wallet: `POST { address, ada }` |
 
+A page imports the build through the Vite plugin (`joust()` from `@julclang/joust/vite`), which serves each import of an
+output from one checked snapshot of the build: a client (`build/joust/<Name>.js`) or a JSON output. Any other output
+cannot be imported. A JSON output has a **default export only**, with no named exports for its top-level keys (#254
+C185, C188). Read its members from the default export:
+
+```js
+// Not: import { preamble } from '../build/joust/Counter.json';
+import description from '../build/joust/Counter.json';
+const { preamble } = description;
+```
+
 A DevKit network may name a `start` command in `joust.config.json` (for example `"yaci-devkit up --enable-yaci-store"`)
 for `joust dev` to run when the DevKit is not up.
 

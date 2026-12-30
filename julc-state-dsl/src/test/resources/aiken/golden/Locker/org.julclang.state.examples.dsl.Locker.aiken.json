@@ -1,0 +1,50 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "org.julclang.state.examples.dsl.Locker",
+  "source": "Locker.jsc",
+  "module": "org/julclang/state/examples/dsl/locker",
+  "modules": {"types": "org/julclang/state/examples/dsl/locker/types", "transitions": "org/julclang/state/examples/dsl/locker/transitions"},
+  "files": {"types.ak": "1ea5d69d87e282da1071881fddf63372cb30682ee019a750e0acf6e018614737", "transitions.ak": "c904950615ee588a86d6f70a181cc4d2a953b08e65c3e9716476f4214966a43d"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "Funds": "Funds",
+    "JulcList<Payout>": "List<Payout>",
+    "JulcList<Send>": "List<Send>",
+    "Locker.Outcome": "Outcome",
+    "Locker.Received": "Received",
+    "Locker.State": "State",
+    "MerkleMap": "MerkleMap",
+    "Value": "Value",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "Funds": "joust/funds", "MerkleMap": "joust/bigmap", "Payout": "joust/payout", "Send": "joust/funds", "Value": "joust/value"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "admin", "aiken": "admin", "type": "ByteArray"}, {"name": "tokenPolicy", "aiken": "token_policy", "type": "ByteArray"}, {"name": "tokenName", "aiken": "token_name", "type": "ByteArray"}, {"name": "total", "aiken": "total", "type": "Int"}, {"name": "balances", "aiken": "balances", "type": "MerkleMap"}],
+    "Outcome": [{"name": "state", "aiken": "state", "type": "State"}, {"name": "sends", "aiken": "sends", "type": "List<Send>"}],
+    "Received": [{"name": "state", "aiken": "state", "type": "State"}, {"name": "accepted", "aiken": "accepted", "type": "Value"}]
+  },
+  "params": null,
+  "events": null,
+  "results": {
+    "Outcome": [{"name": "state", "type": "State"}, {"name": "sends", "type": "List<Send>"}],
+    "Received": [{"name": "state", "type": "State"}, {"name": "accepted", "type": "Value"}]
+  },
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "tokenPolicy", "javaType": "byte[]", "aiken": "token_policy", "type": "ByteArray", "role": "arg"}, {"java": "tokenName", "javaType": "byte[]", "aiken": "token_name", "type": "ByteArray", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Locker.State", "type": "State"}},
+    {"method": "lock", "kind": "action", "function": "lock",
+     "params": [{"java": "s__", "javaType": "Locker.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "qty", "javaType": "BigInteger", "aiken": "qty", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}, {"java": "funds", "javaType": "Funds", "aiken": "funds", "type": "Funds", "role": "funds"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "Received", "javaType": "Locker.Received", "type": "Received"}},
+    {"method": "unlock", "kind": "action", "function": "unlock",
+     "params": [{"java": "s__", "javaType": "Locker.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "qty", "javaType": "BigInteger", "aiken": "qty", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}, {"java": "funds", "javaType": "Funds", "aiken": "funds", "type": "Funds", "role": "funds"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "Outcome", "javaType": "Locker.Outcome", "type": "Outcome"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Locker.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ],
+  "invariants": [],
+  "foreign": []
+}

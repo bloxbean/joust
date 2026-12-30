@@ -2,6 +2,7 @@
 // batcher. Each prepared transaction is verified against the description before the wallet signs, as for calls:
 // nothing beyond the operation, the wallet's funds bounded, every datum and redeemer the page's own.
 
+import { deploymentProblems } from './onchain.js';
 import { DEFAULT_LIMITS, ledgerOrder, add, isWalletEnterprise, integrityChecks, scriptBearingChecks } from './verify.js';
 import { parseTx, addressParts } from './ledger.js';
 import { codec as makeCodec, dataEqual } from './data.js';
@@ -190,6 +191,9 @@ function decodeAs(c, def, r, problems, what) {
  * to the wallet's address, naming the call the page asked for with the page's deadline and payment.
  */
 export async function verifyIntent(o) {
+  // ADR-0026 D6 (#230 D64): the description and the deployment are one build, before anything is read.
+  const pairing = deploymentProblems(o.description, o.deployment);
+  if (pairing.length) return { problems: pairing, report: { intent: null } };
   const { description, deployment, txHex, call, wallet, chain } = o;
   const limits = { ...DEFAULT_LIMITS, ...(o.limits ?? {}) };
   const c = makeCodec(description);
@@ -264,6 +268,9 @@ export async function verifyIntent(o) {
 
 /** Verifies a prepared cancel: the wallet's own intent spent with CancelIntent, its token burned, all of it back. */
 export async function verifyCancel(o) {
+  // ADR-0026 D6 (#230 D64): the description and the deployment are one build, before anything is read.
+  const pairing = deploymentProblems(o.description, o.deployment);
+  if (pairing.length) return { problems: pairing, report: {} };
   const { description, deployment, txHex, call, wallet, chain } = o;
   const limits = { ...DEFAULT_LIMITS, ...(o.limits ?? {}) };
   const c = makeCodec(description);
@@ -313,6 +320,9 @@ export async function verifyCancel(o) {
  * The fold itself (each step, refunds, payouts, the final state) is the validator's to check (I24, I25).
  */
 export async function verifyBatch(o) {
+  // ADR-0026 D6 (#230 D64): the description and the deployment are one build, before anything is read.
+  const pairing = deploymentProblems(o.description, o.deployment);
+  if (pairing.length) return { problems: pairing, report: {} };
   const { description, deployment, txHex, call, wallet, chain } = o;
   const limits = { ...DEFAULT_LIMITS, ...(o.limits ?? {}) };
   const c = makeCodec(description);

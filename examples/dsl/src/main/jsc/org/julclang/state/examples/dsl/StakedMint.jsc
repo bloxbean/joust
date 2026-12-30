@@ -1,0 +1,41 @@
+jsc 1
+package org.julclang.state.examples.dsl
+
+import { isRegistration, delegatesOnlyTo } from "std/certs"
+
+// ADR-0026 M3 (#253): stakeSelf beside actions that mint and burn the contract's own tokens. The state sits at the base
+// address staked to its own script, so the mint policy's ByAction arm checks the spent state UTxO at that staked address
+// (effects.by_action with the staked flag set); no other example has both. The admin forges and melts tokens of any name
+// (the instance's own id, a reserved kind, is refused), held by the instance; the council collects the rewards and
+// registers and delegates the stake, as in StakedCounterV1.
+contract StakedMint(stakeSelf, assetSlots = 2) {
+  params { council: List<Key>, quorum: Int, pool: Bytes, payee: Key }
+  state { admin: Key, minted: Int }
+
+  init() payable {
+    return { admin: caller, minted: 0 }
+  }
+
+  // Mints n of `name`, held by the instance.
+  action forge(name: Bytes, n: Int) only admin {
+    require(n > 0, "forge something")
+    mint(name, n)
+    return { ...state, minted: minted + n }
+  }
+
+  // Burns n of `name` from what the instance holds.
+  action melt(name: Bytes, n: Int) only admin {
+    require(n > 0 && n <= minted, "bad amount")
+    burn(name, n)
+    return { ...state, minted: minted - n }
+  }
+
+  withdraw collect(amount: Int) quorum params.council params.quorum {
+    if amount > 0 {
+      send(wallet(params.payee), Value.lovelace(amount))
+    }
+  }
+
+  certify certificate(cert: TxCert) quorum params.council params.quorum =
+    isRegistration(cert) || delegatesOnlyTo(cert, params.pool)
+}

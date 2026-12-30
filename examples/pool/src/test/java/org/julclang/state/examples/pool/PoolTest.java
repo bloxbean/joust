@@ -84,6 +84,47 @@ class PoolTest {
         h.assertRejected(h.createIntent(PoolClient.INTENTS, underObject, ada(5).add(DEPOSIT)), "instance id not 32 bytes");
     }
 
+    /**
+     * ADR-0026 D12 (#253, the intent position of class 2): the intent a mint writes is the redeemer's, checked whole. JuLC's
+     * strict boundary check of the MINT redeemer ({@code Lifecycle}: tag, arity and every field's kind, recursively) refuses
+     * a malformed intent, so no malformed intent datum is ever minted: an unread field of the wrong kind (the deadline, the
+     * refund), a trailing field, an unknown action, an action's argument of the wrong kind.
+     */
+    @Test
+    void createIntent_aMalformedIntent_isRefusedAtTheBoundary() {
+        var ok = h.createIntent(PoolClient.INTENTS, intent(BOB, ada(12), new PoolValidator.BuyIntent(ada(10))), ada(12).add(DEPOSIT));
+        h.assertAccepted(ok);
+        var it = (PlutusData.ConstrData) ((PlutusData.ConstrData) ok.mintRedeemer).fields().get(1);
+        var call = (PlutusData.ConstrData) it.fields().get(5);
+        var malformed = new java.util.LinkedHashMap<String, PlutusData>();
+        malformed.put("the deadline as bytes", with(it, 3, PlutusData.bytes(new byte[] {1})));
+        malformed.put("the refund address as an integer", with(it, 2, PlutusData.integer(1)));
+        malformed.put("a trailing field", new PlutusData.ConstrData(it.tag(), append(it.fields(), PlutusData.integer(0))));
+        malformed.put("an unknown action", with(it, 5, new PlutusData.ConstrData(9, call.fields())));
+        malformed.put("the action's argument as bytes", with(it, 5, with(call, 0, PlutusData.bytes(new byte[] {1}))));
+        malformed.put("an action with a trailing field", with(it, 5, new PlutusData.ConstrData(call.tag(), append(call.fields(), PlutusData.integer(0)))));
+        malformed.forEach((what, bad) -> {
+            var tx = ok.copy();
+            var r = (PlutusData.ConstrData) tx.mintRedeemer;
+            tx.mintRedeemer = with(r, 1, bad);
+            var o = tx.outputs.get(0);
+            tx.outputs.set(0, new TxOut(o.address(), o.value(), new OutputDatum.OutputDatumInline(bad), o.referenceScript()));
+            h.assertRejected(tx, what);
+        });
+    }
+
+    static PlutusData.ConstrData with(PlutusData.ConstrData c, int i, PlutusData v) {
+        var fs = new java.util.ArrayList<>(c.fields());
+        fs.set(i, v);
+        return new PlutusData.ConstrData(c.tag(), fs);
+    }
+
+    static List<PlutusData> append(List<PlutusData> fs, PlutusData v) {
+        var out = new java.util.ArrayList<>(fs);
+        out.add(v);
+        return out;
+    }
+
     // ------------------------------------------------------------------ batches
 
     @Test

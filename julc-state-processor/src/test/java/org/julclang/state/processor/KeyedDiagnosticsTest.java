@@ -378,7 +378,7 @@ class KeyedDiagnosticsTest {
         String sync = client.substring(client.indexOf("public CallResult<C.K> sync("));
         sync = sync.substring(0, sync.indexOf("\n    }\n"));
         assertTrue(sync.contains("new org.julclang.state.runtime.ForeignReads.Ref<>("), sync);
-        assertTrue(sync.contains(".reads(read_o)"), sync);
+        assertTrue(sync.contains(".reads(j$read_o)"), sync);
         assertTrue(!sync.contains(".referenceInputs("), "not a reference input fixed before the first attempt: " + sync);
     }
 }

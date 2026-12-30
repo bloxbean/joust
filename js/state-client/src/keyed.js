@@ -7,6 +7,7 @@
 // bound by the call's Ctx, or be the one input the balance equation determines. What a relink, a retire or a head may
 // add beyond what the script releases is bounded by the page's own allowances, computed from those values.
 
+import { deploymentProblems } from './onchain.js';
 import { blake2b } from '@noble/hashes/blake2.js';
 import { codec as makeCodec, dataEqual } from './data.js';
 import { instanceIdOf } from './tokens.js';
@@ -142,6 +143,9 @@ const TIME_HIGH = 1n << 64n;
  *                           checked), or null; without it, script inputs are bound by Ctx or the balance equation
  */
 export async function verifyKeyed(o) {
+  // ADR-0026 D6 (#230 D49): as verifyPrepared, the description and the deployment are one build first.
+  const pairing = deploymentProblems(o.description, o.deployment);
+  if (pairing.length) return { problems: pairing, report: { outputs: [], next: null, redeemer: null, created: null, keyed: { inputs: [] } } };
   const { description, deployment, txHex, call, wallet, chain } = o;
   const limits = { ...DEFAULT_LIMITS, ...KEYED_LIMITS, ...(o.limits ?? {}) };
   const c = makeCodec(description);

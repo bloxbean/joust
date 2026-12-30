@@ -1,0 +1,44 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "org.julclang.state.examples.dsl.MapInbox",
+  "source": "MapInbox.jsc",
+  "module": "org/julclang/state/examples/dsl/map_inbox",
+  "modules": {"types": "org/julclang/state/examples/dsl/map_inbox/types", "transitions": "org/julclang/state/examples/dsl/map_inbox/transitions"},
+  "files": {"types.ak": "f5832434852be159f10a493f202caa24e4a75c6f20f49e0b9dce4ffb4eeeff33", "transitions.ak": "fbcbdf73f30058e928761cf2856d31e3d9c5d978a23e41ed2873f129f072455d"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "ForeignInstance": "ForeignInstance",
+    "Funds": "Funds",
+    "MapInbox.Config": "Config",
+    "MapInbox.State": "State",
+    "MerkleMap": "MerkleMap",
+    "Oracle.State": "Oracle_State",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "ForeignInstance": "joust/funds", "Funds": "joust/funds", "MerkleMap": "joust/bigmap"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "admin", "aiken": "admin", "type": "ByteArray"}, {"name": "price", "aiken": "price", "type": "Int"}, {"name": "book", "aiken": "book", "type": "MerkleMap"}],
+    "Config": [{"name": "feed", "aiken": "feed", "type": "ForeignInstance"}],
+    "Oracle_State": [{"name": "publisher", "aiken": "publisher", "type": "ByteArray"}, {"name": "price", "aiken": "price", "type": "Int"}, {"name": "updatedAt", "aiken": "updated_at", "type": "Int"}]
+  },
+  "params": {"java": "MapInbox.Config", "type": "Config"},
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "params__", "javaType": "MapInbox.Config", "aiken": "_params", "type": "Config", "role": "params"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "MapInbox.State", "type": "State"}},
+    {"method": "credit", "kind": "action", "function": "credit",
+     "params": [{"java": "s__", "javaType": "MapInbox.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}, {"java": "funds", "javaType": "Funds", "aiken": "funds", "type": "Funds", "role": "funds"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "MapInbox.State", "type": "State"}},
+    {"method": "quote", "kind": "action", "function": "quote",
+     "params": [{"java": "s__", "javaType": "MapInbox.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "params__", "javaType": "MapInbox.Config", "aiken": "_params", "type": "Config", "role": "params"}, {"java": "p", "javaType": "Oracle.State", "aiken": "p", "type": "Oracle_State", "role": "reads", "reads": "feed", "contract": "Oracle"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "MapInbox.State", "type": "State"}}
+  ],
+  "invariants": [],
+  "foreign": [
+    {"contract": "Oracle", "fqcn": "org.julclang.state.examples.dsl.Oracle", "state": "Oracle_State"}
+  ]
+}

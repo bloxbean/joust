@@ -1,0 +1,56 @@
+{
+  "schema": "joust.aiken.binding/3",
+  "contract": "org.julclang.state.examples.dsl.RelayV2",
+  "source": "RelayV2.jsc",
+  "module": "org/julclang/state/examples/dsl/relay_v2",
+  "modules": {"types": "org/julclang/state/examples/dsl/relay_v2/types", "transitions": "org/julclang/state/examples/dsl/relay_v2/transitions"},
+  "files": {"types.ak": "481f02bd8ee01abf5dfb76e37609d68318f5c1bf64a274fde3924297fbb87be0", "transitions.ak": "736203079a0be23ea18749624c03f38664ab5935f5f0e7b70e3ddeb40ce34f25"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "ForeignInstance": "ForeignInstance",
+    "JulcList<Payout>": "List<Payout>",
+    "Oracle.State": "Oracle_State",
+    "RelayV1.State": "RelayV1_State",
+    "RelayV2.Config": "Config",
+    "RelayV2.State": "State",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "ForeignInstance": "joust/funds", "Payout": "joust/payout"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "admin", "aiken": "admin", "type": "ByteArray"}, {"name": "successor", "aiken": "successor", "type": "ByteArray"}, {"name": "count", "aiken": "count", "type": "Int"}],
+    "Config": [{"name": "previous", "aiken": "previous", "type": "ByteArray"}, {"name": "feed", "aiken": "feed", "type": "ForeignInstance"}],
+    "Oracle_State": [{"name": "publisher", "aiken": "publisher", "type": "ByteArray"}, {"name": "price", "aiken": "price", "type": "Int"}, {"name": "updatedAt", "aiken": "updated_at", "type": "Int"}],
+    "RelayV1_State": [{"name": "admin", "aiken": "admin", "type": "ByteArray"}, {"name": "successor", "aiken": "successor", "type": "ByteArray"}, {"name": "count", "aiken": "count", "type": "Int"}]
+  },
+  "params": {"java": "RelayV2.Config", "type": "Config"},
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "params__", "javaType": "RelayV2.Config", "aiken": "params", "type": "Config", "role": "params"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "RelayV2.State", "type": "State"}},
+    {"method": "migrate", "kind": "migrate", "function": "migrate",
+     "params": [{"java": "params__", "javaType": "RelayV2.Config", "aiken": "params", "type": "Config", "role": "params"}, {"java": "old", "javaType": "RelayV1.State", "aiken": "old", "type": "RelayV1_State", "role": "prior", "reads": "previous", "contract": "RelayV1"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "RelayV2.State", "type": "State"}},
+    {"method": "tick", "kind": "action", "function": "tick",
+     "params": [{"java": "s__", "javaType": "RelayV2.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "_ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "RelayV2.State", "type": "State"}},
+    {"method": "peek", "kind": "action", "function": "peek",
+     "params": [{"java": "s__", "javaType": "RelayV2.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "params__", "javaType": "RelayV2.Config", "aiken": "_params", "type": "Config", "role": "params"}, {"java": "latest", "javaType": "Oracle.State", "aiken": "latest", "type": "Oracle_State", "role": "reads", "reads": "feed", "contract": "Oracle"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "RelayV2.State", "type": "State"}},
+    {"method": "setSuccessor", "kind": "action", "function": "set_successor",
+     "params": [{"java": "s__", "javaType": "RelayV2.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "next", "javaType": "byte[]", "aiken": "next", "type": "ByteArray", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "RelayV2.State", "type": "State"}},
+    {"method": "upgrade", "kind": "destroy", "function": "upgrade",
+     "params": [{"java": "s__", "javaType": "RelayV2.State", "aiken": "_state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "_ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ],
+  "invariants": [],
+  "foreign": [
+    {"contract": "Oracle", "fqcn": "org.julclang.state.examples.dsl.Oracle", "state": "Oracle_State"},
+    {"contract": "RelayV1", "fqcn": "org.julclang.state.examples.dsl.RelayV1", "state": "RelayV1_State"}
+  ],
+  "owned": []
+}

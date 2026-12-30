@@ -10,6 +10,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build } from '../build.js';
 import { attach } from '../dev.js';
+import { playgroundRefusal } from '../config.js';
 import { pageFiles } from './page.js';
 import { gradleBuild, gradleSource, isGradleProject, readSpecBytes, runGradle } from './gradle.js';
 
@@ -38,6 +39,9 @@ export function devkitOptions(config, net) {
 export async function playground({ config, root = process.cwd(), mode = 'offline', networkName, port, acceptAbi = false,
   acceptLock = false, open = true, log = console.log } = {}) {
   if (mode !== 'offline' && mode !== 'devkit') throw new Error(`joust playground: no mode ${mode} (offline or devkit)`);
+  // ADR-0026 Q5: an "onchain": "aiken" project is refused before anything is attached or built.
+  const refusal = playgroundRefusal(config);
+  if (refusal) throw new Error(`joust playground: ${refusal}`);
   if (mode === 'offline' && networkName) throw new Error('joust playground: --network needs --mode devkit (offline uses no network)');
   const net = mode === 'devkit' ? await devkitNetwork(config, networkName, log) : null;
   if (isGradleProject(root)) return gradlePlayground({ root, config, port, acceptAbi, acceptLock, open, log, mode, net });

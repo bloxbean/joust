@@ -1,0 +1,806 @@
+{
+  "preamble": {
+    "title": "org.julclang.state.examples.dsl.Bank",
+    "description": "JOUST contract Bank (ADR-0013 D3)",
+    "version": "0.0.0",
+    "plutusVersion": "v3",
+    "compiler": {
+      "name": "joust"
+    }
+  },
+  "validators": [
+    {
+      "title": "BankValidator.mint",
+      "redeemer": {
+        "title": "redeemer",
+        "schema": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.BankValidator.Lifecycle"
+        }
+      }
+    },
+    {
+      "title": "BankValidator.spend",
+      "datum": {
+        "title": "datum",
+        "schema": {
+          "title": "Datum",
+          "description": "The state (instance tokens) or an owned object's Holding (0x4f tokens)",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/org.julclang.state.examples.dsl.Bank.State"
+            },
+            {
+              "$ref": "#/definitions/org.julclang.state.examples.dsl.BankValidator.Holding"
+            }
+          ]
+        }
+      },
+      "redeemer": {
+        "title": "redeemer",
+        "schema": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.BankValidator.Calls"
+        }
+      }
+    }
+  ],
+  "x-joust": {
+    "version": 2,
+    "contract": "Bank",
+    "package": "org.julclang.state.examples.dsl",
+    "validator": "BankValidator",
+    "client": "BankClient",
+    "state": {
+      "$ref": "#/definitions/org.julclang.state.examples.dsl.Bank.State"
+    },
+    "stakeSelf": false,
+    "minAda": 2300000,
+    "maxDatumBytes": 160,
+    "assetAware": false,
+    "owned": [
+      {
+        "type": "org.julclang.state.examples.dsl.Bank.Account",
+        "simple": "Account",
+        "lookup": "account",
+        "holding": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.BankValidator.Holding"
+        },
+        "tag": 0,
+        "multi": false
+      }
+    ],
+    "creations": [
+      {
+        "name": "init",
+        "kind": "init",
+        "redeemer": {
+          "purpose": "mint",
+          "constructor": "CreateInstance",
+          "index": 0
+        },
+        "args": [
+          {
+            "name": "withdrawLimit",
+            "type": "BigInteger",
+            "schema": {
+              "dataType": "integer"
+            }
+          }
+        ],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "needsService": false,
+        "recipe": {
+          "transition": "init",
+          "redeemerFields": [
+            "seed",
+            "withdrawLimit",
+            "ctx"
+          ],
+          "target": "org.julclang.state.examples.dsl.Bank.State",
+          "shared": false,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "withdrawLimit"
+          ],
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "open",
+        "kind": "ownedInit",
+        "redeemer": {
+          "purpose": "mint",
+          "constructor": "Open",
+          "index": 2
+        },
+        "args": [],
+        "ctx": true,
+        "payable": true,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Bank.Account",
+        "needsService": false,
+        "recipe": {
+          "transition": "open",
+          "redeemerFields": [
+            "seed",
+            "instance",
+            "ctx"
+          ],
+          "target": "org.julclang.state.examples.dsl.Bank.Account",
+          "shared": true,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [],
+          "stepEvents": false
+        }
+      }
+    ],
+    "actions": [
+      {
+        "name": "setPaused",
+        "kind": "action",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "SetPaused",
+          "index": 0
+        },
+        "fields": [
+          "pause"
+        ],
+        "args": [
+          {
+            "name": "pause",
+            "type": "boolean",
+            "schema": {
+              "title": "Bool",
+              "anyOf": [
+                {
+                  "title": "False",
+                  "dataType": "constructor",
+                  "index": 0,
+                  "fields": []
+                },
+                {
+                  "title": "True",
+                  "dataType": "constructor",
+                  "index": 1,
+                  "fields": []
+                }
+              ]
+            }
+          }
+        ],
+        "ctx": false,
+        "payable": false,
+        "takesAssets": false,
+        "policies": {
+          "signedBy": [
+            "admin"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": false,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "setPaused",
+          "redeemerFields": [
+            "pause"
+          ],
+          "target": "org.julclang.state.examples.dsl.Bank.State",
+          "shared": false,
+          "signers": [
+            {
+              "field": "admin",
+              "index": 0
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "pause"
+          ],
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "setLimit",
+        "kind": "action",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "SetLimit",
+          "index": 1
+        },
+        "fields": [
+          "limit"
+        ],
+        "args": [
+          {
+            "name": "limit",
+            "type": "BigInteger",
+            "schema": {
+              "dataType": "integer"
+            }
+          }
+        ],
+        "ctx": false,
+        "payable": false,
+        "takesAssets": false,
+        "policies": {
+          "signedBy": [
+            "admin"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": false,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "setLimit",
+          "redeemerFields": [
+            "limit"
+          ],
+          "target": "org.julclang.state.examples.dsl.Bank.State",
+          "shared": false,
+          "signers": [
+            {
+              "field": "admin",
+              "index": 0
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "limit"
+          ],
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "deposit",
+        "kind": "ownedAction",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Deposit",
+          "index": 2
+        },
+        "fields": [
+          "ctx"
+        ],
+        "args": [],
+        "ctx": true,
+        "payable": true,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Bank.Account",
+        "policies": {
+          "signedBy": [
+            "owner"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": false,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "deposit",
+          "redeemerFields": [
+            "ctx"
+          ],
+          "target": "org.julclang.state.examples.dsl.Bank.Account",
+          "shared": false,
+          "signers": [
+            {
+              "field": "owner",
+              "index": 0
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [],
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "withdraw",
+        "kind": "ownedAction",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Withdraw",
+          "index": 3
+        },
+        "fields": [
+          "amount",
+          "ctx"
+        ],
+        "args": [
+          {
+            "name": "amount",
+            "type": "BigInteger",
+            "schema": {
+              "dataType": "integer"
+            }
+          }
+        ],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Bank.Account",
+        "policies": {
+          "signedBy": [
+            "owner"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": true,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": true,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "withdraw",
+          "redeemerFields": [
+            "amount",
+            "ctx"
+          ],
+          "target": "org.julclang.state.examples.dsl.Bank.Account",
+          "shared": true,
+          "signers": [
+            {
+              "field": "owner",
+              "index": 0
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "amount"
+          ],
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "close",
+        "kind": "ownedDestroy",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Close",
+          "index": 4
+        },
+        "fields": [
+          "ctx"
+        ],
+        "args": [],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Bank.Account",
+        "policies": {
+          "signedBy": [
+            "owner"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": false,
+          "payouts": true,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "close",
+          "redeemerFields": [
+            "ctx"
+          ],
+          "burn": {
+            "constructor": "BurnInstance",
+            "index": 1
+          },
+          "target": "org.julclang.state.examples.dsl.Bank.Account",
+          "shared": false,
+          "signers": [
+            {
+              "field": "owner",
+              "index": 0
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [],
+          "stepEvents": false
+        }
+      }
+    ],
+    "views": [
+      {
+        "name": "paused",
+        "returns": {
+          "title": "Bool",
+          "anyOf": [
+            {
+              "title": "False",
+              "dataType": "constructor",
+              "index": 0,
+              "fields": []
+            },
+            {
+              "title": "True",
+              "dataType": "constructor",
+              "index": 1,
+              "fields": []
+            }
+          ]
+        },
+        "args": []
+      }
+    ],
+    "tokens": {
+      "instance": "blake2b_256(seed txId ++ I2OSP(seed index, 2)), 32 bytes",
+      "object": "0x4f ++ blake2b_224(seed txId ++ I2OSP(seed index, 2)), 29 bytes",
+      "intent": "0x49 ++ blake2b_224(seed txId ++ I2OSP(seed index, 2)), 29 bytes"
+    },
+    "encoding": {
+      "canonicalMaps": true,
+      "note": "inline datums are canonical CBOR: map keys sorted (SortedMaps); records are constructor 0",
+      "json": {
+        "integer": "a decimal string (or a safe JavaScript integer)",
+        "bytes": "lowercase hex",
+        "constructor": "an object by field title; a sum type adds \"$variant\" (its constructor title)",
+        "Bool": "true or false",
+        "Optional": "null for None, else the value",
+        "list": "an array",
+        "map": "an array of [key, value] pairs, in canonical key order",
+        "Data": "hex CBOR of any Plutus data"
+      }
+    }
+  },
+  "definitions": {
+    "org.julclang.state.api.Ctx": {
+      "title": "Ctx",
+      "anyOf": [
+        {
+          "title": "Ctx",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "caller",
+              "dataType": "bytes"
+            },
+            {
+              "title": "received",
+              "dataType": "integer"
+            },
+            {
+              "title": "balance",
+              "dataType": "integer"
+            },
+            {
+              "title": "validFrom",
+              "dataType": "integer"
+            },
+            {
+              "title": "validTo",
+              "dataType": "integer"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.BankValidator.Calls": {
+      "title": "Calls",
+      "anyOf": [
+        {
+          "title": "SetPaused",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "pause",
+              "anyOf": [
+                {
+                  "title": "False",
+                  "dataType": "constructor",
+                  "index": 0,
+                  "fields": []
+                },
+                {
+                  "title": "True",
+                  "dataType": "constructor",
+                  "index": 1,
+                  "fields": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "SetLimit",
+          "dataType": "constructor",
+          "index": 1,
+          "fields": [
+            {
+              "title": "limit",
+              "dataType": "integer"
+            }
+          ]
+        },
+        {
+          "title": "Deposit",
+          "dataType": "constructor",
+          "index": 2,
+          "fields": [
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        },
+        {
+          "title": "Withdraw",
+          "dataType": "constructor",
+          "index": 3,
+          "fields": [
+            {
+              "title": "amount",
+              "dataType": "integer"
+            },
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        },
+        {
+          "title": "Close",
+          "dataType": "constructor",
+          "index": 4,
+          "fields": [
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.ledger.TxOutRef": {
+      "title": "TxOutRef",
+      "anyOf": [
+        {
+          "title": "TxOutRef",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "txId",
+              "dataType": "bytes"
+            },
+            {
+              "title": "index",
+              "dataType": "integer"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.BankValidator.Lifecycle": {
+      "title": "Lifecycle",
+      "anyOf": [
+        {
+          "title": "CreateInstance",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "seed",
+              "$ref": "#/definitions/org.julclang.ledger.TxOutRef"
+            },
+            {
+              "title": "withdrawLimit",
+              "dataType": "integer"
+            },
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        },
+        {
+          "title": "BurnInstance",
+          "dataType": "constructor",
+          "index": 1,
+          "fields": []
+        },
+        {
+          "title": "Open",
+          "dataType": "constructor",
+          "index": 2,
+          "fields": [
+            {
+              "title": "seed",
+              "$ref": "#/definitions/org.julclang.ledger.TxOutRef"
+            },
+            {
+              "title": "instance",
+              "dataType": "bytes"
+            },
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.Bank.State": {
+      "title": "State",
+      "anyOf": [
+        {
+          "title": "State",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "admin",
+              "dataType": "bytes"
+            },
+            {
+              "title": "paused",
+              "anyOf": [
+                {
+                  "title": "False",
+                  "dataType": "constructor",
+                  "index": 0,
+                  "fields": []
+                },
+                {
+                  "title": "True",
+                  "dataType": "constructor",
+                  "index": 1,
+                  "fields": []
+                }
+              ]
+            },
+            {
+              "title": "withdrawLimit",
+              "dataType": "integer"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.Bank.Account": {
+      "title": "Account",
+      "anyOf": [
+        {
+          "title": "Account",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "owner",
+              "dataType": "bytes"
+            },
+            {
+              "title": "saved",
+              "dataType": "integer"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.BankValidator.Holding": {
+      "title": "Holding",
+      "anyOf": [
+        {
+          "title": "Holding",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "instance",
+              "dataType": "bytes"
+            },
+            {
+              "title": "value",
+              "$ref": "#/definitions/org.julclang.state.examples.dsl.Bank.Account"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

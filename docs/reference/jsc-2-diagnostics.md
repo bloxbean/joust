@@ -568,6 +568,21 @@ a withdraw handler beside keyed types, as the processor does.
 `withdraw`, `certify`, `vote`, `propose` and `migrate` are not reserved: each is a word only where a member starts (an
 action may be called `withdraw`), and `from` and `to` only after `init migrate` and `migrates`.
 
+## The Aiken on-chain backend (ADR-0026 §7)
+
+A build with `onchain = aiken` (`generateJsc --onchain aiken`) lowers each `.jsc` contract twice: to Java, as always,
+and to Aiken. A contract the Aiken backend cannot build fails the build with one of these codes; it is never built with
+JuLC instead (I7). JSC1400–JSC1419 are reserved for the backend.
+
+| Code | Severity | Message | Raised by |
+|---|---|---|---|
+| JSC1400 | error | … is not supported by the Aiken backend yet (ADR-0026 M…); build with onchain = julc / … not supported by the Aiken backend yet (…; rename …); or build with onchain = julc / expMod is not supported by the Aiken backend: Aiken v1.1.23 has no ExpModInteger builtin, and a loop cannot match its cost; build with onchain = julc / the Aiken script of … is … bytes as deployed (before its params are applied), over the runtime's 15000-byte reference-script limit … | AikenGate; AikenContracts.deployable (both build paths, at attach) |
+| JSC1401 | error | the Aiken compiler is missing, not configured, or not the pinned version (v1.1.23): install it with aikup, or npm i -D @aiken-lang/aiken@1.1.23 | the processor, the toolchain (ADR-0026 D5) |
+| JSC1402 | error | … cannot be built by the Aiken backend: a java: library's Java body has no Aiken twin (ADR-0026 D8); build with onchain = julc | AikenGate |
+| JSC1403 | error | the vendored Aiken stdlib does not match its pinned tree hash | the processor, the toolchain (ADR-0026 D5) |
+| JSC1404 | error | the generated Aiken of … does not compile (or has a warning): … (an internal error of the Aiken backend: please report it) | the processor, the toolchain (ADR-0026 D5) |
+| JSC1405 | error | the Aiken binding file of … is missing, stale (its hash differs from the generated Java's marker), or belongs to no marked contract | the processor (ADR-0026 D3a) |
+
 ## Retired codes (ADR-0018 r26)
 
 JSC1101 to JSC1110 (`joust migrate`'s refusals) and JSC9006 (the v1 deprecation warning) went with `.jsc` v1 and its
@@ -591,4 +606,4 @@ migration; JSC0112 (a file without the header) went when the header became optio
 | JSC9013 | warning | the keyed action … is authorized by someone other than the retiring exit's signer: that party can spend the … every block and delay its owner's exit (ADR-0016 §2) | Checker (M3b) |
 | JSC9014 | warning | … sets …, the successor a migration moves the instance into: whoever may call it can change the successor until the migration, after users relied on it (ADR-0011 D4); to fix it once, require it unset: require(… == #, "the successor is set once"); and check the new successor is a 28-byte policy (require(length(next) == 28, …)), or a set-once successor of another length can never migrate | Checker (M3c) |
 | JSC9016 | warning | every escape hatch of … (…) needs the deployment's parties (authorized or quorum over params): they can keep every object closed, as a deadline could (#101 S3); give the owner a hatch of their own (owned destroy ….m() only owner { … }), or accept that the deployment's parties hold the objects. A plain type's hatch (JSC1209) needs no instance and no deadline but may name who closes it; a keyed type's needs nobody else (JSC1245) | Checker (M3 final pass, design MD5) |
-| JSC9015 | warning | …: the script is … bytes (before its params are applied), over the runtime's 15000-byte reference-script limit: it builds, but it can never be deployed (a reference script must fit a 16 KB transaction); split the contract or drop a feature | JscMain --check-abi (Gradle's checkJscAbi), the toolchain (M3 final pass) |
+| JSC9015 | warning | …: the script is … bytes (before its params are applied), over the runtime's 15000-byte reference-script limit: it builds, but it can never be deployed (a reference script must fit a 16 KB transaction); split the contract or drop a feature. Also a traced Aiken build over that limit (…: the traced Aiken script is … bytes as deployed …; a default build of this size is refused (JSC1400)) | JscMain --check-abi (Gradle's checkJscAbi), the toolchain (M3 final pass); AikenContracts (a traced Aiken build, both build paths) |

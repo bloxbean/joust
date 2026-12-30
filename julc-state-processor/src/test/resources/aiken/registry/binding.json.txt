@@ -1,0 +1,513 @@
+{
+ "schema": "joust.aiken.binding/3",
+ "contract": "t.aiken.Registry",
+ "source": "Registry.jsc",
+ "module": "t/aiken/registry",
+ "modules": {
+  "types": "t/aiken/registry/types",
+  "transitions": "t/aiken/registry/transitions"
+ },
+ "files": {
+  "types.ak": "@TYPES@",
+  "transitions.ak": "@TRANSITIONS@"
+ },
+ "types": {
+  "BigInteger": "Int",
+  "boolean": "Bool",
+  "byte[]": "ByteArray",
+  "JulcList<byte[]>": "List<ByteArray>",
+  "Registry.State": "State",
+  "Registry.Ballot": "Ballot",
+  "Registry.Entry": "Entry",
+  "Registry.Withdrawal": "Withdrawal",
+  "Ctx": "Ctx",
+  "JulcList<Payout>": "List<Payout>"
+ },
+ "variants": [],
+ "fields": {
+  "State": [
+   {
+    "name": "admin",
+    "aiken": "admin",
+    "type": "ByteArray"
+   },
+   {
+    "name": "open",
+    "aiken": "open",
+    "type": "Bool"
+   }
+  ],
+  "Ballot": [
+   {
+    "name": "voter",
+    "aiken": "voter",
+    "type": "ByteArray"
+   },
+   {
+    "name": "choice",
+    "aiken": "choice",
+    "type": "Int"
+   }
+  ],
+  "Entry": [
+   {
+    "name": "name",
+    "aiken": "name",
+    "type": "ByteArray"
+   },
+   {
+    "name": "owner",
+    "aiken": "owner",
+    "type": "ByteArray"
+   },
+   {
+    "name": "stake",
+    "aiken": "stake",
+    "type": "Int"
+   },
+   {
+    "name": "tier",
+    "aiken": "tier",
+    "type": "Int"
+   },
+   {
+    "name": "guardians",
+    "aiken": "guardians",
+    "type": "List<ByteArray>"
+   },
+   {
+    "name": "needed",
+    "aiken": "needed",
+    "type": "Int"
+   }
+  ]
+ },
+ "typeModules": {
+  "Ctx": "joust/context",
+  "Payout": "joust/payout"
+ },
+ "params": null,
+ "events": null,
+ "results": {
+  "Withdrawal": [
+   {
+    "name": "state",
+    "type": "Entry"
+   },
+   {
+    "name": "payouts",
+    "type": "List<Payout>"
+   }
+  ]
+ },
+ "invariants": [
+  {
+   "name": "tierInRange",
+   "function": "invariant__tier_in_range",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Registry.Entry",
+     "aiken": "s__",
+     "type": "Entry",
+     "role": "state"
+    }
+   ],
+   "owned": "Entry"
+  }
+ ],
+ "foreign": [],
+ "owned": [
+  {
+   "java": "Registry.Ballot",
+   "type": "Ballot"
+  },
+  {
+   "java": "Registry.Entry",
+   "type": "Entry"
+  }
+ ],
+ "methods": [
+  {
+   "method": "init",
+   "kind": "init",
+   "function": "init",
+   "params": [
+    {
+     "java": "ctx",
+     "javaType": "Ctx",
+     "aiken": "ctx",
+     "type": "Ctx",
+     "role": "ctx"
+    }
+   ],
+   "hasCtx": true,
+   "returns": {
+    "kind": "state",
+    "javaType": "Registry.State",
+    "type": "State"
+   }
+  },
+  {
+   "method": "setOpen",
+   "kind": "action",
+   "function": "set_open",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Registry.State",
+     "aiken": "s__",
+     "type": "State",
+     "role": "state"
+    },
+    {
+     "java": "open",
+     "javaType": "boolean",
+     "aiken": "open",
+     "type": "Bool",
+     "role": "arg"
+    }
+   ],
+   "hasCtx": false,
+   "returns": {
+    "kind": "state",
+    "javaType": "Registry.State",
+    "type": "State"
+   }
+  },
+  {
+   "method": "cast",
+   "kind": "ownedInit",
+   "function": "cast",
+   "params": [
+    {
+     "java": "s",
+     "javaType": "Registry.State",
+     "aiken": "s",
+     "type": "State",
+     "role": "shared"
+    },
+    {
+     "java": "voter",
+     "javaType": "byte[]",
+     "aiken": "voter",
+     "type": "ByteArray",
+     "role": "arg"
+    },
+    {
+     "java": "choice",
+     "javaType": "BigInteger",
+     "aiken": "choice",
+     "type": "Int",
+     "role": "arg"
+    },
+    {
+     "java": "ctx",
+     "javaType": "Ctx",
+     "aiken": "_ctx",
+     "type": "Ctx",
+     "role": "ctx"
+    }
+   ],
+   "hasCtx": true,
+   "returns": {
+    "kind": "state",
+    "javaType": "Registry.Ballot",
+    "type": "Ballot"
+   }
+  },
+  {
+   "method": "change",
+   "kind": "ownedAction",
+   "function": "change",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Registry.Ballot",
+     "aiken": "s__",
+     "type": "Ballot",
+     "role": "state"
+    },
+    {
+     "java": "choice",
+     "javaType": "BigInteger",
+     "aiken": "choice",
+     "type": "Int",
+     "role": "arg"
+    }
+   ],
+   "hasCtx": false,
+   "returns": {
+    "kind": "state",
+    "javaType": "Registry.Ballot",
+    "type": "Ballot"
+   }
+  },
+  {
+   "method": "leave",
+   "kind": "ownedDestroy",
+   "function": "leave",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Registry.Ballot",
+     "aiken": "s__",
+     "type": "Ballot",
+     "role": "state"
+    },
+    {
+     "java": "ctx",
+     "javaType": "Ctx",
+     "aiken": "ctx",
+     "type": "Ctx",
+     "role": "ctx"
+    }
+   ],
+   "hasCtx": true,
+   "returns": {
+    "kind": "payouts",
+    "javaType": "JulcList<Payout>",
+    "type": "List<Payout>"
+   }
+  },
+  {
+   "method": "claim",
+   "kind": "ownedInit",
+   "function": "claim",
+   "params": [
+    {
+     "java": "name",
+     "javaType": "byte[]",
+     "aiken": "name",
+     "type": "ByteArray",
+     "role": "arg"
+    },
+    {
+     "java": "tier",
+     "javaType": "BigInteger",
+     "aiken": "tier",
+     "type": "Int",
+     "role": "arg"
+    },
+    {
+     "java": "guardians",
+     "javaType": "JulcList<byte[]>",
+     "aiken": "guardians",
+     "type": "List<ByteArray>",
+     "role": "arg"
+    },
+    {
+     "java": "needed",
+     "javaType": "BigInteger",
+     "aiken": "needed",
+     "type": "Int",
+     "role": "arg"
+    },
+    {
+     "java": "ctx",
+     "javaType": "Ctx",
+     "aiken": "ctx",
+     "type": "Ctx",
+     "role": "ctx"
+    }
+   ],
+   "hasCtx": true,
+   "returns": {
+    "kind": "state",
+    "javaType": "Registry.Entry",
+    "type": "Entry"
+   }
+  },
+  {
+   "method": "grant",
+   "kind": "ownedInit",
+   "function": "grant",
+   "params": [
+    {
+     "java": "s",
+     "javaType": "Registry.State",
+     "aiken": "s",
+     "type": "State",
+     "role": "shared"
+    },
+    {
+     "java": "name",
+     "javaType": "byte[]",
+     "aiken": "name",
+     "type": "ByteArray",
+     "role": "arg"
+    },
+    {
+     "java": "owner",
+     "javaType": "byte[]",
+     "aiken": "owner",
+     "type": "ByteArray",
+     "role": "arg"
+    },
+    {
+     "java": "ctx",
+     "javaType": "Ctx",
+     "aiken": "ctx",
+     "type": "Ctx",
+     "role": "ctx"
+    }
+   ],
+   "hasCtx": true,
+   "returns": {
+    "kind": "state",
+    "javaType": "Registry.Entry",
+    "type": "Entry"
+   }
+  },
+  {
+   "method": "upgrade",
+   "kind": "ownedAction",
+   "function": "upgrade",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Registry.Entry",
+     "aiken": "s__",
+     "type": "Entry",
+     "role": "state"
+    },
+    {
+     "java": "tier",
+     "javaType": "BigInteger",
+     "aiken": "tier",
+     "type": "Int",
+     "role": "arg"
+    },
+    {
+     "java": "ctx",
+     "javaType": "Ctx",
+     "aiken": "ctx",
+     "type": "Ctx",
+     "role": "ctx"
+    }
+   ],
+   "hasCtx": true,
+   "returns": {
+    "kind": "state",
+    "javaType": "Registry.Entry",
+    "type": "Entry"
+   }
+  },
+  {
+   "method": "withdraw",
+   "kind": "ownedAction",
+   "function": "withdraw",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Registry.Entry",
+     "aiken": "s__",
+     "type": "Entry",
+     "role": "state"
+    },
+    {
+     "java": "amount",
+     "javaType": "BigInteger",
+     "aiken": "amount",
+     "type": "Int",
+     "role": "arg"
+    },
+    {
+     "java": "ctx",
+     "javaType": "Ctx",
+     "aiken": "_ctx",
+     "type": "Ctx",
+     "role": "ctx"
+    }
+   ],
+   "hasCtx": true,
+   "returns": {
+    "kind": "record",
+    "javaType": "Registry.Withdrawal",
+    "type": "Withdrawal",
+    "record": "Withdrawal"
+   }
+  },
+  {
+   "method": "recover",
+   "kind": "ownedAction",
+   "function": "recover",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Registry.Entry",
+     "aiken": "s__",
+     "type": "Entry",
+     "role": "state"
+    },
+    {
+     "java": "newOwner",
+     "javaType": "byte[]",
+     "aiken": "new_owner",
+     "type": "ByteArray",
+     "role": "arg"
+    }
+   ],
+   "hasCtx": false,
+   "returns": {
+    "kind": "state",
+    "javaType": "Registry.Entry",
+    "type": "Entry"
+   }
+  },
+  {
+   "method": "release",
+   "kind": "ownedDestroy",
+   "function": "release",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Registry.Entry",
+     "aiken": "s__",
+     "type": "Entry",
+     "role": "state"
+    },
+    {
+     "java": "ctx",
+     "javaType": "Ctx",
+     "aiken": "ctx",
+     "type": "Ctx",
+     "role": "ctx"
+    }
+   ],
+   "hasCtx": true,
+   "returns": {
+    "kind": "payouts",
+    "javaType": "JulcList<Payout>",
+    "type": "List<Payout>"
+   }
+  },
+  {
+   "method": "retire",
+   "kind": "ownedDestroy",
+   "function": "retire",
+   "params": [
+    {
+     "java": "s__",
+     "javaType": "Registry.Entry",
+     "aiken": "s__",
+     "type": "Entry",
+     "role": "state"
+    },
+    {
+     "java": "ctx",
+     "javaType": "Ctx",
+     "aiken": "ctx",
+     "type": "Ctx",
+     "role": "ctx"
+    }
+   ],
+   "hasCtx": true,
+   "returns": {
+    "kind": "payouts",
+    "javaType": "JulcList<Payout>",
+    "type": "List<Payout>"
+   }
+  }
+ ]
+}

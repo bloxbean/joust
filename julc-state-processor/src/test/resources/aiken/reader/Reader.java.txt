@@ -1,0 +1,40 @@
+package t.aiken;
+
+import java.math.BigInteger;
+import org.julclang.state.api.Action;
+import org.julclang.state.api.ForeignInstance;
+import org.julclang.state.api.Init;
+import org.julclang.state.api.Params;
+import org.julclang.state.api.Reads;
+import org.julclang.state.api.Require;
+import org.julclang.state.api.StateContract;
+import t.aiken.Feed;
+
+/**
+ * Test fixture (ADR-0026 M2, ADR-0011 D2): StashReader's and Kiosk's shape. Reads another contract's instance (Feed)
+ * from a reference input, named by a params field (the trusted script is fixed at deploy); a ForeignInstance in the
+ * state too (on the wire).
+ */
+@StateContract
+public class Reader {
+    public record State(BigInteger last, ForeignInstance source) {}
+
+    @Params
+    public record Config(ForeignInstance feed) {}
+
+    @Init
+    public static State init(Config params__, ForeignInstance source) {
+        return new State(BigInteger.ZERO, source);
+    }
+
+    @Action
+    public static State peek(State s__, Config params__, @Reads("params.feed") Feed.State got) {
+        Require.that(got.price().compareTo(BigInteger.ZERO) > 0, "a positive price");
+        return new State(got.price(), s__.source());
+    }
+
+    @Action
+    public static State copy(State s__, Config params__, @Reads("params.feed") Feed.State got, BigInteger bump) {
+        return new State(got.price().add(bump), s__.source());
+    }
+}

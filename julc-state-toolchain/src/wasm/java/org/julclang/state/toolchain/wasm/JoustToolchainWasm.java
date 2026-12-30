@@ -103,6 +103,12 @@ public final class JoustToolchainWasm {
 
     public static void main(String[] args) {
         var api = new ApiRegistry();
+        register(api);
+        JsApi.install(api, new EngineInfo("joustToolchain", "joust-toolchain", VERSION, List.of("vm", "debug", "joust", "lang")));
+    }
+
+    /** The engine's entries (the Node-only Aiken engine, JoustToolchainAikenWasm, registers them too, then its own). */
+    static void register(ApiRegistry api) {
         new VmApi().register(api);
         api.add("joust.build", BuildRequest.class, JoustToolchainWasm::build);
         api.add("joust.run", RunRequest.class, JoustToolchainWasm::run);
@@ -119,7 +125,6 @@ public final class JoustToolchainWasm {
         api.add("lang.javaLibraries", JavaLibrariesRequest.class, JoustToolchainWasm::javaLibraries);
         // M5d (ADR-0021 r9 §15): the formatter (JscLang.formatJson: the text, or the first error and no text).
         api.add("lang.format", FormatRequest.class, JoustToolchainWasm::format);
-        JsApi.install(api, new EngineInfo("joustToolchain", "joust-toolchain", VERSION, List.of("vm", "debug", "joust", "lang")));
     }
 
     static ServiceResult<JsonResult> std(StdRequest request) {
@@ -218,7 +223,12 @@ public final class JoustToolchainWasm {
                 request.options() == null ? Map.of() : request.options(),
                 request.javaLibraries() == null ? Map.of() : request.javaLibraries(),
                 request.packages() == null ? Map.of() : request.packages());
-        return ServiceResult.ok(new BuildResult(r.ok(),
+        return ServiceResult.ok(result(r));
+    }
+
+    /** A toolchain result as the engine returns it. */
+    static BuildResult result(Toolchain.Result r) {
+        return new BuildResult(r.ok(),
                 r.contracts().stream().map(c -> new Contract(c.name(), c.packageName(), c.validatorName(), c.validatorSource(),
                         c.scriptCborHex(), c.scriptHash(), c.scriptSizeBytes(), c.descriptionJson(), c.transitionsSource(),
                         c.transitions(), c.manifestJson())).toList(),
@@ -230,6 +240,6 @@ public final class JoustToolchainWasm {
                         g.libraries().stream().map(u -> new Library(u.kind(), u.name(), u.sha256(), u.external())).toList())).toList(),
                 VERSION, JULC_VERSION,
                 // Review r2 (#82 C7): the Java libraries hand-written Java contracts import, which joust.lock pins too.
-                r.libraries().stream().map(u -> new Library(u.kind(), u.name(), u.sha256(), u.external())).toList()));
+                r.libraries().stream().map(u -> new Library(u.kind(), u.name(), u.sha256(), u.external())).toList());
     }
 }

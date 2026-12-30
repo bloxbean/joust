@@ -15,22 +15,27 @@ if ! curl -sf -o /dev/null "$REG-/ping"; then
   curl -sf -o /dev/null "$REG-/ping" || { echo "verdaccio did not start; see build/verdaccio/verdaccio.log"; exit 1; }
 fi
 
-# The engines: the runtime's and the toolchain's GraalVM Web Images.
+# The engines: the runtime's and the toolchain's GraalVM Web Images, and the Aiken engine.
 for f in joust-runtime.js joust-runtime.js.wasm package.json; do
   test -f "$ROOT/julc-state-runtime-wasm/build/wasm/$f" || { echo "missing the runtime engine: ./gradlew :julc-state-runtime-wasm:runtimeWasm"; exit 1; }
 done
 for f in joust-toolchain.js joust-toolchain.js.wasm package.json; do
   test -f "$ROOT/julc-state-toolchain/build/wasm/$f" || { echo "missing the toolchain engine: ./gradlew :julc-state-toolchain:toolchainWasm"; exit 1; }
 done
-mkdir -p joust-runtime/engine joust/engine
+# ADR-0026 D11 r24: the Node-only Aiken engine (@julclang/joust-aiken).
+for f in joust-toolchain-aiken.js joust-toolchain-aiken.js.wasm package.json; do
+  test -f "$ROOT/julc-state-toolchain/build/wasm-aiken/$f" || { echo "missing the Aiken engine: ./gradlew :julc-state-toolchain:toolchainAikenWasm"; exit 1; }
+done
+mkdir -p joust-runtime/engine joust/engine joust-aiken/engine
 cp "$ROOT"/julc-state-runtime-wasm/build/wasm/{joust-runtime.js,joust-runtime.js.wasm,package.json} joust-runtime/engine/
 cp "$ROOT"/julc-state-toolchain/build/wasm/{joust-toolchain.js,joust-toolchain.js.wasm,package.json} joust/engine/
+cp "$ROOT"/julc-state-toolchain/build/wasm-aiken/{joust-toolchain-aiken.js,joust-toolchain-aiken.js.wasm,package.json} joust-aiken/engine/
 
 # Anonymous publishing (the local registry allows it for these packages only); a token is still sent by npm.
 export npm_config__auth=""
 NPMRC=$(mktemp)
 echo "//127.0.0.1:4873/:_authToken=joust-local" > "$NPMRC"
-for p in state-client joust-runtime joust create-joust; do
+for p in state-client joust-runtime joust joust-aiken create-joust; do
   name=$(node -p "require('./$p/package.json').name")
   version=$(node -p "require('./$p/package.json').version")
   npm unpublish "$name@$version" --force --registry "$REG" --userconfig "$NPMRC" >/dev/null 2>&1 || true

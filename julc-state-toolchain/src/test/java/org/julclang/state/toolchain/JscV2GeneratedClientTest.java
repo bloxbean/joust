@@ -71,8 +71,9 @@ class JscV2GeneratedClientTest {
 
     @Test
     void aBatchedDeadlineParameter_wouldBreakTheClient() throws Exception {
-        // The repro: the Java a 'deadline' parameter of a batched action lowers to. Its generated client does not compile
-        // (goIntent(Account, BigInteger deadline, Instant deadline)), which is why the checker refuses it (JSC0216).
+        // The repro: the Java a 'deadline' parameter of a batched action lowers to. Its generated client would not compile
+        // (goIntent(Account, BigInteger deadline, Instant deadline)), which is why the checker refuses it (JSC0216); the
+        // processor's reader refuses the Java form before generating that client (#244, 45031588).
         String java = """
                 package probe;
                 import java.math.BigInteger;
@@ -85,7 +86,8 @@ class JscV2GeneratedClientTest {
                 }
                 """;
         var errors = compile("probe", "Deadline", java);
-        assertTrue(errors.stream().anyMatch(e -> e.contains("variable deadline is already defined")), errors.toString());
+        assertTrue(errors.stream().anyMatch(e -> e.contains("parameter name \"deadline\" is used by the generated client's goIntent")),
+                errors.toString());
         var e = assertThrows(org.julclang.state.dsl.JscException.class, () -> JscV2.lower("""
                 jsc 1
                 package probe

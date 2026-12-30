@@ -10,6 +10,7 @@ import { mkdtempSync, mkdirSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { build } from '../src/build.js';
 import { deploy } from '../src/deploy.js';
 import { loadConfig } from '../src/config.js';
@@ -30,7 +31,9 @@ for (const lang of ['jsc', 'java']) {
     link('@julclang/joust', join(JS, 'joust'));
     link('@julclang/joust-runtime', join(JS, 'joust-runtime'));
     link('@julclang/state-client', join(JS, 'state-client'));
-    link('@scure/bip39', join(JS, 'joust', 'node_modules', '@scure', 'bip39'));
+    // Where Node finds it from js/joust (js/node_modules after scripts/setup-js.sh, or js/joust/node_modules).
+    const bip39 = createRequire(join(JS, 'joust', 'package.json')).resolve('@scure/bip39');
+    link('@scure/bip39', bip39.slice(0, bip39.lastIndexOf(join('@scure', 'bip39')) + join('@scure', 'bip39').length));
 
     assert.ok((await build({ root, src: 'contracts', out: 'build/joust', log: () => {} })).ok);
     await deploy({ root, config: loadConfig(root), log: () => {} });

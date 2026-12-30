@@ -74,6 +74,7 @@ The plugin does what the hand-written `build.gradle` [below](#the-build-files-by
 | UTF-8 and `-parameters`; native access and in-memory map mirrors for tests; native access for `run` | compile, test and run tasks |
 | `generateJsc`, when `src/main/jsc` exists: `.jsc` contracts lowered to Java before compiling; with it `acceptJscAbi`, `checkJscAbi` (the [ABI manifest](/languages/jsc-reference/#the-abi-manifest)) and `remapJscDiagnostics` (javac's errors on the generated Java, at their `.jsc` positions) | the build |
 | `joustHostSpec`: what `joust playground` and editor plugins run to start [the dev host](/apps/dev-host/) | `build/joust/host-spec.json` |
+| Under `joust { onchain = 'aiken' }`, the `.jsc` contracts' validators built by the pinned Aiken compiler instead of JuLC ([the Aiken backend](/languages/aiken-backend/), preview) | `generateJsc` and the annotation processor |
 
 You rarely run `joustHostSpec` yourself: `joust playground` runs it. [The dev host](/apps/dev-host/) explains what it
 records and how a tool starts the host from it.

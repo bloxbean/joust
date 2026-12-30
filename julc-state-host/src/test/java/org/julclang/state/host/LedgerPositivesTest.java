@@ -38,9 +38,11 @@ class LedgerPositivesTest {
         var pp = JSON.convertValue(v.required("protocolParams"), ProtocolParams.class);
         var resolved = new HashMap<String, Utxo>();
         v.required("resolved").properties().forEach(e -> resolved.put(e.getKey(), utxo(e.getValue())));
-        // The clock: the host recording's own, else the M0 DevKit genesis (the dApp recordings).
+        // The clock: the host recording's own, else the one the vector carries (ClientVectors copies it from the M3
+        // recording's chain, which need not be the dApp's), else the M0 DevKit genesis (the dApp recordings).
         var recording = HostVectorsTest.DIRECTORY.resolve(v.required("source").asText() + ".json");
-        var c = Files.exists(recording) ? JSON.readTree(recording.toFile()).required("clock") : null;
+        var c = Files.exists(recording) ? JSON.readTree(recording.toFile()).required("clock")
+                : v.hasNonNull("clock") ? v.get("clock") : null;
         var slot = c != null ? new SlotConfig(c.required("zeroSlot").asLong(), c.required("zeroTimeMs").asLong(), c.required("slotLengthMs").asLong())
                 : new SlotConfig(devkit.required("zeroSlot").asLong(), devkit.required("startTimeMs").asLong(), devkit.required("slotLengthMs").asLong());
         var plan = v.at("/result/prepared/plan");

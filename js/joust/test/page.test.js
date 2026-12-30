@@ -14,6 +14,7 @@ import { mkdtempSync, cpSync, mkdirSync, symlinkSync, renameSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { dev } from '../src/dev.js';
 import { serve } from '../src/serve.js';
 import { deploy } from '../src/deploy.js';
@@ -21,6 +22,12 @@ import { loadConfig } from '../src/config.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const JS = join(HERE, '..', '..');
+/** Where Node finds package {@code name} from js/{@code from} (js/node_modules after scripts/setup-js.sh, or its own). */
+const installed = (name, from = 'joust') => {
+  const p = createRequire(join(JS, from, 'package.json')).resolve(name);
+  const k = join('node_modules', name);
+  return p.slice(0, p.lastIndexOf(k) + k.length);
+};
 const TEMPLATE = join(JS, 'create-joust', 'template');
 const up = await fetch('http://localhost:8080/api/v1/blocks/latest').then((r) => r.ok).catch(() => false);
 const skip = up ? false : 'DevKit not reachable';
@@ -38,7 +45,7 @@ async function project(customize) {
   link('@julclang/joust-runtime', join(JS, 'joust-runtime'));
   link('@julclang/state-client', join(JS, 'state-client'));
   for (const dep of ['vite', '@cardano-foundation/cardano-connect-with-wallet-core', '@scure/bip39']) {
-    link(dep, join(JS, 'joust', 'node_modules', dep));
+    link(dep, installed(dep));
   }
   if (customize) customize(root);
   const { build } = await import('../src/build.js');
@@ -152,7 +159,7 @@ test('the template page on DevKit: connect, top up, create, increment, refusal, 
       await c.close();
       return { root: t.hash.toString('hex'), proof, back, dbs: (await indexedDB.databases()).map((x) => x.name) };
     }, [mpfUrl, mirrorUrl, entries]);
-    const { Trie } = await import(join(JS, 'joust-runtime', 'node_modules', '@aiken-lang', 'merkle-patricia-forestry', 'dist', 'index.js'));
+    const { Trie } = await import(join(installed('@aiken-lang/merkle-patricia-forestry', 'joust-runtime'), 'dist', 'index.js'));
     const t = await Trie.fromList(entries);
     assert.equal(inWorker.root, t.hash.toString('hex'), 'the MPF root in the worker is Node\'s');
     assert.equal(inWorker.proof, (await t.prove('bob')).toCBOR().toString('hex'), 'the MPF proof in the worker is Node\'s');

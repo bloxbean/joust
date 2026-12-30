@@ -1,0 +1,70 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "org.julclang.state.examples.dsl.Council",
+  "source": "Council.jsc",
+  "module": "org/julclang/state/examples/dsl/council",
+  "modules": {"types": "org/julclang/state/examples/dsl/council/types", "transitions": "org/julclang/state/examples/dsl/council/transitions"},
+  "files": {"types.ak": "32b2ce3c7e603e665e39577976d55ad436ba33ee4fb7365d6665d02d8a845fa4", "transitions.ak": "1a603a7bc417d67196027e5325ca424944f9a6a44fff227ca48f95f26a4eb247"},
+  "types": {
+    "BigInteger": "Int",
+    "Council.Config": "Config",
+    "Council.Event": "Event",
+    "Council.Outcome": "Outcome",
+    "Council.Settled": "Settled",
+    "Council.State": "State",
+    "Credential": "Credential",
+    "Ctx": "Ctx",
+    "JulcList<Council.Event>": "List<Event>",
+    "JulcList<Payout>": "List<Payout>",
+    "JulcList<byte[]>": "List<ByteArray>",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Credential": "cardano/address", "Ctx": "joust/context", "Payout": "joust/payout"},
+  "variants": [
+    {"java": "Council.Spent", "type": "Event", "constructor": "Spent", "tag": 0},
+    {"java": "Council.Joined", "type": "Event", "constructor": "Joined", "tag": 1},
+    {"java": "Council.Stamped", "type": "Event", "constructor": "Stamped", "tag": 2},
+    {"java": "Council.Closed", "type": "Event", "constructor": "Closed", "tag": 3}
+  ],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "keeper", "aiken": "keeper", "type": "Credential"}, {"name": "members", "aiken": "members", "type": "List<ByteArray>"}, {"name": "need", "aiken": "need", "type": "Int"}, {"name": "spent", "aiken": "spent", "type": "Int"}],
+    "Spent": [{"name": "to", "aiken": "to", "type": "ByteArray"}, {"name": "amount", "aiken": "amount", "type": "Int"}],
+    "Joined": [{"name": "member", "aiken": "member", "type": "ByteArray"}],
+    "Stamped": [{"name": "from", "aiken": "from", "type": "Int"}],
+    "Closed": [],
+    "Config": [{"name": "board", "aiken": "board", "type": "List<ByteArray>"}, {"name": "boardQuorum", "aiken": "board_quorum", "type": "Int"}, {"name": "auditor", "aiken": "auditor", "type": "Credential"}, {"name": "cap", "aiken": "cap", "type": "Int"}],
+    "Outcome": [{"name": "state", "aiken": "state", "type": "State"}, {"name": "payouts", "aiken": "payouts", "type": "List<Payout>"}, {"name": "events", "aiken": "events", "type": "List<Event>"}],
+    "Settled": [{"name": "payouts", "aiken": "payouts", "type": "List<Payout>"}, {"name": "events", "aiken": "events", "type": "List<Event>"}]
+  },
+  "params": {"java": "Council.Config", "type": "Config"},
+  "events": {"java": "Council.Event", "type": "Event"},
+  "results": {
+    "Outcome": [{"name": "state", "type": "State"}, {"name": "payouts", "type": "List<Payout>"}, {"name": "events", "type": "List<Event>"}],
+    "Settled": [{"name": "payouts", "type": "List<Payout>"}, {"name": "events", "type": "List<Event>"}]
+  },
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "params__", "javaType": "Council.Config", "aiken": "params", "type": "Config", "role": "params"}, {"java": "members", "javaType": "JulcList<byte[]>", "aiken": "members", "type": "List<ByteArray>", "role": "arg"}, {"java": "need", "javaType": "BigInteger", "aiken": "need", "type": "Int", "role": "arg"}, {"java": "keeper", "javaType": "Credential", "aiken": "keeper", "type": "Credential", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Council.State", "type": "State"}},
+    {"method": "spend", "kind": "action", "function": "spend",
+     "params": [{"java": "s__", "javaType": "Council.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "tos", "javaType": "JulcList<byte[]>", "aiken": "tos", "type": "List<ByteArray>", "role": "arg"}, {"java": "amount", "javaType": "BigInteger", "aiken": "amount", "type": "Int", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "record", "record": "Outcome", "javaType": "Council.Outcome", "type": "Outcome"}},
+    {"method": "setMembers", "kind": "action", "function": "set_members",
+     "params": [{"java": "s__", "javaType": "Council.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "newMembers", "javaType": "JulcList<byte[]>", "aiken": "new_members", "type": "List<ByteArray>", "role": "arg"}, {"java": "newNeed", "javaType": "BigInteger", "aiken": "new_need", "type": "Int", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "record", "record": "Outcome", "javaType": "Council.Outcome", "type": "Outcome"}},
+    {"method": "stamp", "kind": "action", "function": "stamp",
+     "params": [{"java": "s__", "javaType": "Council.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "Outcome", "javaType": "Council.Outcome", "type": "Outcome"}},
+    {"method": "audit", "kind": "action", "function": "audit",
+     "params": [{"java": "s__", "javaType": "Council.State", "aiken": "state", "type": "State", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Council.State", "type": "State"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Council.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "Settled", "javaType": "Council.Settled", "type": "Settled"}}
+  ],
+  "invariants": [
+    {"name": "withinCap", "function": "invariant__within_cap", "params": [{"java": "s__", "javaType": "Council.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "params__", "javaType": "Council.Config", "aiken": "params", "type": "Config", "role": "params"}]},
+    {"name": "someone", "function": "invariant__someone", "params": [{"java": "s__", "javaType": "Council.State", "aiken": "state", "type": "State", "role": "state"}]}
+  ],
+  "foreign": []
+}

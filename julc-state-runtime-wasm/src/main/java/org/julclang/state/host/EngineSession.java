@@ -85,6 +85,9 @@ public final class EngineSession {
             var desc = JSON.readTree(source.description());
             var x = desc.required("x-joust");
             String name = str(desc.required("preamble"), "title");
+            // ADR-0026 D6 (#230 D50): the description and the unapplied script it came with are one build, checked before
+            // anything is advertised or the contract is found unsupported (a parameterized template included).
+            org.julclang.state.runtime.ScriptPairing.check(name, x, source.script());
             String hash = HexFormat.of().formatHex(PlutusV3Script.builder().cborHex(source.script()).build().getScriptHash());
             String code = x.has("params") ? "params" : null;
             var messages = source.messages() == null ? null : JSON.readTree(source.messages());

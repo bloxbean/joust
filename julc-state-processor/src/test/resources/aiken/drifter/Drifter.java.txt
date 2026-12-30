@@ -1,0 +1,65 @@
+package t.aiken;
+
+import java.math.BigInteger;
+import org.julclang.core.types.JulcList;
+import org.julclang.ledger.TxCert;
+import org.julclang.stdlib.lib.ByteStringLib;
+import org.julclang.state.api.Action;
+import org.julclang.state.api.Certify;
+import org.julclang.state.api.Certs;
+import org.julclang.state.api.Ctx;
+import org.julclang.state.api.Destroy;
+import org.julclang.state.api.Init;
+import org.julclang.state.api.Migrate;
+import org.julclang.state.api.MigrateTo;
+import org.julclang.state.api.Params;
+import org.julclang.state.api.Payable;
+import org.julclang.state.api.Payout;
+import org.julclang.state.api.Payouts;
+import org.julclang.state.api.Quorum;
+import org.julclang.state.api.Require;
+import org.julclang.state.api.Send;
+import org.julclang.state.api.Sends;
+import org.julclang.state.api.SignedBy;
+import org.julclang.state.api.StateContract;
+import org.julclang.state.api.Withdraw;
+
+/**
+ * Test fixture (ADR-0026 M3, migration in an asset-aware contract, ADR-0018 MS1): examples/dsl's StakedCounterV1. Staked
+ * to its own script with a withdraw handler (so asset-aware), its migrating destroy still moves the instance into its
+ * successor (I41), without a settlement.
+ * @MARKER@
+ */
+@StateContract(stakeSelf = true)
+public class Drifter {
+    @Params
+    public record Config(byte[] payee, JulcList<byte[]> council, BigInteger needed) {}
+
+    public record State(byte[] admin, byte[] successor, BigInteger count) {}
+
+    @Init @Payable
+    public static State open(Config params__, Ctx ctx) {
+        return new State(ctx.caller(), new byte[]{}, BigInteger.ZERO);
+    }
+
+    @Action @SignedBy("admin")
+    public static State setSuccessor(State s__, byte[] next) {
+        Require.that(ByteStringLib.length(s__.successor()) == 0, "the successor is set once");
+        return new State(s__.admin(), next, s__.count());
+    }
+
+    @Destroy @SignedBy("admin") @MigrateTo("successor")
+    public static JulcList<Payout> upgrade(State s__, Ctx ctx) {
+        return Payouts.none();
+    }
+
+    @Withdraw @Quorum(keys = "params.council", threshold = "params.needed")
+    public static JulcList<Send> collect(Config params__, BigInteger amount) {
+        return Sends.none();
+    }
+
+    @Certify @Quorum(keys = "params.council", threshold = "params.needed")
+    public static boolean certificate(Config params__, TxCert cert) {
+        return Certs.isRegistration(cert);
+    }
+}

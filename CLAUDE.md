@@ -45,11 +45,15 @@ annotation catalogue is `docs/research/annotation-catalog.md`.
   `.github/scripts/joust-cli-e2e.sh`. The npm side of the shared vocabulary is `js/joust/bin/joust.js` +
   `js/joust/src/project.js`.
 - `julc-state-verifier`: the generic MapVerifier (withdraw-zero) that checks every MerkleMap claim (ADR-0002 D9).
+- `julc-state-aiken`: ADR-0026's optional Aiken backend, build side: the Aiken support library (`lib/joust/*.ak`, twins of
+  the JuLC validator's checks), the vendored stdlib v3.0.0, `AikenCompiler`/`AikenBuild`/`BuildRecord`. The `.jsc`
+  lowering to Aiken is in julc-state-dsl (`AikenGate`, `AikenEmitter`), the validator and hand-off in the processor
+  (`AikenBackend`); `examples/dsl-aiken` checks parity with JuLC.
 - ADR-0021 (M5a): `JscLang` (julc-state-dsl) is the language core, served by the toolchain engine as `lang.analyze`
   (julc-wasm names operations `group.operation`); `js/joust/src/lsp` is the language server (`joust-lsp`, engines in
   workers, D2a); `js/vscode-joust` is the VS Code extension (the TextMate grammar lives there now). The server's stdout is
   the JSON-RPC channel: nothing else may print to it (engine workers' stdout is captured).
-- `examples/{counter,vault,escrow,crowdfund,token,bank,pool,dsl,rollup,dex,market,treasury,staking,oracle,upgrade,guild,fees,locker,registry,wallet,dapp}`: contracts + JVM/harness/devnet tests; `examples/devkit`:
+- `examples/{counter,vault,escrow,crowdfund,token,bank,pool,dsl,dsl-aiken,rollup,dex,market,treasury,staking,oracle,upgrade,guild,fees,locker,registry,wallet,dapp}`: contracts + JVM/harness/devnet tests; `examples/devkit`:
   DevKit helper. Options A (ADR-0001), B (ADR-0002, MerkleMap, token), C (ADR-0003, owned objects, bank) and D
   (ADR-0004, batched intents, pool) E (ADR-0005, superseded by ADR-0018's `.jsc`; dsl) and the F spike (ADR-0006, optimistic L2, rollup) run on Yaci DevKit.
 - Stacked PRs: #1 A, #2 JuLC ADR-071 adoption, #3 B, #4 C, #5 D, #6 E, #7 F (spike), #8 G (assets, ADR-0007), #9 H (fees, ADR-0008), #10 I (params/quorum/auth/invariants/events, ADR-0009), #11 J (purposes/staking, ADR-0010), #12 K (composition, ADR-0011), #13 L (owned objects v2, ADR-0012), #14 deposits (ADR-0011 D3), #15 ADR-0013 (design), #16 maps v2 (ADR-0014), #17 M phase 1 (wallets), #18 snapshot publishing, #20 M phases 2+3 (descriptions, JS client, service, dApp), #21 M phase 4 (plan, portable transitions, Wasm; experimental). JuLC changes: worktree `../julc-joust`, PR label
@@ -57,8 +61,10 @@ annotation catalogue is `docs/research/annotation-catalog.md`.
 
 ## Build / test
 - JDK 25 and Node 22 (the `.jsc` 2 five-way tests run the JavaScript reference interpreter, `js/jsc-interpreter`). `./gradlew build`.
-- Versions live in `gradle/libs.versions.toml`. CCL **0.8.0-pre8**. JuLC is the release **`0.1.0-pre22`** (with
-  #311/#313, and #348: name-independent ties between equal library methods), on Maven Central and in the BloxBean release repository (`https://repo.bloxbean.org/maven/releases`). `settings.gradle` lists the BloxBean repositories for the `org.julclang.julc` plugin too. A release refuses
+- Versions live in `gradle/libs.versions.toml`. CCL **0.8.0-pre9**. JuLC is the release **`0.1.0-pre24`** (with
+  #311/#313, #348: name-independent ties between equal library methods, and #356: COMPACT, `pv11-compact-preview2`, is
+  the default optimisation level, so `ProgramManifest.PROFILE` and js/joust's `PROFILE` name it; a JuLC upgrade that
+  moves script hashes means recording `fixtures/m0`, `m3` and `host` again and re-pinning the Aiken parity sets), on Maven Central and in the BloxBean release repository (`https://repo.bloxbean.org/maven/releases`). `settings.gradle` lists the BloxBean repositories for the `org.julclang.julc` plugin too. A release refuses
   SNAPSHOT pins unless `allow_snapshot_dependencies` (rehearsals only), so pin JuLC releases.
   JuLC changes JOUST needs: a JuLC PR labelled `joust`.
 - A consumer of JOUST needs on its processor path: `julc-state-processor`, `julc-annotation-processor`, and
@@ -270,6 +276,59 @@ annotation catalogue is `docs/research/annotation-catalog.md`.
   reach the toolchain's pools, and the lock pins them. Offline tests: `@julclang/joust/test` (`js/joust/src/test/offline.js`;
   its phase-1 rules are listed at `memoryLedger`), phase 2 by the runtime engine's `joust.evaluate`/`joust.attacks`
   (`Offline.java`; only a script's refusal counts). Nested `node --test` runs need `NODE_TEST_CONTEXT` removed.
+- ADR-0026 (Aiken backend): `joust { onchain = 'aiken' }` (`-Pjoust.onchain`) builds `.jsc` validators with Aiken; Java
+  contracts keep JuLC; never a fallback (I7). Compiler pinned to **aiken v1.1.23** (`--version` must exit 0 and say
+  `aiken v1.1.23` or `+<commit>`; rc refused, JSC1401), found by `-Pjoust.aiken`, `JOUST_AIKEN`, `aiken` on PATH, aikup's
+  `~/.aiken/bin/aiken`; the binary is a compileJava input. This build's modules apply `gradle/joust-aiken.gradle` (no
+  compiler: the module is SKIPPED unless `-Pjoust.aiken.required=true`; CI's `aiken` job installs it by npm,
+  `.github/ci/install-aiken.sh`). The stdlib is vendored and tree-hash checked (JSC1403). Outputs:
+  `build/generated/aiken` is cleaned only through its `.joust-aiken-out` manifest (a malformed one, e.g. after an
+  emitter change, needs `rm -rf build/generated/aiken`); every build writes a fresh `build/aiken/project-<random>` (the
+  hand-off's source, read by tests), and compileJava empties `build/aiken` first without following links. Bindings
+  (`bindings/<pkg>.<C>.aiken.json`, schema `joust.aiken.binding/1`) tell the processor the Aiken names. Refused with
+  JSC1400: features of later milestones (the message names it), `std/math.expMod` (no builtin; a loop's cost is
+  unbounded), and Aiken's size limits (depth 128, 250 statements or 200 if/else-if branches per function, 12 levels of
+  parentheses); `java:` imports are JSC1402; `aiken build/check/export` failing or warning under `-D` is JSC1404; a
+  missing or stale binding, or `.jsc`-generated Java built for the other backend, is JSC1405. Aiken inlines a single-use `let` lazily: the emitter forces evaluation
+  order with `expect j__seq(...)`, and the validator arm must force `next`/payouts at JuLC's position, or traced
+  refusals name a different check (I8). Tests: julc-state-aiken (support library, `aiken check`), julc-state-dsl goldens
+  (`aiken/golden`), `examples/dsl-aiken` (`AikenLegs` evaluates every harness transaction on both validators, in
+  ledger order, with `ScriptContexts.retarget` at typed hash positions only; `AikenMutationTest`; the test-only
+  `src/probe` contract; DevKit), `:julc-state-toolchain:aikenLegTest`, the plugin's `AikenConsumerTest` and
+  `JoustAikenScriptTest`. `fixtures/aiken/m1.json` pins the hashes of the `default` and the `traced` build, both
+  compiled at `compact` (`AikenHashFixtureTest`; `-Djoust.aiken.writeFixtures=true` rewrites both from one run). An action's harness Ctx balance is the funds (input minus min-ADA);
+  a destroy's is the whole input.
+- ADR-0026 D11 (npm, M4a): `"onchain": "aiken"` in joust.config.json; `joust build` runs the Node-only image
+  `joust-toolchain-aiken` (`toolchainAikenWasm`, package `@julclang/joust-aiken`, which must match joust's version) and the real
+  binary at `@aiken-lang/aiken/node_modules/.bin_real/aiken` (never the launcher; else a binary on PATH) in one worker message:
+  phase one, compile (`js/joust/src/aiken.js`), `aikenAttach` (single-use handle; `ProjectChecks` on byte maps, shared with
+  the JVM). The base Web Image stays Aiken-free; `checkWasmUnreachable` covers both lists (`AikenCompiler` is type-only in
+  the Aiken image, through `AikenCompiler$TraceLevel`). The Aiken image needs reflection metadata for every record
+  `AikenValidatorGenerator.classify` walks. `joust playground` refuses aiken projects (Q5). `joust dev` and `vite build`
+  check each Aiken description against its script (`pairing.js`, #248). Contract keys: `ContractKey.of` (empty package).
+  Reference: `docs/reference/aiken-backend.md`. Tests: `AikenEngineTest`, `toolchainAikenWasmTest`, `js/joust/test/aiken*.test.js`.
+  The project's `aiken.toml` version is `0.0.0+<tree hash>` (`AikenProject.version`): the blueprint's `preamble.version`
+  binds it to its project (#254 C141, C161). Each Aiken build gets an engine host of its own, which leads a process group
+  that every compiler process inherits; `toolchain.js` kills the whole group when the build settles, on exit or a signal
+  (C154, C164), and runs builds sharing a project parent (keyed by `outputKey`) one at a time (pruning, C180, C186). There is no pty rerun (C155).
+  `checkOutputs` (`pairing.js`) checks the output snapshot:
+  - no two files under one portable name; readers use `outputName` (C172);
+  - flat artifacts including the regenerated clients, with no orphans;
+  - the manifest by the runtime's rules (`manifest.js` mirrors `ProgramManifest`; `manifest.test.js` compares the
+    engine's messages), required when there are programs (C174);
+  - the lock, complete (C175);
+  - the active deployment record: its network, digest and policy each checked (C144, C158–C160, C173).
+  Pages read outputs only from that snapshot. Vite resolves imports of `out/` to `\0joust:out/` modules, and
+  `fs.deny` covers `out/` (C156). A build shares one snapshot promise (C166). Under `joust dev` the registry
+  (`dev.js` `DEV_SNAPSHOTS`: `{ current, listeners }`) tells the plugin of each activation, which drops the modules and
+  reloads the page; every snapshot module (clients and JSON, made and stamped at load from one snapshot; a JSON output's id
+  ends in `.module.js` so Vite's JSON plugin skips it, C185) and the network module carry their generation (`virtual:joust/generation`; `network.json?generation=` answers 409 for another)
+  (C167, C177). Registry keys, `server.fs.deny` and the publicDir check: `snapshot.js` `outputKey` (real path of the
+  nearest existing ancestor, C179, C187). Vite on its
+  own checks the network's deployment and builds the network module from that snapshot (engine at `/@joust/engine/`)
+  (C171, C178).
+  `aikenAttach` takes JSON text (C162). Flat-name rule: `artifacts.js` `FLAT_NAME` (C163). Out of scope (trusted project
+  files): links into `out/`, asset URLs into it, hand-made `generated/` files, Windows Job Objects (the reference lists them).
 - **Never use `byte[].equals` or `==` in shared code.** On-chain it compares bytes; on the JVM it compares references.
   Use `ByteStringLib.equals`. The processor should lint for this.
 - Decode Plutus data CBOR with `org.julclang.state.runtime.PlutusBytes` (iterative, reads the original bytes, keeps

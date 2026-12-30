@@ -12,7 +12,7 @@
         },
         "clock" : {
           "zeroSlot" : 0,
-          "zeroTimeMs" : 1795339145000,
+          "zeroTimeMs" : 1798551118000,
           "slotLengthMs" : 1000
         },
         "network" : {
@@ -62,7 +62,7 @@
         },
         "clock" : {
           "zeroSlot" : 0,
-          "zeroTimeMs" : 1795339145000,
+          "zeroTimeMs" : 1798551118000,
           "slotLengthMs" : 1000
         },
         "network" : {
@@ -100,7 +100,7 @@
         "versions" : {
           "build" : null,
           "engine" : {
-            "joust" : "0.1.0-pre2",
+            "joust" : "0.1.0-pre3",
             "ccl" : null,
             "julc" : null,
             "vmProvider" : "Java",
@@ -110,8 +110,8 @@
         "contracts" : [ {
           "name" : "org.julclang.state.examples.bank.Bank",
           "scriptHashes" : {
-            "spend" : "c3acc5ef93aca54c379dbe03524f74254f02581a5956c92fa1adc671",
-            "mint" : "c3acc5ef93aca54c379dbe03524f74254f02581a5956c92fa1adc671"
+            "spend" : "f080f5c43978132940e0cda5ba2023b67b35953c0e91a7df76235867",
+            "mint" : "f080f5c43978132940e0cda5ba2023b67b35953c0e91a7df76235867"
           },
           "served" : true
         } ]
@@ -145,7 +145,7 @@
         "versions" : {
           "build" : null,
           "engine" : {
-            "joust" : "0.1.0-pre2",
+            "joust" : "0.1.0-pre3",
             "ccl" : null,
             "julc" : null,
             "vmProvider" : "Java",
@@ -155,8 +155,8 @@
         "contracts" : [ {
           "name" : "org.julclang.state.examples.bank.Bank",
           "scriptHashes" : {
-            "spend" : "c3acc5ef93aca54c379dbe03524f74254f02581a5956c92fa1adc671",
-            "mint" : "c3acc5ef93aca54c379dbe03524f74254f02581a5956c92fa1adc671"
+            "spend" : "f080f5c43978132940e0cda5ba2023b67b35953c0e91a7df76235867",
+            "mint" : "f080f5c43978132940e0cda5ba2023b67b35953c0e91a7df76235867"
           },
           "served" : true
         } ]

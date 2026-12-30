@@ -1,0 +1,42 @@
+package t.aiken;
+
+import java.math.BigInteger;
+import org.julclang.core.types.JulcList;
+import org.julclang.state.api.*;
+
+/**
+ * Test fixture (ADR-0026 M1): payable creation and actions, a time window (after/before), an action that pays (an
+ * Outcome), a signed destroy.
+ */
+@StateContract
+public class Timed {
+    public record State(BigInteger total, byte[] owner, BigInteger start, BigInteger end) {}
+    public record Outcome(State state, JulcList<Payout> payouts) {}
+
+    @Init @Payable
+    public static State init(BigInteger start, BigInteger end, Ctx ctx) {
+        return new State(ctx.received(), ctx.caller(), start, end);
+    }
+
+    @Action @Payable @ValidAfter("start")
+    public static State fund(State s__, Ctx ctx) {
+        return new State(s__.total().add(ctx.received()), s__.owner(), s__.start(), s__.end());
+    }
+
+    @Action @ValidBefore("end") @SignedBy("owner")
+    public static Outcome skim(State s__, BigInteger amount, Ctx ctx) {
+        Require.that(amount.compareTo(BigInteger.ZERO) > 0, "skim must be positive");
+        return new Outcome(new State(s__.total().subtract(amount), s__.owner(), s__.start(), s__.end()),
+                Payouts.add(Payouts.none(), s__.owner(), amount));
+    }
+
+    @Destroy @SignedBy("owner")
+    public static JulcList<Payout> close(State s__, Ctx ctx) {
+        return Payouts.add(Payouts.none(), s__.owner(), ctx.balance());
+    }
+
+    @View
+    public static BigInteger total(State s__) {
+        return s__.total();
+    }
+}

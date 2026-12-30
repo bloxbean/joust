@@ -1,0 +1,85 @@
+{
+  "seq" : 10,
+  "what" : "deploy Dex",
+  "prepared" : false,
+  "txHash" : "2b1eb97b88c5463bf3d3219925ccfff5d5dbe858fb435dc59c33e93d366f577b",
+  "unsignedTx" : "84ac00d90102818258207f49e401d2e6e46a42d4e5194b08cdd0acca33d8b72554204712db348f616fe3000182a300581d70044cb2281fb9a286bee83bec4b5f9b2fed780ff128b05defad18153f01821a0033e140a1581c044cb2281fb9a286bee83bec4b5f9b2fed780ff128b05defad18153fa15820048cd2c89beb81a84524ada7304628c57b9c193745093667efe0dd3907bd242101028201d8185864d8799f581cd9b0061f4985c7c87d4cefc8dcb57a23f27534d32837c2c26917c608581cc7e021e270aab65ec46f6306d09709b25c1db51c745d883d931ad10e444d313532581cb57767bb6a5d06c03e6bfcf05e867fb9a36f6b4154e8606cb2a90bbb00ff82583900d9b0061f4985c7c87d4cefc8dcb57a23f27534d32837c2c26917c60822d86884a89a3d02b5148772f061bdd748c8deb1bec5b1b6718d94ce1a0bb297e7021a000548d90319076b0819075709a1581c044cb2281fb9a286bee83bec4b5f9b2fed780ff128b05defad18153fa15820048cd2c89beb81a84524ada7304628c57b9c193745093667efe0dd3907bd2421010b58201f5b8506248aed7ed55a33fd2c4959e393421ff3261607c45bc32628d1e7aa740dd90102818258207f49e401d2e6e46a42d4e5194b08cdd0acca33d8b72554204712db348f616fe3000ed9010281581cd9b0061f4985c7c87d4cefc8dcb57a23f27534d32837c2c26917c6081082583900d9b0061f4985c7c87d4cefc8dcb57a23f27534d32837c2c26917c60822d86884a89a3d02b5148772f061bdd748c8deb1bec5b1b6718d94ce1a0be3d4ba111a0007ed4612d90102818258209814578761a4fd8704e70ae44a6fc16afbfb321272cceeeed4217b3a596dbccd00a105a182010082d8799fd8799f58207f49e401d2e6e46a42d4e5194b08cdd0acca33d8b72554204712db348f616fe300ff581cc7e021e270aab65ec46f6306d09709b25c1db51c745d883d931ad10e444d313532d8799f581cd9b0061f4985c7c87d4cefc8dcb57a23f27534d32837c2c26917c60800001b000001a2c1f403201b000001a2c1f45140ffff821a000370121a051c2ce2f5f6",
+  "reads" : [ {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1wqzyev3gr7u69p47aqa7cj6lnvh767q07y5tqh0045vp20cxj242l", 100, 1 ],
+    "result" : {
+      "$ref" : "b2520b706dadc35e0ba42c402521bf18b46323f03357ca72e5d473f878743f9f"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1qrvmqpslfxzu0jrafnhu3h940g3lyaf56v5r0skzdytuvzpzmp5gf2y685pt29y8wtcxr0whfrydavd7ckcmvuvdjn8qq0qyj2", 50, 1 ],
+    "result" : {
+      "$ref" : "58b05e6c33ad6ca6d57d5d94149693339f390a483953024e1fc44fa9b929d9cf"
+    }
+  }, {
+    "service" : "BlockService",
+    "method" : "getLatestBlock",
+    "args" : [ ],
+    "result" : {
+      "$ref" : "ae4a21c70454215984784d016801d0970f4b92d8f439d370d7460e3dda3e672f"
+    }
+  }, {
+    "service" : "EpochService",
+    "method" : "getProtocolParameters",
+    "args" : [ ],
+    "result" : {
+      "$ref" : "c722f775ad66eaafd61c25a8c41e39e7bf5ba3d1cd66a9c04c46ed81b125f81b"
+    }
+  }, {
+    "service" : "EpochService",
+    "method" : "getProtocolParameters",
+    "args" : [ ],
+    "result" : {
+      "$ref" : "c722f775ad66eaafd61c25a8c41e39e7bf5ba3d1cd66a9c04c46ed81b125f81b"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1qrvmqpslfxzu0jrafnhu3h940g3lyaf56v5r0skzdytuvzpzmp5gf2y685pt29y8wtcxr0whfrydavd7ckcmvuvdjn8qq0qyj2", 100, 1, "asc" ],
+    "result" : {
+      "$ref" : "d2f2208268418d71c03ea47849e8b7134553c9baad9015b1288ac021fb606a65"
+    }
+  }, {
+    "service" : "EpochService",
+    "method" : "getProtocolParameters",
+    "args" : [ ],
+    "result" : {
+      "$ref" : "c722f775ad66eaafd61c25a8c41e39e7bf5ba3d1cd66a9c04c46ed81b125f81b"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getTxOutput",
+    "args" : [ "7f49e401d2e6e46a42d4e5194b08cdd0acca33d8b72554204712db348f616fe3", 0 ],
+    "result" : {
+      "$ref" : "6cdb6d46f58ee922029b85443affbec2845d511d4e1a78fdb889fc7caa42323f"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getTxOutput",
+    "args" : [ "9814578761a4fd8704e70ae44a6fc16afbfb321272cceeeed4217b3a596dbccd", 0 ],
+    "result" : {
+      "$ref" : "b4bbee613dcc764f3b091d38e577f4ff6bb84e23b197356445cb93e14486a2b3"
+    }
+  }, {
+    "service" : "ScriptService",
+    "method" : "getPlutusScript",
+    "args" : [ "044cb2281fb9a286bee83bec4b5f9b2fed780ff128b05defad18153f" ],
+    "result" : {
+      "$ref" : "69f2ee127a0d80cba49a59b52d0ae5572f0395f4283e7f4a7e2b5b286b18fc16"
+    }
+  }, {
+    "service" : "EpochService",
+    "method" : "getProtocolParameters",
+    "args" : [ ],
+    "result" : {
+      "$ref" : "c722f775ad66eaafd61c25a8c41e39e7bf5ba3d1cd66a9c04c46ed81b125f81b"
+    }
+  } ]
+}

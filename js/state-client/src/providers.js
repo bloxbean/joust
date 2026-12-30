@@ -49,6 +49,11 @@ function bech32Bytes(s) {
 }
 
 /** A Plutus script's hash from its CBOR (as /scripts/{hash}/cbor serves it) and language (1, 2, 3). */
+/** blake2b-256 of the bytes {@code hex} names, as hex: the program manifest's script hash (ADR-0020 D8). */
+export function blake2b256Hex(hex) {
+  return bytesToHex(blake2b(hexToBytes(hex), { dkLen: 32 }));
+}
+
 export function plutusScriptHash(cborHex, version = 3) {
   const bytes = hexToBytes(cborHex);
   const tagged = new Uint8Array(bytes.length + 1);

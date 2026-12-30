@@ -1,0 +1,48 @@
+{
+  "schema": "joust.aiken.binding/3",
+  "contract": "org.julclang.state.examples.dsl.Jar",
+  "source": "Jar.jsc",
+  "module": "org/julclang/state/examples/dsl/jar",
+  "modules": {"types": "org/julclang/state/examples/dsl/jar/types", "transitions": "org/julclang/state/examples/dsl/jar/transitions"},
+  "files": {"types.ak": "0dd60b432d3871a9fdd8d0a23d63a4113f109309fc8c797edf91f6f3fd07e7a9", "transitions.ak": "7baa78a6686b42359e5ac0e404f5635617bbeb283160af45c42490eff4fe6bcc"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "Jar.Outcome": "Outcome",
+    "Jar.State": "State",
+    "JulcList<Payout>": "List<Payout>",
+    "boolean": "Bool",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "goal", "aiken": "goal", "type": "Int"}, {"name": "total", "aiken": "total", "type": "Int"}, {"name": "tips", "aiken": "tips", "type": "Int"}],
+    "Outcome": [{"name": "state", "aiken": "state", "type": "State"}, {"name": "payouts", "aiken": "payouts", "type": "List<Payout>"}]
+  },
+  "params": null,
+  "events": null,
+  "results": {
+    "Outcome": [{"name": "state", "type": "State"}, {"name": "payouts", "type": "List<Payout>"}]
+  },
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "goal", "javaType": "BigInteger", "aiken": "goal", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Jar.State", "type": "State"}},
+    {"method": "tip", "kind": "action", "function": "tip",
+     "params": [{"java": "s__", "javaType": "Jar.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Jar.State", "type": "State"}},
+    {"method": "withdraw", "kind": "action", "function": "withdraw",
+     "params": [{"java": "s__", "javaType": "Jar.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "amount", "javaType": "BigInteger", "aiken": "amount", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "Outcome", "javaType": "Jar.Outcome", "type": "Outcome"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Jar.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}},
+    {"method": "reached", "kind": "view", "function": "reached",
+     "params": [{"java": "s__", "javaType": "Jar.State", "aiken": "state", "type": "State", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "value", "javaType": "boolean", "type": "Bool"}}
+  ],
+  "invariants": [],
+  "foreign": [],
+  "owned": []
+}

@@ -1,0 +1,58 @@
+{
+  "schema": "joust.aiken.binding/3",
+  "contract": "org.julclang.state.examples.dsl.TallyV2",
+  "source": "TallyV2.jsc",
+  "module": "org/julclang/state/examples/dsl/tally_v2",
+  "modules": {"types": "org/julclang/state/examples/dsl/tally_v2/types", "transitions": "org/julclang/state/examples/dsl/tally_v2/transitions"},
+  "files": {"types.ak": "c613d5fa6f04364a9a4fa681fc39a91cbd9872362ac76fddc158527546736f0f", "transitions.ak": "f7d45f22f2af656fa2e2c57cd7b5e62b6c42084de969207c7aed477b8bc8a457"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "JulcList<byte[]>": "List<ByteArray>",
+    "JulcMap<byte[], BigInteger>": "Pairs<ByteArray, Int>",
+    "Optional<byte[]>": "Option<ByteArray>",
+    "TallyV1.Mode": "TallyV1_Mode",
+    "TallyV1.State": "TallyV1_State",
+    "TallyV2.Config": "Config",
+    "TallyV2.State": "State",
+    "boolean": "Bool",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout"},
+  "variants": [
+    {"java": "TallyV1.Plain", "type": "TallyV1_Mode", "constructor": "TallyV1_Plain", "tag": 0},
+    {"java": "TallyV1.Weighted", "type": "TallyV1_Mode", "constructor": "TallyV1_Weighted", "tag": 1}
+  ],
+  "fields": {
+    "State": [{"name": "admin", "aiken": "admin", "type": "ByteArray"}, {"name": "voters", "aiken": "voters", "type": "List<ByteArray>"}, {"name": "count", "aiken": "count", "type": "Int"}, {"name": "bonus", "aiken": "bonus", "type": "Int"}, {"name": "live", "aiken": "live", "type": "Bool"}],
+    "Config": [{"name": "previous", "aiken": "previous", "type": "ByteArray"}, {"name": "council", "aiken": "council", "type": "List<ByteArray>"}, {"name": "needed", "aiken": "needed", "type": "Int"}, {"name": "until", "aiken": "until", "type": "Int"}],
+    "TallyV1_State": [{"name": "admin", "aiken": "admin", "type": "ByteArray"}, {"name": "successor", "aiken": "successor", "type": "ByteArray"}, {"name": "voters", "aiken": "voters", "type": "List<ByteArray>"}, {"name": "needed", "aiken": "needed", "type": "Int"}, {"name": "tags", "aiken": "tags", "type": "Pairs<ByteArray, Int>"}, {"name": "note", "aiken": "note", "type": "Option<ByteArray>"}, {"name": "live", "aiken": "live", "type": "Bool"}, {"name": "mode", "aiken": "mode", "type": "TallyV1_Mode"}],
+    "TallyV1_Plain": [],
+    "TallyV1_Weighted": [{"name": "factor", "aiken": "factor", "type": "Int"}]
+  },
+  "params": {"java": "TallyV2.Config", "type": "Config"},
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "params__", "javaType": "TallyV2.Config", "aiken": "params", "type": "Config", "role": "params"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "TallyV2.State", "type": "State"}},
+    {"method": "migrate", "kind": "migrate", "function": "migrate",
+     "params": [{"java": "params__", "javaType": "TallyV2.Config", "aiken": "params", "type": "Config", "role": "params"}, {"java": "old", "javaType": "TallyV1.State", "aiken": "old", "type": "TallyV1_State", "role": "prior", "reads": "previous", "contract": "TallyV1"}, {"java": "bonus", "javaType": "BigInteger", "aiken": "bonus", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "TallyV2.State", "type": "State"}},
+    {"method": "count", "kind": "action", "function": "count",
+     "params": [{"java": "s__", "javaType": "TallyV2.State", "aiken": "state", "type": "State", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "TallyV2.State", "type": "State"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "TallyV2.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ],
+  "invariants": [
+    {"name": "sane", "function": "invariant__sane", "params": [{"java": "s__", "javaType": "TallyV2.State", "aiken": "state", "type": "State", "role": "state"}], "owned": null}
+  ],
+  "foreign": [
+    {"contract": "TallyV1", "fqcn": "org.julclang.state.examples.dsl.TallyV1", "state": "TallyV1_State"}
+  ],
+  "owned": []
+}

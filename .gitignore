@@ -26,3 +26,6 @@ js/*/stryker-output-*.json
 
 ### The playground page (ADR-0024): a release may prebuild it here; a checkout builds it in memory ###
 js/joust/playground/dist/
+
+# Python bytecode (the CI checkers and their tests)
+__pycache__/

@@ -8,7 +8,13 @@ import { fileURLToPath } from 'node:url';
 
 export const TEMPLATES = ['node', 'web'];
 export const LANGS = ['jsc', 'java'];
-export const DEFAULTS = { template: 'node', lang: 'jsc' };
+/** ADR-0026 D11: the on-chain backend; aiken (.jsc contracts only) adds the pinned compiler and the Aiken engine. */
+export const ONCHAINS = ['julc', 'aiken'];
+export const DEFAULTS = { template: 'node', lang: 'jsc', onchain: 'julc' };
+
+/** The npm package of the compiler the Aiken backend pins (ADR-0026 D5), at its version. */
+export const AIKEN_NPM = '@aiken-lang/aiken';
+export const AIKEN_VERSION = '1.1.23';
 
 /** What create-joust and the native joust say after a .jsc project (review r2 F4). */
 export const LANGUAGE_PREVIEW = '.jsc is a language preview: the same file may compile to a different script hash in a later JOUST, so use it on DevKit and testnets and don\'t deploy it to hold value (README.md)';
@@ -27,6 +33,14 @@ Keep a copy of that file if you need it later, since Git ignores \`build/\`.
 commit the new manifest. The Java the build generates from the contract is in \`build/joust/generated/\`.
 `;
 
+/** ADR-0026 D11: what an "onchain": "aiken" project's README adds. */
+const AIKEN_NOTE = `
+**The validator is built with Aiken** (\`"onchain": "aiken"\` in \`joust.config.json\`, ADR-0026). \`joust build\` generates
+the contract's Aiken validator with \`@julclang/joust-aiken\` and compiles it with the pinned compiler
+(\`${AIKEN_NPM}@${AIKEN_VERSION}\`, whose install script fetches the binary: don't install with \`--ignore-scripts\`).
+The Aiken project it compiled is kept in \`.joust/aiken/\` for audit. \`joust playground\` does not run Aiken builds.
+`;
+
 /** What the page needs, and a Node script does not. */
 const PAGE_ONLY = {
   files: ['page', 'vite.config.js'],
@@ -36,9 +50,12 @@ const PAGE_ONLY = {
 };
 
 /** Creates the app in {@code dir} (new or empty); returns the files it wrote, relative to dir. */
-export function scaffold({ dir, template = DEFAULTS.template, lang = DEFAULTS.lang }) {
+export function scaffold({ dir, template = DEFAULTS.template, lang = DEFAULTS.lang, onchain = DEFAULTS.onchain }) {
   if (!TEMPLATES.includes(template)) throw new Error(`unknown template '${template}' (${TEMPLATES.join(' or ')})`);
   if (!LANGS.includes(lang)) throw new Error(`unknown lang '${lang}' (${LANGS.join(' or ')})`);
+  if (!ONCHAINS.includes(onchain)) throw new Error(`unknown onchain '${onchain}' (${ONCHAINS.join(' or ')})`);
+  // ADR-0026 D1: the Aiken backend builds .jsc contracts only (a Java contract keeps JuLC's validator).
+  if (onchain === 'aiken' && lang !== 'jsc') throw new Error('--onchain aiken builds .jsc contracts only: use --lang jsc');
   if (existsSync(dir) && readdirSync(dir).length) throw new Error(`${dir} is not empty`);
 
   cpSync(here('../template/'), dir, { recursive: true });
@@ -62,13 +79,21 @@ export function scaffold({ dir, template = DEFAULTS.template, lang = DEFAULTS.la
     rmSync(join(dir, 'contracts', 'app', 'Counter.java'));
     cpSync(here('../variants/jsc/'), dir, { recursive: true });
   }
+  if (onchain === 'aiken') {
+    // The pinned compiler and the Aiken engine, at this JOUST's version (the release sets @julclang/* in the template).
+    pkg.devDependencies = { ...(pkg.devDependencies ?? {}), [AIKEN_NPM]: AIKEN_VERSION,
+      '@julclang/joust-aiken': pkg.dependencies['@julclang/joust'] };
+    const configFile = join(dir, 'joust.config.json');
+    const config = JSON.parse(readFileSync(configFile, 'utf8'));
+    writeFileSync(configFile, JSON.stringify({ contracts: config.contracts, out: config.out, onchain: 'aiken', ...config }, null, 2) + '\n');
+  }
   writeFileSync(pkgFile, JSON.stringify(pkg, null, 2) + '\n');
 
   // The README names the contract's file and language.
   const readme = join(dir, 'README.md');
   const contract = lang === 'jsc' ? 'Counter.jsc' : 'Counter.java';
   writeFileSync(readme, readFileSync(readme, 'utf8')
-    .replaceAll('{{jscNote}}', lang === 'jsc' ? JSC_NOTE : '')
+    .replaceAll('{{jscNote}}', (lang === 'jsc' ? JSC_NOTE : '') + (onchain === 'aiken' ? AIKEN_NOTE : ''))
     .replaceAll('{{contract}}', contract)
     .replaceAll('{{language}}', lang === 'jsc' ? "JOUST's .jsc language" : 'Java'));
   return list(dir);

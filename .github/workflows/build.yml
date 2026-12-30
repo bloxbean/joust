@@ -10,7 +10,8 @@ name: Build
 #   devnet    the DevKit tests (@Tag("devnet")), sharded by .github/ci/devnet-shards.txt: each shard runs on its own runner
 #             against its own Yaci DevKit, so shards share neither a devnet nor its faucet.
 #   plan      checks that every module with DevKit tests is in exactly one shard, and hands the shards to devnet.
-#   engines   the npm packages' Wasm engines, and the create-joust templates built with them. Publishes `engines` (both
+#   engines   the npm packages' Wasm engines (and the Node-only Aiken engine, tested in Node with the pinned compiler),
+#             and the create-joust templates built with them. Publishes `engines` (both
 #             engines and their SHA-256 digests, engines.sha256).
 #   cli       the native joust (ADR-0017 D8), end to end with this commit's modules, plugin and engines.
 #   vscode    the VS Code extension (ADR-0021), packaged with this commit's engine and tested in VS Code. Publishes
@@ -19,6 +20,18 @@ name: Build
 #             reported score and a threshold. Publishes `mutation`.
 #   stryker   Stryker on the changed security-relevant JavaScript, one job per js/mutation set (joust, joust-heap,
 #             state-client), with a reported score and a threshold. Each publishes `stryker-<set>`.
+#   aiken     julc-state-aiken's tests with the pinned Aiken compiler (ADR-0026 D10: no silent skip): installs
+#             @aiken-lang/aiken@1.1.23, prints the binary's SHA-256, runs the module's tests with
+#             -Pjoust.aiken.required=true and checks from the JUnit XML that every compiler-backed test ran.
+#   aiken-m4-mutants  ADR-0026 D10 on M4: the M4 contracts' and bigmap.ak's mutants on the M4 leg's four-way tests,
+#             traced (the gate), checked by check-aiken-parity.py --m4-mutants --traced. Publishes `aiken-m4-mutants-results`.
+#   aiken-processor  julc-state-processor's tests with the pinned compiler required, in the shards of
+#             .github/ci/processor-aiken-shards.txt: AikenBuildModesParityTest, the M3 evaluation suites with their mutation
+#             runs, their recorders and the closing step, each checked test by test from the JUnit XML against JUnit's own
+#             discovery (testInventory; .github/ci/check-processor-aiken.py). Each shard publishes
+#             `aiken-processor-test-results-<shard>` (its reports and the inventory).
+#   aiken-processor-check  the union of those shards, against the inventory it discovers itself on the commit: every
+#             discovered test passed exactly once (no skip but AikenCorpusSizeReport.sizes()), every validator closed once.
 #   fuzz-long the long fuzz campaigns, only when a workflow_dispatch gives fuzz_minutes (then nothing else runs).
 # bloxbean-snapshot.yml publishes only commits whose push run of this workflow passed: every job must pass.
 #
@@ -98,10 +111,438 @@ jobs:
           print(f"{len(modules)} DevKit test modules in {len(shards)} shards")
           EOF
 
+  aiken:
+    if: ${{ !inputs.fuzz_minutes }}
+    runs-on: ubuntu-24.04
+    # #245 r2: the traced M1+M2 mutation run (1,241 mutants, the M2 ones on the toolchain's four-way tests) takes about
+    # 13 minutes on 16 local cores and ran past 100 minutes on the 4-core runner at f92481ed; the job keeps headroom.
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        with:
+          gradle-home-cache-strict-match: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      # #226 F22 (#234 final pass D47): the milestone exits with every D10 pending list empty; the gate's own tests first.
+      - name: Check the parity gate's tests, and that no D10 pending list has an entry (milestone exit)
+        run: |
+          python3 scripts/test/aiken_parity_test.py
+          python3 .github/ci/check-aiken-parity.py --milestone-exit
+
+      # The pinned compiler (AikenPins.COMPILER_NPM): .github/ci/install-aiken.sh sets AIKEN_BIN.
+      - name: Install Aiken v1.1.23
+        run: .github/ci/install-aiken.sh
+
+      - name: Test julc-state-aiken with the compiler required
+        run: ./gradlew --no-watch-fs :julc-state-aiken:build -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+
+      # No silent skip: every test ran (none skipped), and the compiler-backed classes are among them.
+      - name: Check that the compiler-backed tests ran
+        run: |
+          python3 - <<'EOF'
+          import glob, sys, xml.etree.ElementTree as ET
+          tests = skipped = failed = 0
+          classes = set()
+          for f in glob.glob('julc-state-aiken/build/test-results/test/*.xml'):
+              r = ET.parse(f).getroot()
+              tests += int(r.get('tests')); skipped += int(r.get('skipped')); failed += int(r.get('failures')) + int(r.get('errors'))
+              classes.add(r.get('name').rsplit('.', 1)[-1])
+          need = {'SupportLibraryCheckTest', 'AdapterVectorsTest', 'AikenBuildTest', 'Counter2HandlersTest', 'AikenFailuresTest'}
+          print(f"julc-state-aiken: {tests} tests, {skipped} skipped, {failed} failed; classes {sorted(classes)}")
+          if tests == 0 or skipped or failed or not need <= classes:
+              print(f"::error::julc-state-aiken: the compiler-backed tests did not all run (missing {sorted(need - classes)})")
+              sys.exit(1)
+          EOF
+
+      # The processor suite with the compiler required runs in its own job, aiken-processor (#244 r9).
+
+      # ADR-0026 D10 (#234 review D3): the parity evidence. Every transaction of the M1 contracts' scenarios on both
+      # validators, I1 and I4-I8, with the compiler required, untraced (the deployed scripts' verdicts); then traced, with
+      # the mutants of the M1 and M2 contracts and support modules (#226 F21: a mutant is killed by a verdict, or by the
+      # trace class of a refusal, I8; each group of checks that mask one another is also removed together and must be
+      # killed by a verdict), the M2 ones run on the toolchain's four-way tests in separate JVMs; then the checks that it all
+      # ran, every kind killed, every survivor explained by an exact entry, no stale entry and every M2 contract reached.
+      # D10 r6: each run also edits every list and map a helper reads in each arm's context (rule 8, the raw-context
+      # differential: Aiken accepts => JuLC accepts, verdicts equal outside D12's refuse-more classes; in the traced run
+      # the edits are vectors for the mutants), and scans the Aiken sources' transaction readers against the allow-list
+      # (rule 9); check-aiken-parity.py gates both, here and after aikenLegTest (--leg).
+      - name: Test the M1 contracts on the Aiken and the JuLC validators (examples:dsl-aiken)
+        run: ./gradlew --no-watch-fs :examples:dsl-aiken:test -PaikenMutants=false -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+
+      - name: Check that the parity tests ran
+        run: python3 .github/ci/check-aiken-parity.py --no-mutants
+
+      - name: Keep the untraced results
+        if: always()
+        run: mkdir -p "$RUNNER_TEMP/dsl-aiken" && cp -r examples/dsl-aiken/build/test-results/test "$RUNNER_TEMP/dsl-aiken/untraced" || true
+
+      # #253 r5 V618: the M1 mutants alone, the configuration `./gradlew build` runs (no -Pjoust.aiken.mutantsM2): its
+      # unreached adapter functions must have their dispositions too (UNREACHED_WHY, UNREACHED_IN_M1). It went unchecked
+      # from #245 r2 (e4a7d803) until #253 r5.
+      - name: Check examples:dsl-aiken with the M1 mutants only (the plain build's configuration)
+        timeout-minutes: 120
+        run: ./gradlew --no-watch-fs :examples:dsl-aiken:check -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+
+      # #245 r7 C232: the M1 run's XML gate: the mutation test ran and passed in scope M1 (an assumption can skip it), and
+      # only the two M2-only checks skipped.
+      - name: Check that the M1 mutants ran alone
+        run: python3 .github/ci/check-aiken-parity.py --m1
+
+      - name: Keep the M1-mutants results
+        if: always()
+        run: mkdir -p "$RUNNER_TEMP/dsl-aiken" && cp -r examples/dsl-aiken/build/test-results/test "$RUNNER_TEMP/dsl-aiken/m1-mutants" || true
+
+      # I8 (#234 review D7): both modules traced, so that every refusal is compared by its check or require key.
+      - name: Test the M1 and M2 contracts traced, with their mutants (refusals compared by trace class)
+        timeout-minutes: 240
+        run: ./gradlew --no-watch-fs :examples:dsl-aiken:test -Pjoust.traces -Pjoust.aiken.mutantsM2 -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+
+      - name: Check that the traced parity tests ran, and D10
+        run: python3 .github/ci/check-aiken-parity.py --traced --m2
+
+      - name: Upload the test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aiken-test-results
+          path: |
+            julc-state-aiken/build/test-results/test/*.xml
+            ${{ runner.temp }}/dsl-aiken/untraced/*.xml
+            ${{ runner.temp }}/dsl-aiken/m1-mutants/*.xml
+            examples/dsl-aiken/build/test-results/test/*.xml
+          if-no-files-found: warn
+
+  # The Aiken legs (the four-way vectors of M1, M3 and M4 with the Aiken validator as a further leg, the five-way leg on
+  # generated programs, rule 8 on generated programs, the refusal-removal suites), split from the aiken job: under JuLC
+  # 0.1.0-pre24 (default COMPACT, about 2x slower compiles than pre22) the aiken job took 221 minutes on the runner to
+  # reach these steps (measured; 197 of them in its two mutation runs), and these steps took 98 minutes on pre22
+  # (measured), so together they are projected past GitHub's 360-minute job limit.
+  # Every input is built here by Gradle (examples:dsl-aiken, -m3 and -m4's classes); none is an earlier step's result.
+  aiken-legs:
+    if: ${{ !inputs.fuzz_minutes }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        with:
+          gradle-home-cache-strict-match: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      # The pinned compiler (AikenPins.COMPILER_NPM): .github/ci/install-aiken.sh sets AIKEN_BIN.
+      - name: Install Aiken v1.1.23
+        run: .github/ci/install-aiken.sh
+
+      # The four- and five-way vectors of the M1 contracts with the Aiken validator as a further leg (#234 review C8),
+      # and a consumer building a .jsc contract through the plugin under onchain = 'aiken' (#234 review C10, D4).
+      - name: Four-way vectors on the Aiken validators, and the plugin's Aiken consumer
+        run: |
+          ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegTest -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 .github/ci/check-aiken-parity.py --leg
+          # #253 r8: the same leg on the traced builds (-Pjoust.traces), its own check, as every other leg runs both.
+          ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegTest -Pjoust.traces -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 .github/ci/check-aiken-parity.py --leg --traced
+          ./gradlew --no-watch-fs :julc-state-gradle-plugin:test --tests '*AikenConsumerTest*' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+
+      # ADR-0026 M2c (#242 review C2/C3/R2): the five-way target's Aiken leg on generated programs (its seeds replayed,
+      # each program's Aiken script from the toolchain's two phases), the toolchain's parity with the processor path for
+      # M1 and M2 at both trace levels, and its phase tests, with the compiler required; then the check that the leg ran
+      # (required=true reached the test JVM, programs and contexts on both validators, ill-typed vectors, no mismatch).
+      - name: Five-way Aiken leg on generated programs, and the toolchain's M2 parity
+        run: |
+          ./gradlew --no-watch-fs :julc-state-toolchain:test --tests '*FiveWayFuzzTest' --tests '*FiveWayRegressionTest' --tests '*AikenToolchainCorpusParityTest' --tests '*AikenToolchainPhasesTest' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 .github/ci/check-aiken-parity.py --five-way
+
+      # #253 C212's regression (reorderExplained): rule 8 on generated programs alone, and again after the classes that ran
+      # before it in a full module run, so a result that holds only in one order fails here.
+      - name: Rule 8 on generated programs, independent of the classes run before it
+        run: |
+          ./gradlew --no-watch-fs :julc-state-toolchain:test --tests '*AikenLegGeneratedRawTest' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          # #253 r7 C342: each invocation's own report: every declared test ran and passed (none skipped).
+          mkdir -p "$RUNNER_TEMP/generated-raw" && cp julc-state-toolchain/build/test-results/test/TEST-*AikenLegGeneratedRawTest.xml "$RUNNER_TEMP/generated-raw/"
+          python3 .github/ci/check-aiken-parity.py --junit "$RUNNER_TEMP/generated-raw" AikenLegGeneratedRawTest 5
+          ./gradlew --no-watch-fs :julc-state-toolchain:test --tests '*AikenLegGeneratedRawOrderTest' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          mkdir -p "$RUNNER_TEMP/generated-raw-order" && cp julc-state-toolchain/build/test-results/test/TEST-*AikenLegGeneratedRawOrderTest.xml "$RUNNER_TEMP/generated-raw-order/"
+          python3 .github/ci/check-aiken-parity.py --junit "$RUNNER_TEMP/generated-raw-order" AikenLegGeneratedRawOrderTest 1
+
+      # ADR-0026 M3c: the M3 contracts' four-way tests with the Aiken validator as a further leg (verdicts; refusals' keys,
+      # whole trace lists in the traced build; budgets), their size table on both backends, and the toolchain's two phases
+      # against examples:dsl-aiken-m3's Gradle build, untraced and traced, with the compiler required. #253 V601: then the
+      # native pass (the same classes on the Aiken builds' own transactions, each evaluation paired with the JuLC run's).
+      # #262 V1011: after each Gradle call, the check that both tasks ran their classes (no skip: a failed assumption is
+      # one) and printed their summaries for that build (contexts, rule 8 edits, native evaluations; no problem or mismatch).
+      - name: M3 four-way vectors on the Aiken validators, the native pass, and the toolchain's M3 parity
+        run: |
+          ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM3Test :julc-state-toolchain:aikenLegM3NativeTest -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 .github/ci/check-aiken-parity.py --m3
+          mkdir -p "$RUNNER_TEMP/aiken-leg-m3" && cp -r julc-state-toolchain/build/test-results/aikenLegM3Test "$RUNNER_TEMP/aiken-leg-m3/untraced"
+          cp -r julc-state-toolchain/build/test-results/aikenLegM3NativeTest "$RUNNER_TEMP/aiken-leg-m3/untraced-native"
+          # #253 r7 (C218): the native pass ran, paired, and listed exactly the reviewed undescribed constructors.
+          python3 .github/ci/check-aiken-parity.py --m3-native "$RUNNER_TEMP/aiken-leg-m3/untraced-native"
+          ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM3Test :julc-state-toolchain:aikenLegM3NativeTest -Pjoust.traces -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 .github/ci/check-aiken-parity.py --m3 --traced
+          python3 .github/ci/check-aiken-parity.py --m3-native julc-state-toolchain/build/test-results/aikenLegM3NativeTest
+
+      # ADR-0026 M4b: the same over the M4 contracts (BigMap state, the .jsc library Shop imports): the four-way tests with
+      # the Aiken leg (the MapVerifier's claims renamed to the Aiken policy), the size table on both backends, the
+      # toolchain's two phases against examples:dsl-aiken-m4's Gradle build, then the native pass; untraced and traced.
+      - name: M4 four-way vectors on the Aiken validators, the native pass, and the toolchain's M4 parity
+        run: |
+          ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM4Test :julc-state-toolchain:aikenLegM4NativeTest -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 .github/ci/check-aiken-parity.py --m4
+          mkdir -p "$RUNNER_TEMP/aiken-leg-m4" && cp -r julc-state-toolchain/build/test-results/aikenLegM4Test "$RUNNER_TEMP/aiken-leg-m4/untraced"
+          cp -r julc-state-toolchain/build/test-results/aikenLegM4NativeTest "$RUNNER_TEMP/aiken-leg-m4/untraced-native"
+          ./gradlew --no-watch-fs :julc-state-toolchain:aikenLegM4Test :julc-state-toolchain:aikenLegM4NativeTest -Pjoust.traces -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 .github/ci/check-aiken-parity.py --m4 --traced
+
+      # #262 C310: the suites that each removed a refusal of the Aiken backend (reserved type names, generated constructor
+      # names, two contracts of one name, a library fn named like a method, actionless contracts, indexOf over a Value, and
+      # round r1's: BigMap-only states, reserved owned-record names, stdlib import names, rule 8's verdict rules), in the
+      # default and the traced build, every leg compared by verdict and whole trace list; required, and checked from the
+      # JUnit XML: every class ran, with tests, none skipped, none failed.
+      - name: The refusal-removal suites with the compiler required
+        run: |
+          ./gradlew --no-watch-fs :julc-state-toolchain:test --tests '*AikenReservedTypeNamesFourWayTest' --tests '*AikenGeneratedCtorNamesFourWayTest' --tests '*AikenSameNameContractsFourWayTest' --tests '*AikenLibraryNameClashFourWayTest' --tests '*AikenActionlessFourWayTest' --tests '*AikenIndexOfValueFourWayTest' --tests '*AikenRound1FourWayTest' --tests '*AikenRawVerdictTest' -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+          python3 - <<'PY'
+          import glob, sys, xml.etree.ElementTree as ET
+          need = ["AikenReservedTypeNamesFourWayTest", "AikenGeneratedCtorNamesFourWayTest", "AikenSameNameContractsFourWayTest",
+                  "AikenLibraryNameClashFourWayTest", "AikenActionlessFourWayTest", "AikenIndexOfValueFourWayTest",
+                  "AikenRound1FourWayTest", "AikenRawVerdictTest"]
+          bad = []
+          for c in need:
+              fs = glob.glob(f"julc-state-toolchain/build/test-results/test/TEST-org.julclang.state.toolchain.{c}.xml")
+              if not fs:
+                  bad.append(f"{c}: no results"); continue
+              r = ET.parse(fs[0]).getroot()
+              t, sk, f, e = (int(r.get(k, 0)) for k in ("tests", "skipped", "failures", "errors"))
+              print(f"{c}: {t} tests, {sk} skipped, {f} failed, {e} errors")
+              if t == 0 or sk or f or e: bad.append(f"{c}: {t} tests, {sk} skipped, {f} failed, {e} errors")
+          for b in bad: print(f"::error::{b}")
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: Upload the test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aiken-legs-test-results
+          path: |
+            julc-state-toolchain/build/test-results/aikenLegTest/*.xml
+            ${{ runner.temp }}/generated-raw/*.xml
+            ${{ runner.temp }}/generated-raw-order/*.xml
+            ${{ runner.temp }}/aiken-leg-m3/untraced/*.xml
+            ${{ runner.temp }}/aiken-leg-m3/untraced-native/*.xml
+            julc-state-toolchain/build/test-results/aikenLegM3Test/*.xml
+            julc-state-toolchain/build/test-results/aikenLegM3NativeTest/*.xml
+            ${{ runner.temp }}/aiken-leg-m4/untraced/*.xml
+            ${{ runner.temp }}/aiken-leg-m4/untraced-native/*.xml
+            julc-state-toolchain/build/test-results/aikenLegM4Test/*.xml
+            julc-state-toolchain/build/test-results/aikenLegM4NativeTest/*.xml
+            julc-state-toolchain/build/test-results/test/*.xml
+            julc-state-toolchain/build/fuzz/*.txt
+          if-no-files-found: warn
+
+  # #262 r12 (ADR-0026 D10 on M4, Codex's #262 r1 review): the M4 contracts' mutants (every generated check of their
+  # validators, mapsOpened and mapsCommitted per arm included, every transition require, and bigmap.ak's checks and
+  # behaviour), each run on the M4 leg's four-way tests with rule 8's raw contexts, in the traced build (verdict, trace
+  # class and unit-test kills apart), in a job of its own (the aiken job runs the M1+M2 mutants, aiken-legs the legs).
+  aiken-m4-mutants:
+    if: ${{ !inputs.fuzz_minutes }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        with:
+          gradle-home-cache-strict-match: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      # The pinned compiler (AikenPins.COMPILER_NPM): .github/ci/install-aiken.sh sets AIKEN_BIN.
+      - name: Install Aiken v1.1.23
+        run: .github/ci/install-aiken.sh
+
+      - name: Test the M4 contracts traced, with their mutants (ADR-0026 D10 on M4)
+        timeout-minutes: 240
+        run: ./gradlew --no-watch-fs :examples:dsl-aiken:aikenMutantsM4 -Pjoust.traces -PnoDevnet -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" -Djoust.mapStore=memory --stacktrace
+
+      # No mutant, a survivor not listed equivalent, a mutant that did not compile, a broken run, a stale entry, a group not
+      # killed by a verdict, a contract the baseline did not reach or a contract or support module with no row: each fails.
+      - name: Check the M4 mutants (D10)
+        run: python3 .github/ci/check-aiken-parity.py --m4-mutants --traced
+
+      - name: Upload the test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aiken-m4-mutants-results
+          path: |
+            examples/dsl-aiken/build/test-results/aikenMutantsM4/*.xml
+          if-no-files-found: warn
+
+  # #244 r9: the processor suite with the compiler required, in its own jobs. Its M3 mutation runs (every mutant of each
+  # fixture on every recorded vector, ADR-0026 D10) and their closing step took the aiken job past its 75 minutes on a
+  # hosted runner, and the whole suite in one job past 150 minutes (r10): it runs in the shards of
+  # .github/ci/processor-aiken-shards.txt (each fixture with the classes that record vectors on its validators, the
+  # closing step in each), and aiken-processor-check checks that the shards together ran every class exactly once.
+  aiken-processor:
+    if: ${{ !inputs.fuzz_minutes }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240   # #262 r11: a fixture's mutation run may take up to 90 minutes (AikenMutants)
+    strategy:
+      fail-fast: false
+      matrix:
+        # The lines of .github/ci/processor-aiken-shards.txt, and rest (aiken-processor-check fails on a difference).
+        shard: [ m3-shared, keys-desk-purposes, rest ]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        with:
+          gradle-home-cache-strict-match: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      # The pinned compiler (AikenPins.COMPILER_NPM): .github/ci/install-aiken.sh sets AIKEN_BIN.
+      - name: Install Aiken v1.1.23
+        run: .github/ci/install-aiken.sh
+
+      # #230 review round 5 (D14): the processor suite with the compiler required, so that AikenBuildModesParityTest (the
+      # compiled default and traced builds on hand-built boundary contexts) cannot skip while CI is green.
+      - name: Test julc-state-processor with the compiler required (shard ${{ matrix.shard }})
+        run: ./gradlew --no-watch-fs :julc-state-processor:test :julc-state-processor:testInventory -PprocessorShard=${{ matrix.shard }} -Pjoust.aiken.required=true -Pjoust.aiken="$AIKEN_BIN" -Djoust.mapStore=memory --stacktrace
+
+      # #244 r9, r10 C170, r12 C171/C172: the shard ran every class it should, in full, and no other. The inventory is
+      # JUnit's own discovery, unfiltered (:julc-state-processor:testInventory; a dynamic, parameterized or nested test
+      # fails the check): each discovered test of the shard's classes has exactly one testcase. A required class (Build-
+      # ModesParity, the nine M3 fixtures, the closing step in every shard) and every class the shard file names pass every
+      # test, none skipped. Its own tests run first.
+      - name: Check that the shard's compiler-backed suites ran in full
+        run: |
+          python3 scripts/test/processor_aiken_check_test.py
+          python3 .github/ci/check-processor-aiken.py --shard ${{ matrix.shard }}
+
+      - name: Upload the test results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aiken-processor-test-results-${{ matrix.shard }}
+          path: |
+            julc-state-processor/build/test-results/test/*.xml
+            julc-state-processor/build/test-inventory/inventory.json
+          if-no-files-found: warn
+
+  # #244 r10, r12, r13: the union of the aiken-processor shards: every shard's inventory is the one discovered here on the
+  # commit (C177); every required class is discovered (C176); every discovered test
+  # of the module has exactly one testcase, in its class's shard (the closing step's in every shard); the closing step
+  # closed each of the 12 mutation-tested validators in exactly one shard, with its kind check wherever one closed.
+  aiken-processor-check:
+    if: ${{ !cancelled() && !inputs.fuzz_minutes }}
+    needs: aiken-processor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          persist-credentials: false
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          java-version: '25'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        with:
+          gradle-home-cache-strict-match: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      # #244 r13 C177: the reference inventory, discovered here on the checked-out commit (JUnit discovery only, no test
+      # runs): every shard's inventory must equal it, so a stale or edited inventory cannot pass a partial run.
+      - name: Discover the reference test inventory
+        run: ./gradlew --no-watch-fs :julc-state-processor:testInventory -Djoust.mapStore=memory --stacktrace && mkdir -p "$RUNNER_TEMP/reference" && cp julc-state-processor/build/test-inventory/inventory.json "$RUNNER_TEMP/reference/inventory.json"
+
+      - name: Download the shards' test results
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: aiken-processor-test-results-*
+          path: ${{ runner.temp }}/shards
+
+      - name: Check the union of the shards
+        run: |
+          python3 scripts/test/processor_aiken_check_test.py
+          args=()
+          for d in "$RUNNER_TEMP"/shards/aiken-processor-test-results-*; do args+=("${d##*/aiken-processor-test-results-}=$d"); done
+          python3 .github/ci/check-processor-aiken.py --union "${args[@]}" --reference "$RUNNER_TEMP/reference/inventory.json"
+
   build:
     if: ${{ !inputs.fuzz_minutes }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 150   # JuLC 0.1.0-pre24 compiles about 2x slower than pre22: the hash-stability tests alone take an estimated ~50 minutes
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -174,7 +615,9 @@ jobs:
           ln -sfn ../../state-client js/node_modules/@julclang/state-client
           ln -sfn ../../joust-runtime js/node_modules/@julclang/joust-runtime
           node --test js/mutation/timing.test.mjs
-          (cd js/joust && ../../scripts/node-test.sh joust-cli test/cli.test.js test/dev-stage.test.js test/upgrade.test.js test/deploy.test.js test/transitions.test.js test/coverage.test.js test/costs.test.js)
+          # A test that hangs, or leaves a server open, fails its file after five minutes with its name, not the job at its limit
+          # (#254: a dev server left open kept dev-stage.test.js running). The whole list takes seconds.
+          (cd js/joust && ../../scripts/node-test.sh joust-cli --test-timeout=300000 test/cli.test.js test/dev-stage.test.js test/upgrade.test.js test/deploy.test.js test/transitions.test.js test/coverage.test.js test/costs.test.js)
           # Unlinked again: npm installing into js/node_modules below would reify through the links and prune the
           # client's own node_modules, which the dApp page's build needs.
           rm -r js/node_modules/@julclang
@@ -194,7 +637,7 @@ jobs:
           node --test .github/scripts/npm-dist-tag-test.mjs
 
       # The mutation gates' own tests (scripts/test: review r3, design F19, Codex C12 and C13): the summaries and selectors
-      # on synthetic reports, baselines and repositories.
+      # on synthetic reports, baselines and repositories; and check-aiken-parity.py's (#234 review C18).
       - name: Test the mutation gates
         run: python3 -m unittest discover -s scripts/test -p '*_test.py' -v
 
@@ -282,7 +725,7 @@ jobs:
   engines:
     if: ${{ !inputs.fuzz_minutes }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 75   # the Aiken engine's image and its Node test too
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -355,7 +798,7 @@ jobs:
       - name: Build the engines
         run: >-
           ./gradlew :julc-state-runtime-wasm:runtimeWasm :julc-state-toolchain:toolchainWasm
-          -PgraalvmHome="$GRAALVM_HOME" --stacktrace
+          :julc-state-toolchain:toolchainAikenWasm -PgraalvmHome="$GRAALVM_HOME" --stacktrace
 
       # The digests are written before anything runs the engines, from the files the build wrote.
       - name: Pack the packages with their engines
@@ -370,6 +813,13 @@ jobs:
           { echo '### Engines'; echo '```'; cat js/engines.sha256; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           ls -l js/joust-runtime/engine js/joust/engine
           for p in state-client joust-runtime joust create-joust; do (cd "js/$p" && npm pack --dry-run --ignore-scripts); done
+          # ADR-0026 D11 r24: @julclang/joust-aiken, the Node-only Aiken engine (release.yml publishes it with the others).
+          # Its digest is in the summary only: no later job uses it, so it is not uploaded.
+          mkdir -p js/joust-aiken/engine
+          cp julc-state-toolchain/build/wasm-aiken/{joust-toolchain-aiken.js,joust-toolchain-aiken.js.wasm,package.json} js/joust-aiken/engine/
+          { echo '### Aiken engine (@julclang/joust-aiken)'; echo '```'; (cd js && sha256sum joust-aiken/engine/*); echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          ls -l js/joust-aiken/engine
+          (cd js/joust-aiken && npm pack --dry-run --ignore-scripts)
 
       # Uploaded at once (before the steps below run the engines), for the cli and vscode jobs and for reviewers.
       - name: Upload the engines
@@ -383,6 +833,16 @@ jobs:
             js/engines.head
           if-no-files-found: error
           retention-days: 14
+
+      # ADR-0026 D11 r24: the Aiken engine in Node, driven by the npm build's own compiler step, builds examples/dsl-aiken
+      # as Gradle does and refuses every tampered compiler report (julc-state-toolchain/src/test/js/aiken-in-node.mjs).
+      - name: Install Aiken v1.1.23
+        run: .github/ci/install-aiken.sh
+
+      - name: Test the Aiken engine in Node
+        run: >-
+          ./gradlew --no-watch-fs :julc-state-toolchain:toolchainAikenWasmTest -Pjoust.aiken.required=true
+          -Pjoust.aiken="$AIKEN_BIN" -Djoust.mapStore=memory -PgraalvmHome="$GRAALVM_HOME" --stacktrace
 
       # Every create-joust template, built by the toolchain engine just built: the .jsc and Java counters must give the
       # same description and client. This repository's packages are linked beside js/joust (no registry).
@@ -466,10 +926,15 @@ jobs:
           bash scripts/setup-js.sh
           ./gradlew :julc-state-host:nodeHostConformance
           # #130 r1 (design D3): migrate was removed with .jsc v1 (#111); M5d's fmt and write-regular run here.
-          (cd js/joust && ../../scripts/node-test.sh joust --test-concurrency=1 test/abi.test.js test/cold-engine.test.js test/coverage-cli.test.js test/explore.test.js test/scenario-cli.test.js \
+          # #254 C153: the npm build's Aiken step (aiken, pairing) and its end-to-end build (aiken-build: the Aiken engine
+          # packed above and the compiler installed above, required: a missing one fails, never skips). dev-vite: joust dev
+          # with the project's Vite (#254 C168), which only setup-js installs. #254 V710: manifest (C174's mirror of the runtime
+          # engine's ProgramManifest), required: a missing fixture or engine fails. V711: a hung file fails by name after 15
+          # minutes (aiken-build's C147 case takes about 4 minutes in CI), not at the job's timeout.
+          (cd js/joust && JOUST_AIKEN_REQUIRED=true JOUST_MANIFEST_REQUIRED=true ../../scripts/node-test.sh joust --test-concurrency=1 --test-timeout=900000 test/abi.test.js test/cold-engine.test.js test/coverage-cli.test.js test/explore.test.js test/scenario-cli.test.js \
             test/fmt.test.js test/libraries.test.js test/offline-ledger.test.js test/record-transitions.test.js test/sources.test.js test/visualize.test.js test/worker-limits.test.js \
-            test/write-regular.test.js)
-          (cd js/joust-runtime && ../../scripts/node-test.sh joust-runtime --test-concurrency=1 test/compat.test.js \
+            test/write-regular.test.js test/aiken.test.js test/aiken-build.test.js test/pairing.test.js test/dev-vite.test.js test/manifest.test.js)
+          (cd js/joust-runtime && ../../scripts/node-test.sh joust-runtime --test-concurrency=1 --test-timeout=900000 test/compat.test.js \
             test/exnref.test.js test/keyed-window.test.js test/manifest.test.js test/messages.test.js \
             test/mirror.test.js test/mpf.test.js test/reference-scripts.test.js)
 
@@ -1063,7 +1528,7 @@ jobs:
   devnet:
     needs: plan
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90   # shard 4 took 49 of 60 minutes under JuLC 0.1.0-pre24 (43.5 on pre22)
     strategy:
       fail-fast: false
       matrix:
@@ -1107,10 +1572,18 @@ jobs:
           (cd examples/dapp/frontend && npm ci --ignore-scripts)
           npm install --no-save --no-package-lock --ignore-scripts --prefix js vite-plugin-node-polyfills@0.28.0 @rollup/plugin-inject@5.0.5
 
+      # examples:dsl-aiken, examples:dsl-aiken-m3 (ADR-0026 M3c) and examples:dsl-aiken-m4 (M4b) deploy their Aiken validators (ADR-0026 D10): their
+      # shard installs the pinned compiler and requires it (#234 review D3).
+      - name: Install Aiken v1.1.23
+        if: contains(matrix.shard.tasks, ':examples:dsl-aiken')
+        run: |
+          .github/ci/install-aiken.sh
+          echo "AIKEN_ARGS=-Pjoust.aiken.required=true -Pjoust.aiken=$(grep '^AIKEN_BIN=' "$GITHUB_ENV" | tail -1 | cut -d= -f2-)" >> "$GITHUB_ENV"
+
       - name: Compile
         env:
           TASKS: ${{ matrix.shard.tasks }}
-        run: ./gradlew ${TASKS//:test/:testClasses} --stacktrace
+        run: ./gradlew ${TASKS//:test/:testClasses} ${AIKEN_ARGS:-} --stacktrace
 
       # DappDevnetTest skips itself without the generated clients and the dependencies of the page it serves.
       - name: Generate the dApp's clients and build its page
@@ -1132,7 +1605,48 @@ jobs:
         run: |
           extra=()
           if [ "$TASKS" = ":julc-state-host:test" ]; then extra+=(-PjoustHostE2e); fi
-          ./gradlew $TASKS -PdevnetOnly "${extra[@]}" --continue --stacktrace
+          ./gradlew $TASKS -PdevnetOnly ${AIKEN_ARGS:-} "${extra[@]}" --continue --stacktrace
+
+      # ADR-0026 M3c (#253 C127): examples:dsl-aiken-m3's DevKit runs on the Aiken scripts (test) and on the JuLC twin
+      # (julcTwinTest) both ran in full: the same tests in both, none failed or skipped.
+      - name: Check that both M3 DevKit suites ran
+        if: always() && contains(matrix.shard.tasks, ':examples:dsl-aiken-m3:test')
+        run: |
+          python3 - <<'EOF'
+          import glob, sys, xml.etree.ElementTree as ET
+          names, problems = {}, []
+          for suite in ('test', 'julcTwinTest'):
+              fs = glob.glob(f'examples/dsl-aiken-m3/build/test-results/{suite}/*.xml')
+              cases = [c for f in fs for c in ET.parse(f).getroot().iter('testcase')]
+              bad = [c.get('name') for c in cases if c.find('skipped') is not None or c.find('failure') is not None or c.find('error') is not None]
+              names[suite] = sorted(c.get('name') for c in cases)
+              print(f"examples:dsl-aiken-m3 {suite}: {len(cases)} tests, {len(bad)} failed or skipped")
+              if not cases: problems.append(f"{suite}: no test ran")
+              if bad: problems.append(f"{suite}: failed or skipped {bad}")
+          if names['test'] != names['julcTwinTest']: problems.append(f"the suites ran different tests: {names}")
+          for p in problems: print(f"::error::{p}")
+          sys.exit(1 if problems else 0)
+          EOF
+      # ADR-0026 M4b: examples:dsl-aiken-m4's DevKit runs on the Aiken scripts (test) and on the JuLC twin
+      # (julcTwinTest) both ran in full: the same tests in both, none failed or skipped.
+      - name: Check that both M4 DevKit suites ran
+        if: always() && contains(matrix.shard.tasks, ':examples:dsl-aiken-m4:test')
+        run: |
+          python3 - <<'EOF'
+          import glob, sys, xml.etree.ElementTree as ET
+          names, problems = {}, []
+          for suite in ('test', 'julcTwinTest'):
+              fs = glob.glob(f'examples/dsl-aiken-m4/build/test-results/{suite}/*.xml')
+              cases = [c for f in fs for c in ET.parse(f).getroot().iter('testcase')]
+              bad = [c.get('name') for c in cases if c.find('skipped') is not None or c.find('failure') is not None or c.find('error') is not None]
+              names[suite] = sorted(c.get('name') for c in cases)
+              print(f"examples:dsl-aiken-m4 {suite}: {len(cases)} tests, {len(bad)} failed or skipped")
+              if not cases: problems.append(f"{suite}: no test ran")
+              if bad: problems.append(f"{suite}: failed or skipped {bad}")
+          if names['test'] != names['julcTwinTest']: problems.append(f"the suites ran different tests: {names}")
+          for p in problems: print(f"::error::{p}")
+          sys.exit(1 if problems else 0)
+          EOF
 
       - name: Capture chain and indexer heights on failure
         if: failure()

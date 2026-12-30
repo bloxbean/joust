@@ -1,0 +1,1236 @@
+{
+  "preamble": {
+    "title": "org.julclang.state.examples.dsl.Guild",
+    "description": "JOUST contract Guild (ADR-0013 D3)",
+    "version": "0.0.0",
+    "plutusVersion": "v3",
+    "compiler": {
+      "name": "joust"
+    }
+  },
+  "validators": [
+    {
+      "title": "GuildValidator.mint",
+      "redeemer": {
+        "title": "redeemer",
+        "schema": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.GuildValidator.Lifecycle"
+        }
+      }
+    },
+    {
+      "title": "GuildValidator.spend",
+      "datum": {
+        "title": "datum",
+        "schema": {
+          "title": "Datum",
+          "description": "The state (instance tokens) or an owned object's Holding (0x4f tokens)",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/org.julclang.state.examples.dsl.Guild.State"
+            },
+            {
+              "$ref": "#/definitions/org.julclang.state.examples.dsl.GuildValidator.Holding_Hero"
+            },
+            {
+              "$ref": "#/definitions/org.julclang.state.examples.dsl.GuildValidator.Holding_Item"
+            }
+          ]
+        }
+      },
+      "redeemer": {
+        "title": "redeemer",
+        "schema": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.GuildValidator.Calls"
+        }
+      }
+    }
+  ],
+  "x-joust": {
+    "version": 2,
+    "contract": "Guild",
+    "package": "org.julclang.state.examples.dsl",
+    "validator": "GuildValidator",
+    "client": "GuildClient",
+    "state": {
+      "$ref": "#/definitions/org.julclang.state.examples.dsl.Guild.State"
+    },
+    "stakeSelf": false,
+    "minAda": 2300000,
+    "maxDatumBytes": 160,
+    "assetAware": false,
+    "owned": [
+      {
+        "type": "org.julclang.state.examples.dsl.Guild.Hero",
+        "simple": "Hero",
+        "lookup": "hero",
+        "holding": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.GuildValidator.Holding_Hero"
+        },
+        "tag": 0,
+        "multi": true
+      },
+      {
+        "type": "org.julclang.state.examples.dsl.Guild.Item",
+        "simple": "Item",
+        "lookup": "item",
+        "holding": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.GuildValidator.Holding_Item"
+        },
+        "tag": 1,
+        "multi": true
+      }
+    ],
+    "creations": [
+      {
+        "name": "init",
+        "kind": "init",
+        "redeemer": {
+          "purpose": "mint",
+          "constructor": "CreateInstance",
+          "index": 0
+        },
+        "args": [
+          {
+            "name": "minLevel",
+            "type": "BigInteger",
+            "schema": {
+              "dataType": "integer"
+            }
+          }
+        ],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "needsService": false,
+        "recipe": {
+          "transition": "init",
+          "redeemerFields": [
+            "seed",
+            "minLevel",
+            "ctx"
+          ],
+          "target": "org.julclang.state.examples.dsl.Guild.State",
+          "shared": false,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "minLevel"
+          ],
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "recruit",
+        "kind": "ownedInit",
+        "redeemer": {
+          "purpose": "mint",
+          "constructor": "Recruit",
+          "index": 2
+        },
+        "args": [],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Guild.Hero",
+        "needsService": false,
+        "recipe": {
+          "transition": "recruit",
+          "redeemerFields": [
+            "seed",
+            "instance",
+            "ctx"
+          ],
+          "target": "org.julclang.state.examples.dsl.Guild.Hero",
+          "shared": true,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [],
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "forge",
+        "kind": "ownedInit",
+        "redeemer": {
+          "purpose": "mint",
+          "constructor": "Forge",
+          "index": 3
+        },
+        "args": [
+          {
+            "name": "power",
+            "type": "BigInteger",
+            "schema": {
+              "dataType": "integer"
+            }
+          }
+        ],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Guild.Item",
+        "needsService": false,
+        "recipe": {
+          "transition": "forge",
+          "redeemerFields": [
+            "seed",
+            "instance",
+            "power",
+            "ctx"
+          ],
+          "target": "org.julclang.state.examples.dsl.Guild.Item",
+          "shared": true,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "power"
+          ],
+          "stepEvents": false
+        }
+      }
+    ],
+    "actions": [
+      {
+        "name": "setOpen",
+        "kind": "action",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "SetOpen",
+          "index": 0
+        },
+        "fields": [
+          "nowOpen"
+        ],
+        "args": [
+          {
+            "name": "nowOpen",
+            "type": "boolean",
+            "schema": {
+              "title": "Bool",
+              "anyOf": [
+                {
+                  "title": "False",
+                  "dataType": "constructor",
+                  "index": 0,
+                  "fields": []
+                },
+                {
+                  "title": "True",
+                  "dataType": "constructor",
+                  "index": 1,
+                  "fields": []
+                }
+              ]
+            }
+          }
+        ],
+        "ctx": false,
+        "payable": false,
+        "takesAssets": false,
+        "policies": {
+          "signedBy": [
+            "master"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": false,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "setOpen",
+          "redeemerFields": [
+            "nowOpen"
+          ],
+          "target": "org.julclang.state.examples.dsl.Guild.State",
+          "shared": false,
+          "signers": [
+            {
+              "field": "master",
+              "index": 0
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "nowOpen"
+          ],
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "admit",
+        "kind": "action",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Admit",
+          "index": 1
+        },
+        "fields": [
+          "heroId",
+          "ctx"
+        ],
+        "args": [
+          {
+            "name": "heroId",
+            "type": "byte[]",
+            "schema": {
+              "dataType": "bytes"
+            }
+          }
+        ],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "policies": {
+          "signedBy": [],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": "Guild.Hero",
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": false,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "admit",
+          "redeemerFields": [
+            "heroId",
+            "ctx"
+          ],
+          "target": "org.julclang.state.examples.dsl.Guild.State",
+          "shared": false,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "$admitted",
+            "heroId"
+          ],
+          "admits": "Guild.Hero",
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "admitItem",
+        "kind": "action",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "AdmitItem",
+          "index": 2
+        },
+        "fields": [
+          "item",
+          "ctx"
+        ],
+        "args": [
+          {
+            "name": "item",
+            "type": "byte[]",
+            "schema": {
+              "dataType": "bytes"
+            }
+          }
+        ],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "policies": {
+          "signedBy": [],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": "Guild.Item",
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": false,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "admitItem",
+          "redeemerFields": [
+            "item",
+            "ctx"
+          ],
+          "target": "org.julclang.state.examples.dsl.Guild.State",
+          "shared": false,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "item"
+          ],
+          "admits": "Guild.Item",
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "levelUp",
+        "kind": "ownedAction",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "LevelUp",
+          "index": 3
+        },
+        "fields": [],
+        "args": [],
+        "ctx": false,
+        "payable": false,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Guild.Hero",
+        "policies": {
+          "signedBy": [
+            "owner"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": false,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "levelUp",
+          "redeemerFields": [],
+          "target": "org.julclang.state.examples.dsl.Guild.Hero",
+          "shared": false,
+          "signers": [
+            {
+              "field": "owner",
+              "index": 0
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [],
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "transfer",
+        "kind": "ownedAction",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Transfer",
+          "index": 4
+        },
+        "fields": [
+          "into",
+          "ctx"
+        ],
+        "args": [],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Guild.Hero",
+        "policies": {
+          "signedBy": [
+            "owner"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": true,
+          "into": true,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": false,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": true,
+        "recipe": {
+          "transition": "transfer",
+          "redeemerFields": [
+            "into",
+            "ctx"
+          ],
+          "target": "org.julclang.state.examples.dsl.Guild.Hero",
+          "shared": true,
+          "signers": [
+            {
+              "field": "owner",
+              "index": 0
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "$into"
+          ],
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "enchant",
+        "kind": "ownedAction",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Enchant",
+          "index": 5
+        },
+        "fields": [
+          "by"
+        ],
+        "args": [
+          {
+            "name": "by",
+            "type": "BigInteger",
+            "schema": {
+              "dataType": "integer"
+            }
+          }
+        ],
+        "ctx": false,
+        "payable": false,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Guild.Item",
+        "policies": {
+          "signedBy": [
+            "owner"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": false,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "enchant",
+          "redeemerFields": [
+            "by"
+          ],
+          "target": "org.julclang.state.examples.dsl.Guild.Item",
+          "shared": false,
+          "signers": [
+            {
+              "field": "owner",
+              "index": 0
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "by"
+          ],
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "carry",
+        "kind": "ownedAction",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Carry",
+          "index": 6
+        },
+        "fields": [
+          "into",
+          "ctx"
+        ],
+        "args": [],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Guild.Item",
+        "policies": {
+          "signedBy": [
+            "owner"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": true,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": false,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": true,
+        "recipe": {
+          "transition": "carry",
+          "redeemerFields": [
+            "into",
+            "ctx"
+          ],
+          "target": "org.julclang.state.examples.dsl.Guild.Item",
+          "shared": false,
+          "signers": [
+            {
+              "field": "owner",
+              "index": 0
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "$into"
+          ],
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "retire",
+        "kind": "ownedDestroy",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Retire",
+          "index": 7
+        },
+        "fields": [
+          "ctx"
+        ],
+        "args": [],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Guild.Hero",
+        "policies": {
+          "signedBy": [
+            "owner"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": false,
+          "payouts": true,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "retire",
+          "redeemerFields": [
+            "ctx"
+          ],
+          "burn": {
+            "constructor": "BurnInstance",
+            "index": 1
+          },
+          "target": "org.julclang.state.examples.dsl.Guild.Hero",
+          "shared": false,
+          "signers": [
+            {
+              "field": "owner",
+              "index": 0
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [],
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "scrap",
+        "kind": "ownedDestroy",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Scrap",
+          "index": 8
+        },
+        "fields": [
+          "ctx"
+        ],
+        "args": [],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "owned": "org.julclang.state.examples.dsl.Guild.Item",
+        "policies": {
+          "signedBy": [
+            "owner"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": false,
+          "payouts": true,
+          "sends": false,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": false,
+        "recipe": {
+          "transition": "scrap",
+          "redeemerFields": [
+            "ctx"
+          ],
+          "burn": {
+            "constructor": "BurnInstance",
+            "index": 1
+          },
+          "target": "org.julclang.state.examples.dsl.Guild.Item",
+          "shared": false,
+          "signers": [
+            {
+              "field": "owner",
+              "index": 0
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [],
+          "stepEvents": false
+        }
+      }
+    ],
+    "views": [
+      {
+        "name": "open",
+        "returns": {
+          "title": "Bool",
+          "anyOf": [
+            {
+              "title": "False",
+              "dataType": "constructor",
+              "index": 0,
+              "fields": []
+            },
+            {
+              "title": "True",
+              "dataType": "constructor",
+              "index": 1,
+              "fields": []
+            }
+          ]
+        },
+        "args": []
+      }
+    ],
+    "tokens": {
+      "instance": "blake2b_256(seed txId ++ I2OSP(seed index, 2)), 32 bytes",
+      "object": "0x4f ++ blake2b_224(seed txId ++ I2OSP(seed index, 2)), 29 bytes",
+      "intent": "0x49 ++ blake2b_224(seed txId ++ I2OSP(seed index, 2)), 29 bytes"
+    },
+    "encoding": {
+      "canonicalMaps": true,
+      "note": "inline datums are canonical CBOR: map keys sorted (SortedMaps); records are constructor 0",
+      "json": {
+        "integer": "a decimal string (or a safe JavaScript integer)",
+        "bytes": "lowercase hex",
+        "constructor": "an object by field title; a sum type adds \"$variant\" (its constructor title)",
+        "Bool": "true or false",
+        "Optional": "null for None, else the value",
+        "list": "an array",
+        "map": "an array of [key, value] pairs, in canonical key order",
+        "Data": "hex CBOR of any Plutus data"
+      }
+    }
+  },
+  "definitions": {
+    "org.julclang.state.api.Ctx": {
+      "title": "Ctx",
+      "anyOf": [
+        {
+          "title": "Ctx",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "caller",
+              "dataType": "bytes"
+            },
+            {
+              "title": "received",
+              "dataType": "integer"
+            },
+            {
+              "title": "balance",
+              "dataType": "integer"
+            },
+            {
+              "title": "validFrom",
+              "dataType": "integer"
+            },
+            {
+              "title": "validTo",
+              "dataType": "integer"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.GuildValidator.Calls": {
+      "title": "Calls",
+      "anyOf": [
+        {
+          "title": "SetOpen",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "nowOpen",
+              "anyOf": [
+                {
+                  "title": "False",
+                  "dataType": "constructor",
+                  "index": 0,
+                  "fields": []
+                },
+                {
+                  "title": "True",
+                  "dataType": "constructor",
+                  "index": 1,
+                  "fields": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Admit",
+          "dataType": "constructor",
+          "index": 1,
+          "fields": [
+            {
+              "title": "heroId",
+              "dataType": "bytes"
+            },
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        },
+        {
+          "title": "AdmitItem",
+          "dataType": "constructor",
+          "index": 2,
+          "fields": [
+            {
+              "title": "item",
+              "dataType": "bytes"
+            },
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        },
+        {
+          "title": "LevelUp",
+          "dataType": "constructor",
+          "index": 3,
+          "fields": []
+        },
+        {
+          "title": "Transfer",
+          "dataType": "constructor",
+          "index": 4,
+          "fields": [
+            {
+              "title": "into",
+              "dataType": "bytes"
+            },
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        },
+        {
+          "title": "Enchant",
+          "dataType": "constructor",
+          "index": 5,
+          "fields": [
+            {
+              "title": "by",
+              "dataType": "integer"
+            }
+          ]
+        },
+        {
+          "title": "Carry",
+          "dataType": "constructor",
+          "index": 6,
+          "fields": [
+            {
+              "title": "into",
+              "dataType": "bytes"
+            },
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        },
+        {
+          "title": "Retire",
+          "dataType": "constructor",
+          "index": 7,
+          "fields": [
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        },
+        {
+          "title": "Scrap",
+          "dataType": "constructor",
+          "index": 8,
+          "fields": [
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.ledger.TxOutRef": {
+      "title": "TxOutRef",
+      "anyOf": [
+        {
+          "title": "TxOutRef",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "txId",
+              "dataType": "bytes"
+            },
+            {
+              "title": "index",
+              "dataType": "integer"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.GuildValidator.Lifecycle": {
+      "title": "Lifecycle",
+      "anyOf": [
+        {
+          "title": "CreateInstance",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "seed",
+              "$ref": "#/definitions/org.julclang.ledger.TxOutRef"
+            },
+            {
+              "title": "minLevel",
+              "dataType": "integer"
+            },
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        },
+        {
+          "title": "BurnInstance",
+          "dataType": "constructor",
+          "index": 1,
+          "fields": []
+        },
+        {
+          "title": "Recruit",
+          "dataType": "constructor",
+          "index": 2,
+          "fields": [
+            {
+              "title": "seed",
+              "$ref": "#/definitions/org.julclang.ledger.TxOutRef"
+            },
+            {
+              "title": "instance",
+              "dataType": "bytes"
+            },
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        },
+        {
+          "title": "Forge",
+          "dataType": "constructor",
+          "index": 3,
+          "fields": [
+            {
+              "title": "seed",
+              "$ref": "#/definitions/org.julclang.ledger.TxOutRef"
+            },
+            {
+              "title": "instance",
+              "dataType": "bytes"
+            },
+            {
+              "title": "power",
+              "dataType": "integer"
+            },
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.Guild.State": {
+      "title": "State",
+      "anyOf": [
+        {
+          "title": "State",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "master",
+              "dataType": "bytes"
+            },
+            {
+              "title": "isOpen",
+              "anyOf": [
+                {
+                  "title": "False",
+                  "dataType": "constructor",
+                  "index": 0,
+                  "fields": []
+                },
+                {
+                  "title": "True",
+                  "dataType": "constructor",
+                  "index": 1,
+                  "fields": []
+                }
+              ]
+            },
+            {
+              "title": "arrivals",
+              "dataType": "integer"
+            },
+            {
+              "title": "minLevel",
+              "dataType": "integer"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.Guild.Hero": {
+      "title": "Hero",
+      "anyOf": [
+        {
+          "title": "Hero",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "owner",
+              "dataType": "bytes"
+            },
+            {
+              "title": "level",
+              "dataType": "integer"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.GuildValidator.Holding_Hero": {
+      "title": "Holding_Hero",
+      "anyOf": [
+        {
+          "title": "Holding_Hero",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "instance",
+              "dataType": "bytes"
+            },
+            {
+              "title": "value",
+              "$ref": "#/definitions/org.julclang.state.examples.dsl.Guild.Hero"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.Guild.Item": {
+      "title": "Item",
+      "anyOf": [
+        {
+          "title": "Item",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "owner",
+              "dataType": "bytes"
+            },
+            {
+              "title": "power",
+              "dataType": "integer"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.GuildValidator.Holding_Item": {
+      "title": "Holding_Item",
+      "anyOf": [
+        {
+          "title": "Holding_Item",
+          "dataType": "constructor",
+          "index": 1,
+          "fields": [
+            {
+              "title": "instance",
+              "dataType": "bytes"
+            },
+            {
+              "title": "value",
+              "$ref": "#/definitions/org.julclang.state.examples.dsl.Guild.Item"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -5,7 +5,7 @@
 // A build's time counts from when the worker starts it; a build past it stops the worker. No worker is left behind.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -193,6 +193,177 @@ test('a host that does not start, or exits before it reports, rejects its builds
       setEngineHostForTests(null);
     }
   }
+});
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+// #254 C154, C155: the engine host leads a process group, which every process of its builds inherits; an expired build
+// stops the whole group, whether its compiler started long before the limit or just as it expires, and with whatever the
+// compiler started. The building process exits without stopping its hosts, so only the expiry can have stopped them.
+for (const [what, engineDir, startMs] of [['long before the limit', '/e/slow', 0], ['as the limit expires', '/e/late', 1900]]) {
+  test(`#254 C154: a build that expires stops its compiler and what it started, the compiler started ${what}`,
+    { skip: process.platform === 'win32' ? 'POSIX process groups' : false, timeout: 60_000 }, async () => {
+      const { execFileSync } = await import('node:child_process');
+      const script = `
+        import { buildInWorker, setEngineHostForTests } from ${JSON.stringify(new URL('../src/toolchain.js', import.meta.url).href)};
+        setEngineHostForTests(new URL(${JSON.stringify(new URL('./hosts/slow-compiler.mjs', import.meta.url).href)}));
+        const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+        try {
+          await buildInWorker({ files: {}, limits: { timeoutS: 2 },
+            aiken: { engineDir: ${JSON.stringify(engineDir)}, startMs: ${startMs}, binary: '/bin/false', parent: '/tmp' } });
+          console.log('resolved');
+        } catch (e) {
+          console.log('rejected ' + e.message);
+        }
+        await new Promise((r) => setTimeout(r, 1500));
+        // Only the expiry may have stopped them: not the stop of every host at this process's exit.
+        process.removeAllListeners('exit');
+        process.stdout.write('', () => process.exit(0));`;
+      const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 50_000 });
+      const pids = [];
+      try {
+        assert.match(out, /rejected the toolchain engine did not finish within 2 s/, out);
+        const host = Number(out.match(/host (\d+)/)[1]);
+        for (const m of out.matchAll(/compiler (\d+) child (\d+)/g)) pids.push(Number(m[1]), Number(m[2]));
+        if (startMs === 0) assert.equal(pids.length, 2, out);
+        // The whole group (host, compiler, its child, and any process starting as the build expired) is gone.
+        let group = true;
+        try {
+          process.kill(-host, 0);
+        } catch {
+          group = false;
+        }
+        assert.equal(group, false, `the engine host's process group ${host} is gone: ${out}`);
+        for (const pid of pids) assert.equal(alive(pid), false, `${pid} was stopped`);
+      } finally {
+        for (const pid of pids) if (alive(pid)) process.kill(pid, 'SIGKILL');
+      }
+    });
+}
+
+test('#254 C154: Ctrl-C during a build stops the engine host\'s group, and the process still ends by the signal',
+  { skip: process.platform === 'win32' ? 'POSIX process groups' : false, timeout: 60_000 }, async () => {
+    const { spawnSync } = await import('node:child_process');
+    const script = `
+      import { buildInWorker, setEngineHostForTests } from ${JSON.stringify(new URL('../src/toolchain.js', import.meta.url).href)};
+      setEngineHostForTests(new URL(${JSON.stringify(new URL('./hosts/slow-compiler.mjs', import.meta.url).href)}));
+      buildInWorker({ files: {}, limits: { timeoutS: 30 }, aiken: { engineDir: '/e/slow', binary: '/bin/false', parent: '/tmp' } })
+        .catch(() => {});
+      setTimeout(() => process.kill(process.pid, 'SIGINT'), 3000);`;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 50_000 });
+    const pids = [];
+    try {
+      assert.equal(r.signal, 'SIGINT', `${r.status} ${r.stdout} ${r.stderr}`);
+      const host = Number(r.stdout.match(/host (\d+)/)[1]);
+      for (const m of r.stdout.matchAll(/compiler (\d+) child (\d+)/g)) pids.push(Number(m[1]), Number(m[2]));
+      assert.equal(pids.length, 2, r.stdout);
+      for (let i = 0; i < 20 && pids.some(alive); i++) await new Promise((res) => setTimeout(res, 100));
+      for (const pid of pids) assert.equal(alive(pid), false, `${pid} was stopped`);
+      assert.equal(alive(host), false, 'the host was stopped');
+    } finally {
+      for (const pid of pids) if (alive(pid)) process.kill(pid, 'SIGKILL');
+    }
+  });
+
+test('#254 C148, C164: each Aiken build runs in a host of its own, stopped when the build settles; a plain build keeps the shared host',
+  { timeout: 60_000 }, async () => {
+    const { execFileSync } = await import('node:child_process');
+    const script = `
+      import { buildInWorker, liveWorkers, setEngineHostForTests } from ${JSON.stringify(new URL('../src/toolchain.js', import.meta.url).href)};
+      setEngineHostForTests(new URL(${JSON.stringify(new URL('./hosts/slow-compiler.mjs', import.meta.url).href)}));
+      const aiken = (engineDir) => ({ engineDir, binary: '/bin/false', parent: '/tmp' });
+      await buildInWorker({ files: {}, limits: { timeoutS: 20 } });
+      for (const d of ['/a/fast', '/a/fast', '/b/fast']) await buildInWorker({ files: {}, limits: { timeoutS: 20 }, aiken: aiken(d) });
+      await buildInWorker({ files: {}, limits: { timeoutS: 20 } });
+      await new Promise((r) => setTimeout(r, 500));
+      console.log('live ' + liveWorkers());
+      process.exit(0);`;
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 50_000 });
+    const hosts = [...out.matchAll(/host (\d+) engine (\S+)/g)].map((m) => m[1]);
+    assert.equal(hosts.length, 5, out);
+    assert.equal(new Set(hosts.slice(1, 4)).size, 3, `three Aiken builds, three hosts: ${out}`);
+    assert.ok(!hosts.slice(1, 4).includes(hosts[0]), 'never the shared host');
+    assert.equal(hosts[4], hosts[0], 'a plain build keeps the shared host');
+    assert.match(out, /live 1/, `only the shared host is left: ${out}`);
+    for (const h of hosts.slice(1, 4)) assert.equal(alive(Number(h)), false, `Aiken host ${h} was stopped`);
+  });
+
+test('#254 C164: a compiler that exits before what it started: the build settles and nothing it started survives',
+  { skip: process.platform === 'win32' ? 'POSIX process groups' : false, timeout: 60_000 }, async () => {
+    const { execFileSync } = await import('node:child_process');
+    const script = `
+      import { buildInWorker, setEngineHostForTests } from ${JSON.stringify(new URL('../src/toolchain.js', import.meta.url).href)};
+      setEngineHostForTests(new URL(${JSON.stringify(new URL('./hosts/slow-compiler.mjs', import.meta.url).href)}));
+      const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+      const r = await buildInWorker({ files: {}, limits: { timeoutS: 20 },
+        aiken: { engineDir: '/e/orphan', binary: '/bin/false', parent: '/tmp' } });
+      console.log('settled ' + r.ok);
+      await new Promise((r) => setTimeout(r, 500));
+      // Not the stop of every host at this process's exit: the build's own end.
+      process.removeAllListeners('exit');
+      process.stdout.write('', () => process.exit(0));`;
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 50_000 });
+    const m = out.match(/compiler (\d+) child (\d+)/);
+    const child = m ? Number(m[2]) : 0;
+    try {
+      assert.match(out, /settled false/, out);
+      assert.ok(m, out);
+      for (let i = 0; i < 20 && alive(child); i++) await new Promise((r) => setTimeout(r, 100));
+      assert.equal(alive(child), false, `the compiler's child ${child} was stopped with the build: ${out}`);
+    } finally {
+      if (child && alive(child)) process.kill(child, 'SIGKILL');
+    }
+  });
+
+test('#254 C180, C186: Aiken builds of one project run one at a time, however its parent is spelled, so none prunes a project another still needs; other projects overlap',
+  { timeout: 90_000 }, async () => {
+    const { execFileSync } = await import('node:child_process');
+    const { realpathSync, symlinkSync } = await import('node:fs');
+    // One project parent (not created yet: the first build makes it) by three spellings: its path, its real path (on
+    // macOS the temporary directory is /var, really /private/var) and through a link.
+    const base = mkdtempSync(join(tmpdir(), 'joust-projects-'));
+    const parent = join(base, '.joust', 'aiken');
+    const real = join(realpathSync.native(base), '.joust', 'aiken');
+    const linked = mkdtempSync(join(tmpdir(), 'joust-projects-link-'));
+    symlinkSync(base, join(linked, 'p'), 'dir');
+    const viaLink = join(linked, 'p', '.joust', 'aiken');
+    const other = mkdtempSync(join(tmpdir(), 'joust-projects-'));
+    try {
+      const script = `
+        import { buildInWorker, setEngineHostForTests } from ${JSON.stringify(new URL('../src/toolchain.js', import.meta.url).href)};
+        setEngineHostForTests(new URL(${JSON.stringify(new URL('./hosts/slow-compiler.mjs', import.meta.url).href)}));
+        const build = (label, parent, holdMs) => buildInWorker({ files: {}, limits: { timeoutS: 30 },
+          aiken: { engineDir: '/e/project', binary: '/bin/false', parent, label, holdMs } });
+        // The first holds its project longest: the others, were they to run beside it, would finish first and prune it.
+        await Promise.all([build('a', ${JSON.stringify(parent)}, 2500), build('b', ${JSON.stringify(real)}, 300),
+          build('d', ${JSON.stringify(viaLink)}, 300), build('c', ${JSON.stringify(other)}, 1500)]);
+        process.exit(0);`;
+      const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 80_000 });
+      const runs = Object.fromEntries([...out.matchAll(/build (\w) (\d+) (\d+) (\w+)/g)].map((m) => [m[1], { start: Number(m[2]), end: Number(m[3]), state: m[4] }]));
+      assert.deepEqual(Object.keys(runs).sort(), ['a', 'b', 'c', 'd'], out);
+      for (const k of ['a', 'b', 'c', 'd']) assert.equal(runs[k].state, 'intact', `${k}'s project was there until it finished: ${out}`);
+      assert.ok(runs.b.start >= runs.a.end, `one project: one build at a time: ${out}`);
+      assert.ok(runs.d.start >= runs.b.end, `one project by a link too: ${out}`);
+      assert.ok(runs.c.start < runs.a.end && runs.a.start < runs.c.end, `another project's build overlaps: ${out}`);
+    } finally {
+      for (const d of [base, linked, other]) rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+test('#254 C165: a Windows tree kill that fails is reported, never silent', async () => {
+  const { killTree } = await import('../src/toolchain.js');
+  assert.equal(killTree(42, () => ({ status: 0 })), null);
+  assert.match(killTree(42, () => ({ status: 128, stderr: 'ERROR: The process "42" not found.\n' })), /taskkill exited 128: ERROR: The process "42" not found\./);
+  assert.match(killTree(42, () => ({ error: new Error('spawnSync taskkill ENOENT') })), /taskkill could not run: spawnSync taskkill ENOENT/);
+  assert.match(killTree(42, () => { throw new Error('EPERM'); }), /taskkill could not run: EPERM/);
+  assert.match(killTree(42, () => ({ status: null, signal: 'SIGTERM' })), /taskkill ended by SIGTERM/);
 });
 
 test('joust build refuses an invalid limit before it runs anything', async () => {

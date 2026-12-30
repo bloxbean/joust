@@ -1,0 +1,50 @@
+{
+  "schema": "joust.aiken.binding/3",
+  "contract": "org.julclang.state.examples.dsl.Pool",
+  "source": "Pool.jsc",
+  "module": "org/julclang/state/examples/dsl/pool",
+  "modules": {"types": "org/julclang/state/examples/dsl/pool/types", "transitions": "org/julclang/state/examples/dsl/pool/transitions"},
+  "files": {"types.ak": "d7ec7fbf91553c2592ae5ff46272163c9fecd48c66cf85f9e13484da88a72e71", "transitions.ak": "1f79c4ccafed00985a1a4dd14d7a0ba29f02f4bc645df5e406829a309db6b644"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "Pool.Outcome": "Outcome",
+    "Pool.State": "State",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "admin", "aiken": "admin", "type": "ByteArray"}, {"name": "donated", "aiken": "donated", "type": "Int"}, {"name": "sold", "aiken": "sold", "type": "Int"}, {"name": "price", "aiken": "price", "type": "Int"}, {"name": "step", "aiken": "step", "type": "Int"}],
+    "Outcome": [{"name": "state", "aiken": "state", "type": "State"}, {"name": "payouts", "aiken": "payouts", "type": "List<Payout>"}]
+  },
+  "params": null,
+  "events": null,
+  "results": {
+    "Outcome": [{"name": "state", "type": "State"}, {"name": "payouts", "type": "List<Payout>"}]
+  },
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "price", "javaType": "BigInteger", "aiken": "price", "type": "Int", "role": "arg"}, {"java": "step", "javaType": "BigInteger", "aiken": "step", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Pool.State", "type": "State"}},
+    {"method": "donate", "kind": "action", "function": "donate",
+     "params": [{"java": "s__", "javaType": "Pool.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Pool.State", "type": "State"}},
+    {"method": "buy", "kind": "action", "function": "buy",
+     "params": [{"java": "s__", "javaType": "Pool.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "maxPrice", "javaType": "BigInteger", "aiken": "max_price", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "Outcome", "javaType": "Pool.Outcome", "type": "Outcome"}},
+    {"method": "withdraw", "kind": "action", "function": "withdraw",
+     "params": [{"java": "s__", "javaType": "Pool.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "amount", "javaType": "BigInteger", "aiken": "amount", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "Outcome", "javaType": "Pool.Outcome", "type": "Outcome"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Pool.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}},
+    {"method": "nextPrice", "kind": "view", "function": "next_price",
+     "params": [{"java": "s__", "javaType": "Pool.State", "aiken": "state", "type": "State", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "value", "javaType": "BigInteger", "type": "Int"}}
+  ],
+  "invariants": [],
+  "foreign": [],
+  "owned": []
+}

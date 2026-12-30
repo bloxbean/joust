@@ -1,0 +1,49 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "org.julclang.state.examples.dsl.Vault",
+  "source": "Vault.jsc",
+  "module": "org/julclang/state/examples/dsl/vault",
+  "modules": {"types": "org/julclang/state/examples/dsl/vault/types", "transitions": "org/julclang/state/examples/dsl/vault/transitions"},
+  "files": {"types.ak": "528d25272f55b9b44496f6debde4ab9bb517b60445720bb96a34d2302a7aae28", "transitions.ak": "59117a27da75c03c43b48f54442f70c27aeec2312fc550fa300a97c1c15b27a6"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "Vault.Outcome": "Outcome",
+    "Vault.State": "State",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "unlockAt", "aiken": "unlock_at", "type": "Int"}, {"name": "total", "aiken": "total", "type": "Int"}],
+    "Outcome": [{"name": "state", "aiken": "state", "type": "State"}, {"name": "payouts", "aiken": "payouts", "type": "List<Payout>"}]
+  },
+  "params": null,
+  "events": null,
+  "results": {
+    "Outcome": [{"name": "state", "type": "State"}, {"name": "payouts", "type": "List<Payout>"}]
+  },
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "unlockAt", "javaType": "BigInteger", "aiken": "u_756e6c6f636b4174", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Vault.State", "type": "State"}},
+    {"method": "deposit", "kind": "action", "function": "deposit",
+     "params": [{"java": "s__", "javaType": "Vault.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Vault.State", "type": "State"}},
+    {"method": "withdraw", "kind": "action", "function": "withdraw",
+     "params": [{"java": "s__", "javaType": "Vault.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "amount", "javaType": "BigInteger", "aiken": "amount", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "_ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "record", "record": "Outcome", "javaType": "Vault.Outcome", "type": "Outcome"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Vault.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}},
+    {"method": "total", "kind": "view", "function": "total",
+     "params": [{"java": "s__", "javaType": "Vault.State", "aiken": "state", "type": "State", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "value", "javaType": "BigInteger", "type": "Int"}},
+    {"method": "unlockAt", "kind": "view", "function": "unlock_at",
+     "params": [{"java": "s__", "javaType": "Vault.State", "aiken": "state", "type": "State", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "value", "javaType": "BigInteger", "type": "Int"}}
+  ],
+  "invariants": [],
+  "foreign": []
+}

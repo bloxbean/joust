@@ -1,0 +1,77 @@
+# #253 r7 (the coordinator's ruling (A); ADR-0026 r35: rule 8's off-ledger treatment in the processor gate too): every
+# Aiken-only refusal the raw-context gate saw on an off-ledger base (LedgerShape.scriptInfo, then LedgerShape.offLedger),
+# one row per occurrence: test class, build (default or traced), arm, the base's digest (DataKey.digest), the edit.
+# Counted and pinned, never classified and never admitted; AikenRawContextGate.Ran compares each class's rows with these
+# as a multiset. The gate prints its rows as "OFF-LEDGER REFUSAL PIN<TAB>...".
+# #253 r8 (ADR-0026 r36/r37 rule 8, F61): off-ledger is decided on every evaluated context (each edit), and a both-refuse
+# trace difference on one is pinned too, its row the same with the kind and both complete trace lists (Aiken's, JuLC's).
+AikenPurposeGovernorsEvaluationTest	traced	vote #0	06ed897581d6369dceac1a397936f4ad99897bcdcf34e110c0169e727c9a785b	votes: voter 0's action id 0 with a field more
+AikenPurposeGovernorsEvaluationTest	traced	vote #0	06ed897581d6369dceac1a397936f4ad99897bcdcf34e110c0169e727c9a785b	votes: voter 0's vote 0 under an unknown constructor 3
+AikenPurposeGovernorsEvaluationTest	traced	vote #0	06ed897581d6369dceac1a397936f4ad99897bcdcf34e110c0169e727c9a785b	votes: voter 0's vote 0 with a field more
+AikenSpendBoundaryM3Test	traced	spend #1	020ab477ca652154c0b888ac3367d53d806c2787e1185718e09996bede22afef	inputs: inputs 0: resolved datum field replaced by its fields under constructor 1
+AikenSpendBoundaryM3Test	traced	spend #1	020ab477ca652154c0b888ac3367d53d806c2787e1185718e09996bede22afef	inputs: inputs 0: resolved datum inner constructor 1
+AikenSpendBoundaryM3Test	traced	spend #1	020ab477ca652154c0b888ac3367d53d806c2787e1185718e09996bede22afef	inputs: inputs 0: resolved datum inner constructor 1 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #1	020ab477ca652154c0b888ac3367d53d806c2787e1185718e09996bede22afef	inputs: inputs 0: resolved datum inner constructor 2
+AikenSpendBoundaryM3Test	traced	spend #1	020ab477ca652154c0b888ac3367d53d806c2787e1185718e09996bede22afef	inputs: inputs 0: resolved datum inner constructor 2 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #1	020ab477ca652154c0b888ac3367d53d806c2787e1185718e09996bede22afef	inputs: inputs 0: resolved datum inner constructor 3
+AikenSpendBoundaryM3Test	traced	spend #1	020ab477ca652154c0b888ac3367d53d806c2787e1185718e09996bede22afef	inputs: inputs 0: resolved datum inner constructor 3 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #1	020ab477ca652154c0b888ac3367d53d806c2787e1185718e09996bede22afef	inputs: inputs 0: resolved datum inner constructor 4
+AikenSpendBoundaryM3Test	traced	spend #1	020ab477ca652154c0b888ac3367d53d806c2787e1185718e09996bede22afef	inputs: inputs 0: resolved datum inner constructor 4 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #1	020ab477ca652154c0b888ac3367d53d806c2787e1185718e09996bede22afef	inputs: inputs 0: resolved datum inner constructor 5
+AikenSpendBoundaryM3Test	traced	spend #1	020ab477ca652154c0b888ac3367d53d806c2787e1185718e09996bede22afef	inputs: inputs 0: resolved datum inner constructor 5 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #1	be3f77581e3daf88ee497d53070b1a170d18a6de49434b40254cc582db978fdb	inputs: inputs 0: resolved datum field replaced by its fields under constructor 1
+AikenSpendBoundaryM3Test	traced	spend #1	be3f77581e3daf88ee497d53070b1a170d18a6de49434b40254cc582db978fdb	inputs: inputs 0: resolved datum inner constructor 1
+AikenSpendBoundaryM3Test	traced	spend #1	be3f77581e3daf88ee497d53070b1a170d18a6de49434b40254cc582db978fdb	inputs: inputs 0: resolved datum inner constructor 1 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #1	be3f77581e3daf88ee497d53070b1a170d18a6de49434b40254cc582db978fdb	inputs: inputs 0: resolved datum inner constructor 2
+AikenSpendBoundaryM3Test	traced	spend #1	be3f77581e3daf88ee497d53070b1a170d18a6de49434b40254cc582db978fdb	inputs: inputs 0: resolved datum inner constructor 2 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #1	be3f77581e3daf88ee497d53070b1a170d18a6de49434b40254cc582db978fdb	inputs: inputs 0: resolved datum inner constructor 3
+AikenSpendBoundaryM3Test	traced	spend #1	be3f77581e3daf88ee497d53070b1a170d18a6de49434b40254cc582db978fdb	inputs: inputs 0: resolved datum inner constructor 3 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #1	be3f77581e3daf88ee497d53070b1a170d18a6de49434b40254cc582db978fdb	inputs: inputs 0: resolved datum inner constructor 4
+AikenSpendBoundaryM3Test	traced	spend #1	be3f77581e3daf88ee497d53070b1a170d18a6de49434b40254cc582db978fdb	inputs: inputs 0: resolved datum inner constructor 4 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #1	be3f77581e3daf88ee497d53070b1a170d18a6de49434b40254cc582db978fdb	inputs: inputs 0: resolved datum inner constructor 5
+AikenSpendBoundaryM3Test	traced	spend #1	be3f77581e3daf88ee497d53070b1a170d18a6de49434b40254cc582db978fdb	inputs: inputs 0: resolved datum inner constructor 5 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #1	ef9072a97ea27418edd9bf384bc35b731a23c7d0ab86c9acdf6c0636734ad789	inputs: inputs 0: resolved datum field replaced by its fields under constructor 1
+AikenSpendBoundaryM3Test	traced	spend #1	ef9072a97ea27418edd9bf384bc35b731a23c7d0ab86c9acdf6c0636734ad789	inputs: inputs 0: resolved datum inner constructor 1
+AikenSpendBoundaryM3Test	traced	spend #1	ef9072a97ea27418edd9bf384bc35b731a23c7d0ab86c9acdf6c0636734ad789	inputs: inputs 0: resolved datum inner constructor 1 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #1	ef9072a97ea27418edd9bf384bc35b731a23c7d0ab86c9acdf6c0636734ad789	inputs: inputs 0: resolved datum inner constructor 2
+AikenSpendBoundaryM3Test	traced	spend #1	ef9072a97ea27418edd9bf384bc35b731a23c7d0ab86c9acdf6c0636734ad789	inputs: inputs 0: resolved datum inner constructor 2 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #1	ef9072a97ea27418edd9bf384bc35b731a23c7d0ab86c9acdf6c0636734ad789	inputs: inputs 0: resolved datum inner constructor 3
+AikenSpendBoundaryM3Test	traced	spend #1	ef9072a97ea27418edd9bf384bc35b731a23c7d0ab86c9acdf6c0636734ad789	inputs: inputs 0: resolved datum inner constructor 3 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #1	ef9072a97ea27418edd9bf384bc35b731a23c7d0ab86c9acdf6c0636734ad789	inputs: inputs 0: resolved datum inner constructor 4
+AikenSpendBoundaryM3Test	traced	spend #1	ef9072a97ea27418edd9bf384bc35b731a23c7d0ab86c9acdf6c0636734ad789	inputs: inputs 0: resolved datum inner constructor 4 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #1	ef9072a97ea27418edd9bf384bc35b731a23c7d0ab86c9acdf6c0636734ad789	inputs: inputs 0: resolved datum inner constructor 5
+AikenSpendBoundaryM3Test	traced	spend #1	ef9072a97ea27418edd9bf384bc35b731a23c7d0ab86c9acdf6c0636734ad789	inputs: inputs 0: resolved datum inner constructor 5 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #2	f04fd793a0ec37357dd2e1607c6a731e332d1f13a33da90a118e3bf6954b9bdb	inputs: inputs 0: resolved datum field replaced by its fields under constructor 1
+AikenSpendBoundaryM3Test	traced	spend #2	f04fd793a0ec37357dd2e1607c6a731e332d1f13a33da90a118e3bf6954b9bdb	inputs: inputs 0: resolved datum inner constructor 1
+AikenSpendBoundaryM3Test	traced	spend #2	f04fd793a0ec37357dd2e1607c6a731e332d1f13a33da90a118e3bf6954b9bdb	inputs: inputs 0: resolved datum inner constructor 1 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #2	f04fd793a0ec37357dd2e1607c6a731e332d1f13a33da90a118e3bf6954b9bdb	inputs: inputs 0: resolved datum inner constructor 2
+AikenSpendBoundaryM3Test	traced	spend #2	f04fd793a0ec37357dd2e1607c6a731e332d1f13a33da90a118e3bf6954b9bdb	inputs: inputs 0: resolved datum inner constructor 2 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #2	f04fd793a0ec37357dd2e1607c6a731e332d1f13a33da90a118e3bf6954b9bdb	inputs: inputs 0: resolved datum inner constructor 3
+AikenSpendBoundaryM3Test	traced	spend #2	f04fd793a0ec37357dd2e1607c6a731e332d1f13a33da90a118e3bf6954b9bdb	inputs: inputs 0: resolved datum inner constructor 3 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #2	f04fd793a0ec37357dd2e1607c6a731e332d1f13a33da90a118e3bf6954b9bdb	inputs: inputs 0: resolved datum inner constructor 4
+AikenSpendBoundaryM3Test	traced	spend #2	f04fd793a0ec37357dd2e1607c6a731e332d1f13a33da90a118e3bf6954b9bdb	inputs: inputs 0: resolved datum inner constructor 4 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #2	f04fd793a0ec37357dd2e1607c6a731e332d1f13a33da90a118e3bf6954b9bdb	inputs: inputs 0: resolved datum inner constructor 5
+AikenSpendBoundaryM3Test	traced	spend #2	f04fd793a0ec37357dd2e1607c6a731e332d1f13a33da90a118e3bf6954b9bdb	inputs: inputs 0: resolved datum inner constructor 5 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #2	f8eb2e57b22996d1da4ed62847a52229d8a9546720564197576d69d58bd8d0be	inputs: inputs 0: resolved datum field replaced by its fields under constructor 1
+AikenSpendBoundaryM3Test	traced	spend #2	f8eb2e57b22996d1da4ed62847a52229d8a9546720564197576d69d58bd8d0be	inputs: inputs 0: resolved datum inner constructor 1
+AikenSpendBoundaryM3Test	traced	spend #2	f8eb2e57b22996d1da4ed62847a52229d8a9546720564197576d69d58bd8d0be	inputs: inputs 0: resolved datum inner constructor 1 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #2	f8eb2e57b22996d1da4ed62847a52229d8a9546720564197576d69d58bd8d0be	inputs: inputs 0: resolved datum inner constructor 2
+AikenSpendBoundaryM3Test	traced	spend #2	f8eb2e57b22996d1da4ed62847a52229d8a9546720564197576d69d58bd8d0be	inputs: inputs 0: resolved datum inner constructor 2 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #2	f8eb2e57b22996d1da4ed62847a52229d8a9546720564197576d69d58bd8d0be	inputs: inputs 0: resolved datum inner constructor 3
+AikenSpendBoundaryM3Test	traced	spend #2	f8eb2e57b22996d1da4ed62847a52229d8a9546720564197576d69d58bd8d0be	inputs: inputs 0: resolved datum inner constructor 3 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #2	f8eb2e57b22996d1da4ed62847a52229d8a9546720564197576d69d58bd8d0be	inputs: inputs 0: resolved datum inner constructor 4
+AikenSpendBoundaryM3Test	traced	spend #2	f8eb2e57b22996d1da4ed62847a52229d8a9546720564197576d69d58bd8d0be	inputs: inputs 0: resolved datum inner constructor 4 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #2	f8eb2e57b22996d1da4ed62847a52229d8a9546720564197576d69d58bd8d0be	inputs: inputs 0: resolved datum inner constructor 5
+AikenSpendBoundaryM3Test	traced	spend #2	f8eb2e57b22996d1da4ed62847a52229d8a9546720564197576d69d58bd8d0be	inputs: inputs 0: resolved datum inner constructor 5 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #2	fa5586a224af1be078454e89a9ef2508426c0decae2c43e773ef5d325055426e	inputs: inputs 0: resolved datum field replaced by its fields under constructor 1
+AikenSpendBoundaryM3Test	traced	spend #2	fa5586a224af1be078454e89a9ef2508426c0decae2c43e773ef5d325055426e	inputs: inputs 0: resolved datum inner constructor 1
+AikenSpendBoundaryM3Test	traced	spend #2	fa5586a224af1be078454e89a9ef2508426c0decae2c43e773ef5d325055426e	inputs: inputs 0: resolved datum inner constructor 1 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #2	fa5586a224af1be078454e89a9ef2508426c0decae2c43e773ef5d325055426e	inputs: inputs 0: resolved datum inner constructor 2
+AikenSpendBoundaryM3Test	traced	spend #2	fa5586a224af1be078454e89a9ef2508426c0decae2c43e773ef5d325055426e	inputs: inputs 0: resolved datum inner constructor 2 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #2	fa5586a224af1be078454e89a9ef2508426c0decae2c43e773ef5d325055426e	inputs: inputs 0: resolved datum inner constructor 3
+AikenSpendBoundaryM3Test	traced	spend #2	fa5586a224af1be078454e89a9ef2508426c0decae2c43e773ef5d325055426e	inputs: inputs 0: resolved datum inner constructor 3 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #2	fa5586a224af1be078454e89a9ef2508426c0decae2c43e773ef5d325055426e	inputs: inputs 0: resolved datum inner constructor 4
+AikenSpendBoundaryM3Test	traced	spend #2	fa5586a224af1be078454e89a9ef2508426c0decae2c43e773ef5d325055426e	inputs: inputs 0: resolved datum inner constructor 4 (the spent input only)
+AikenSpendBoundaryM3Test	traced	spend #2	fa5586a224af1be078454e89a9ef2508426c0decae2c43e773ef5d325055426e	inputs: inputs 0: resolved datum inner constructor 5
+AikenSpendBoundaryM3Test	traced	spend #2	fa5586a224af1be078454e89a9ef2508426c0decae2c43e773ef5d325055426e	inputs: inputs 0: resolved datum inner constructor 5 (the spent input only)
+AikenPurposeGovernorsEvaluationTest	traced	publish #0	3a793a1dd6872abf499bb6cc20c4a5a60d7208dc7ecb9cda392b772aaca4b9e3	script info: script info (purpose 3): field 1 with a field more	both refuse, the traces differ	[]	[certify: authorized_0]

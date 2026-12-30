@@ -1,0 +1,114 @@
+jsc 1
+package t.stress
+
+import { slice, byteAt, length, concat, take, drop, toInt, toHex } from "std/bytes"
+import { sha2_256, sha3_256 } from "std/crypto"
+import { div, mod, sign, pow } from "std/math"
+import { last, nth, indexOf } from "std/list"
+
+// ADR-0026 M1: the Aiken emitter's coverage contract (JscV2AikenCompileTest): every M1 statement and expression form,
+// compiled with aiken check -D and run against the reference interpreter.
+
+enum Phase { Idle, Running { since: Int, by: Key }, Done { score: Int } }
+type Entry = { who: Key, amount: Int, note: Option<Bytes> }
+
+fn fact(n: Int): Int = if n <= 1 { 1 } else { n * fact(n - 1) }
+fn rank(p: Phase): Int = match p { Idle => 0, Running { since } => since, Done { score: sc } => sc * 2 }
+fn safeDiv(a: Int, b: Int): Int = b == 0 ? 0 : a / b
+
+contract Kitchen(maxDatumBytes = 4096) {
+  state { owner: Key, phase: Phase, entries: List<Entry>, total: Int, tag: Bytes, flag: Bool, best: Option<Entry> }
+
+  init(tag: Bytes) {
+    require(length(tag) <= 32, "tag too long")
+    return { owner: caller, phase: Idle, entries: [], total: 0, tag, flag: false, best: None }
+  }
+
+  action start(since: Int) only owner {
+    require(match phase { Idle => true, _ => false }, "already started")
+    return { ...state, phase: Running { since, by: caller } }
+  }
+
+  action add(e: Entry) open {
+    require(e.amount >= 0, "negative amount")
+    const es = [e, ...entries]
+    const top = match best { None => Some(e), Some(b) => b.amount >= e.amount ? Some(b) : Some(e) }
+    return { ...state, entries: es, total: total + e.amount, best: top }
+  }
+
+  action finish(bonus: Int) only owner {
+    const s = rank(phase)
+    const q = 1000 / bonus
+    const next = match phase {
+      Idle => Idle,
+      Running { since } => Done { score: since + q },
+      Done { score: sc } => Done { score: sc + 1 }
+    }
+    return { ...state, phase: next, total: total + s, flag: !flag }
+  }
+
+  action payAll(cut: Int) only owner {
+    require(cut >= 0 && cut <= 100, "cut out of range")
+    for (const e of entries) {
+      if e.amount > 0 {
+        pay(e.who, e.amount * cut / 100)
+      }
+    }
+    match phase {
+      Done { score: sc } => {
+        pay(owner, sc)
+      }
+      Running { since } => {
+        require(since >= 0, "a negative start")
+      }
+      Idle => {
+      }
+    }
+    return { ...state, entries: [] }
+  }
+
+  action checks(xs: List<Int>, k: Int) {
+    for (const x of xs) {
+      require(x != k, "k is in the list")
+    }
+    for (const i of range(0, k)) {
+      require(i * i != 49, "seven")
+    }
+    if k > 100 {
+      require(k % 2 == 0, "an odd big k")
+    } else if k < 0 {
+      require(false, "a negative k")
+    }
+    return { ...state, total: xs.fold(total, (acc, x) => acc + safeDiv(x, k)) }
+  }
+
+  view stats(): Int = entries.fold(0, (acc, e) => acc + e.amount) + entries.map(e => e.amount).sum()
+  view who(i: Int): Option<Key> = match nth(entries, i) { Some(e) => Some(e.who), None => None }
+  view firstBig(min: Int): Int = (entries.find(e => e.amount >= min) ?? Entry { who: owner, amount: -1, note: None }).amount
+  view bytesOps(b: Bytes, i: Int): Int = byteAt(b, i) + length(concat(b, tag)) + toInt(take(b, 2)) + length(drop(b, i)) + length(slice(b, i, 3))
+  view hashes(b: Bytes): Bool = sha2_256(b) == sha3_256(b) || length(sha2_256(b)) == 32
+  view ranged(a: Int, b: Int): Int = range(a, b).filter(i => i % 2 == 0).map(i => i * i).fold(0, (s, x) => s + x)
+  view cmp(a: Bytes, b: Bytes): Int = a < b ? -1 : a > b ? 1 : a <= b ? 0 : 2
+  view arith(a: Int, b: Int): Int = a / b * 3 - a % b + -a + div(a, b) - mod(a, b) + sign(a) + fact(5) + pow(a, 2) + min(a, b) - max(a, b) + abs(a)
+  view lists(xs: List<Int>, k: Int): List<Int> = xs.take(k).concat(xs.drop(k).reverse()).filter(x => x != 3)
+  view props(xs: List<Int>): Int = xs.length + (xs.isEmpty ? 1 : 0) + (xs.head ?? 7) + (last(xs) ?? 9) + (indexOf(xs, 3) ?? -1)
+  view anyAll(xs: List<Int>): Bool = xs.any(x => x > 10) && xs.all(x => x != 0) || xs.contains(5)
+  view hex(b: Bytes): Bytes = toHex(b)
+  view keyed(b: Bytes): Key = asKey(b)
+  view lazyArm(c: Bool, d: Int): Int = c ? 100 / d : 0
+  view lazyOr(d: Int): Bool = d == 0 || 100 / d > 1
+  view coalesce(o: Option<Int>, d: Int): Int = o ?? 100 / d
+
+  destroy close(split: Bool) only owner {
+    if split && total > 0 {
+      const half = balance / 2
+      pay(owner, half)
+      pay(owner, balance - half)
+    } else if balance > 1000 {
+      pay(owner, balance)
+    } else {
+      require(balance >= 0, "never")
+      pay(owner, balance)
+    }
+  }
+}

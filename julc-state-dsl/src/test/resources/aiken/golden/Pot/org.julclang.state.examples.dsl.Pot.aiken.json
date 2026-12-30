@@ -1,0 +1,40 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "org.julclang.state.examples.dsl.Pot",
+  "source": "Pot.jsc",
+  "module": "org/julclang/state/examples/dsl/pot",
+  "modules": {"types": "org/julclang/state/examples/dsl/pot/types", "transitions": "org/julclang/state/examples/dsl/pot/transitions"},
+  "files": {"types.ak": "c5a2c876301ab82c657e0679bc8634235167fd5ce71dfb181a010a9fafbc240b", "transitions.ak": "0465e2ac65e76e3559a29f0242df664ab96f0859b6cd275ab94c25404baaa8bb"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "Funds": "Funds",
+    "JulcList<Payout>": "List<Payout>",
+    "Pot.State": "State",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "Funds": "joust/funds", "Payout": "joust/payout"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "collected", "aiken": "collected", "type": "Int"}, {"name": "deposits", "aiken": "deposits", "type": "Int"}]
+  },
+  "params": null,
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Pot.State", "type": "State"}},
+    {"method": "collect", "kind": "action", "function": "collect",
+     "params": [{"java": "s__", "javaType": "Pot.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "_ctx", "type": "Ctx", "role": "ctx"}, {"java": "funds", "javaType": "Funds", "aiken": "funds", "type": "Funds", "role": "funds"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Pot.State", "type": "State"}},
+    {"method": "handOver", "kind": "action", "function": "hand_over",
+     "params": [{"java": "s__", "javaType": "Pot.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "newOwner", "javaType": "byte[]", "aiken": "new_owner", "type": "ByteArray", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Pot.State", "type": "State"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Pot.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ],
+  "invariants": [],
+  "foreign": []
+}

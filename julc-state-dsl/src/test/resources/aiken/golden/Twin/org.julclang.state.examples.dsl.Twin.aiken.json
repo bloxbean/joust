@@ -1,0 +1,47 @@
+{
+  "schema": "joust.aiken.binding/3",
+  "contract": "org.julclang.state.examples.dsl.Twin",
+  "source": "Twin.jsc",
+  "module": "org/julclang/state/examples/dsl/twin",
+  "modules": {"types": "org/julclang/state/examples/dsl/twin/types", "transitions": "org/julclang/state/examples/dsl/twin/transitions"},
+  "files": {"types.ak": "c688b3b02893ced8a431abdd98f57da498fdb81583aa1567572eda634f25d2c2", "transitions.ak": "8d2d8f06cc55a867a79f2505328bd732564bfd1d7187de3f718a639e6c381433"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "Twin.Inner": "Inner",
+    "Twin.O": "O",
+    "Twin.State": "State",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "tag", "aiken": "tag", "type": "ByteArray"}, {"name": "inner", "aiken": "inner", "type": "Inner"}],
+    "Inner": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "n", "aiken": "n", "type": "Int"}],
+    "O": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "n", "aiken": "n", "type": "Int"}]
+  },
+  "params": null,
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "tag", "javaType": "byte[]", "aiken": "tag", "type": "ByteArray", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Twin.State", "type": "State"}},
+    {"method": "touch", "kind": "action", "function": "touch",
+     "params": [{"java": "s__", "javaType": "Twin.State", "aiken": "state", "type": "State", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Twin.State", "type": "State"}},
+    {"method": "make", "kind": "ownedInit", "function": "make",
+     "params": [{"java": "t", "javaType": "Twin.State", "aiken": "_t", "type": "State", "role": "shared"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Twin.O", "type": "O"}},
+    {"method": "inc", "kind": "ownedAction", "function": "inc",
+     "params": [{"java": "s__", "javaType": "Twin.O", "aiken": "state", "type": "O", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Twin.O", "type": "O"}},
+    {"method": "end", "kind": "ownedDestroy", "function": "end",
+     "params": [{"java": "s__", "javaType": "Twin.O", "aiken": "state", "type": "O", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ],
+  "invariants": [],
+  "foreign": [],
+  "owned": [{"java": "Twin.O", "type": "O"}]
+}

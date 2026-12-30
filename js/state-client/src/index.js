@@ -3,7 +3,7 @@
 export { codec, toJson, dataEqual, DataError } from './data.js';
 export { verifyPrepared, DEFAULT_LIMITS, valueMap, ledgerOrder, refOf, redeemerDefs } from './verify.js';
 export { blockfrostChain, chainOf } from './chain.js';
-export { blockfrostProvider, ogmiosProvider, ogmiosParams, plutusScriptHash } from './providers.js';
+export { blake2b256Hex, blockfrostProvider, ogmiosProvider, ogmiosParams, plutusScriptHash } from './providers.js';
 export { walletView, assemble, paymentKeyHash } from './wallet.js';
 export { JoustContract, JoustInstance, JoustObject, JoustKeyedList, JoustKeyedObject, VerificationError, httpService, designatedFor } from './client.js';
 export { verifyPublication, publicationExpectation, PUBLICATION_KINDS } from './publication.js';
@@ -20,3 +20,4 @@ export { governorParams, rewardAddressOf, approvalsData, verifyRegistration } fr
 export { verifyPurpose, purposeOf, rewardsData } from './purposes.js';
 export { parseTx, txHash, bech32Of, addressParts, rewardAddress, enterpriseAddress, baseAddress, poolKeyHash } from './ledger.js';
 export { Data, decodeData, encodeData, dataHex } from './pdata.js';
+export { onchainOf, checkScriptPairing, deploymentProblems } from './onchain.js';

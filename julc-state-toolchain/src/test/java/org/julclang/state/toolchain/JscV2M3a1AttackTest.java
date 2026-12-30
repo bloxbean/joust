@@ -45,7 +45,7 @@ class JscV2M3a1AttackTest {
         org.julclang.stdlib.Builtins.setCryptoProvider(new org.julclang.state.runtime.CclCryptoProvider());
     }
 
-    final StateHarness<Bank.State> h = StateHarness.of(BankClient.SPEC);
+    final StateHarness<Bank.State> h = AikenLeg.of(BankClient.SPEC);
     final Bank.State open = new Bank.State(ADMIN, false, ADA.multiply(BigInteger.valueOf(50)));
     final Bank.State paused = new Bank.State(ADMIN, true, ADA.multiply(BigInteger.valueOf(50)));
     final Bank.Account acct = new Bank.Account(ANN, TEN);
@@ -176,7 +176,7 @@ class JscV2M3a1AttackTest {
     @Test
     void anOwnedInitsMalformedEnumArgument() {
         var config = new Members.Config(ADA.multiply(BigInteger.TWO));
-        StateHarness<Members.State> m = StateHarness.of(MembersClient.SPEC, config);
+        StateHarness<Members.State> m = AikenLeg.of(MembersClient.SPEC, config);
         var club = new Members.State(ADMIN, true, BigInteger.ZERO);
         Ctx join = m.ctx(ANN, ADA.multiply(BigInteger.valueOf(5)), BigInteger.ZERO);
         JulcList<byte[]> guardians = JulcList.<byte[]>empty().prepend(StateHarness.fill(28, 0x33)).prepend(StateHarness.fill(28, 0x22))
@@ -206,7 +206,7 @@ class JscV2M3a1AttackTest {
 
     // ------------------------------------------------------------------ #101 review S2: alike shapes (Twin)
 
-    final StateHarness<org.julclang.state.examples.dsl.Twin.State> tw = StateHarness.of(org.julclang.state.examples.dsl.TwinClient.SPEC);
+    final StateHarness<org.julclang.state.examples.dsl.Twin.State> tw = AikenLeg.of(org.julclang.state.examples.dsl.TwinClient.SPEC);
 
     org.julclang.state.examples.dsl.Twin.State twinState(long n) {
         return new org.julclang.state.examples.dsl.Twin.State(StateHarness.fill(32, 0x7E), new org.julclang.state.examples.dsl.Twin.Inner(ANN,
@@ -250,6 +250,51 @@ class JscV2M3a1AttackTest {
     }
 
     /**
+     * #253 C125: Twin's and TwinReader's honest calls (instance create and touch; object make, inc and end; the reader's
+     * create, read and close), each accepted and then put through the attack suite ({@link org.julclang.state.testkit.Attacks}),
+     * so that both contracts carry differential vectors on the M3 Aiken leg (aikenLegM3Test) beyond the crossings above.
+     */
+    @Test
+    void twinAndItsReader_underTheAttackSuite() {
+        byte[] tag = StateHarness.fill(32, 0x7E);
+        Ctx c0 = tw.ctx(ANN, BigInteger.ZERO, BigInteger.ZERO);
+        suite(tw, tw.create(new org.julclang.state.examples.dsl.TwinValidator.CreateInstance(tw.seed(), tag, c0),
+                org.julclang.state.examples.dsl.Twin.init(tag, c0), c0));
+        var live = tw.live(twinState(0), BigInteger.ZERO);
+        suite(tw, tw.act(live, new org.julclang.state.examples.dsl.TwinValidator.Touch(), twinState(0), null, null));
+        suite(tw, tw.createObject(new org.julclang.state.examples.dsl.TwinValidator.Make(tw.seed(), tw.instanceId(), c0),
+                twinHeld(tw.instanceId(), 0), twinState(0), c0));
+        var obj = tw.liveObject(twinHeld(tw.instanceId(), 0), BigInteger.ZERO);
+        suite(tw, tw.actObject(obj, new org.julclang.state.examples.dsl.TwinValidator.Inc(), twinHeld(tw.instanceId(), 1), JulcList.empty(), ANN,
+                null, null));
+        Ctx ce = tw.ctx(ANN, BigInteger.ZERO, obj.lovelace());
+        suite(tw, tw.destroyObject(obj, new org.julclang.state.examples.dsl.TwinValidator.End(ce), new org.julclang.state.examples.dsl.TwinValidator.BurnInstance(),
+                org.julclang.state.examples.dsl.Twin.end(new org.julclang.state.examples.dsl.Twin.O(ANN, BigInteger.ZERO), ce), ANN, ce));
+
+        var params = new org.julclang.state.examples.dsl.TwinReader.Config(new org.julclang.state.api.ForeignInstance(tw.policy(), tw.instanceId()));
+        StateHarness<org.julclang.state.examples.dsl.TwinReader.State> r = AikenLeg.of(org.julclang.state.examples.dsl.TwinReaderClient.SPEC, params);
+        Ctx rc = r.ctx(ADMIN, BigInteger.ZERO, BigInteger.ZERO);
+        suite(r, r.create(new org.julclang.state.examples.dsl.TwinReaderValidator.CreateInstance(r.seed(), rc),
+                org.julclang.state.examples.dsl.TwinReader.init(params, rc), rc));
+        var reader = new org.julclang.state.examples.dsl.TwinReader.State(ADMIN, BigInteger.ZERO);
+        var rl = r.live(reader, BigInteger.ZERO);
+        var look = r.act(rl, new org.julclang.state.examples.dsl.TwinReaderValidator.Look(),
+                new org.julclang.state.examples.dsl.TwinReader.State(ADMIN, BigInteger.valueOf(3)), null, null);
+        Value v = Value.lovelace(BigInteger.valueOf(tw.minAda())).merge(Value.singleton(new PolicyId(tw.policy()), new TokenName(tw.instanceId()), BigInteger.ONE));
+        look.referenceInputs.add(new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x61)), BigInteger.ZERO),
+                new TxOut(tw.stateAddress(), v, new OutputDatum.OutputDatumInline(StateHarness.data(twinState(3))), Optional.empty())));
+        suite(r, look);
+        Ctx cc = r.ctx(ADMIN, BigInteger.ZERO, rl.lovelace());
+        suite(r, r.destroy(rl, new org.julclang.state.examples.dsl.TwinReaderValidator.Close(cc), new org.julclang.state.examples.dsl.TwinReaderValidator.BurnInstance(),
+                org.julclang.state.examples.dsl.TwinReader.close(reader, cc), ADMIN, cc));
+    }
+
+    static void suite(StateHarness<?> h, TxModel accepted) {
+        h.assertAccepted(accepted);
+        org.julclang.state.testkit.Attacks.assertAllRejected(h, accepted);
+    }
+
+    /**
      * F11 (A2's reads case): a reader of Twin (TwinReader) never reads a Twin object as Twin's State, though its Holding
      * decodes as one. With the params naming the Twin instance, an object UTxO of Twin's policy offered as the read is
      * refused (the read is the instance's token). A reader whose own deployer names a Twin object in its params can be
@@ -260,7 +305,7 @@ class JscV2M3a1AttackTest {
     void aReaderOfAContractWithOwnedTypes_neverReadsAnObject() {
         byte[] twinPolicy = tw.policy(), instance = tw.instanceId(), objectId = tw.objectId();
         var params = new org.julclang.state.examples.dsl.TwinReader.Config(new org.julclang.state.api.ForeignInstance(twinPolicy, instance));
-        StateHarness<org.julclang.state.examples.dsl.TwinReader.State> r = StateHarness.of(org.julclang.state.examples.dsl.TwinReaderClient.SPEC, params);
+        StateHarness<org.julclang.state.examples.dsl.TwinReader.State> r = AikenLeg.of(org.julclang.state.examples.dsl.TwinReaderClient.SPEC, params);
         var reader = new org.julclang.state.examples.dsl.TwinReader.State(ADMIN, BigInteger.ZERO);
         var live = r.live(reader, BigInteger.ZERO);
         java.util.function.BiFunction<byte[], Object, TxInInfo> ref = (token, datum) -> new TxInInfo(new TxOutRef(new TxId(StateHarness.fill(32, 0x61)),
@@ -277,7 +322,7 @@ class JscV2M3a1AttackTest {
         r.assertRejected(attack, "a Twin object offered as the Twin instance's read");
         // A reader whose own deployer names a Twin object in its params: created, but its read of the object is refused.
         var objParams = new org.julclang.state.examples.dsl.TwinReader.Config(new org.julclang.state.api.ForeignInstance(twinPolicy, objectId));
-        StateHarness<org.julclang.state.examples.dsl.TwinReader.State> bad = StateHarness.of(org.julclang.state.examples.dsl.TwinReaderClient.SPEC, objParams);
+        StateHarness<org.julclang.state.examples.dsl.TwinReader.State> bad = AikenLeg.of(org.julclang.state.examples.dsl.TwinReaderClient.SPEC, objParams);
         Ctx c = bad.ctx(ADMIN, BigInteger.ZERO, BigInteger.ZERO);
         var created = bad.evaluate(bad.create(new org.julclang.state.examples.dsl.TwinReaderValidator.CreateInstance(bad.seed(), c), reader, c));
         var read = bad.act(bad.live(reader, BigInteger.ZERO), new org.julclang.state.examples.dsl.TwinReaderValidator.Look(),

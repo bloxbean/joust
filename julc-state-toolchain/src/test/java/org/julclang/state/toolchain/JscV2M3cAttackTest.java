@@ -97,6 +97,14 @@ class JscV2M3cAttackTest {
         assertTrue(v.accepted(), what + "\n" + v);
     }
 
+    /**
+     * {@link #accepted}, for a vector in a stated D12 refuse-more class ({@link AikenLeg#refuseMore}): in the native pass the
+     * Aiken build's refusal comes back as null, and the pass compares it with the JuLC run's acceptance (#253 V601).
+     */
+    static void acceptedUnlessRefusedMore(StateHarness.Verdict v, String what) {
+        if (v != null) accepted(v, what);
+    }
+
     static void refused(StateHarness.Verdict v, String what) {
         assertFalse(v.accepted(), "accepted: " + what + "\n" + v);
     }
@@ -109,8 +117,8 @@ class JscV2M3cAttackTest {
 
     @Test
     void aPurposeTheContractDoesNotHandle_failsClosed() {
-        var guard = StateHarness.of(GuardrailClient.SPEC, new Guardrail.Config(PAYEE, ADA.multiply(BigInteger.valueOf(1000))));
-        var counter = StateHarness.of(CounterV1Client.SPEC);
+        var guard = AikenLeg.of(GuardrailClient.SPEC, new Guardrail.Config(PAYEE, ADA.multiply(BigInteger.valueOf(1000))));
+        var counter = AikenLeg.of(CounterV1Client.SPEC);
         var ret = new Credential.PubKeyCredential(new PubKeyHash(A));
         int n = 0;
         // Guardrail handles propose only: its honest proposal is accepted, every other purpose refused.
@@ -136,7 +144,7 @@ class JscV2M3cAttackTest {
 
     @Test
     void anApprovalsListUnderTheWithdrawPurpose_isNoRewards() {
-        var h = StateHarness.of(StakedVaultClient.SPEC, vaultParams());
+        var h = AikenLeg.of(StakedVaultClient.SPEC, vaultParams());
         BigInteger amount = ADA.multiply(BigInteger.valueOf(5));
         var sends = new ArrayList<Send>();
         StakedVault.collect(vaultParams(), amount).forEach(sends::add);
@@ -190,7 +198,7 @@ class JscV2M3cAttackTest {
     @Test
     void aCertificatePastConway_isRefused_notTakenByTheLastArm() {
         // StakedVault (quorum): its registration accepted; the same certificate under tags 11 and 255 refused.
-        var h = StateHarness.of(StakedVaultClient.SPEC, vaultParams());
+        var h = AikenLeg.of(StakedVaultClient.SPEC, vaultParams());
         var own = h.ownCredential();
         var tx = h.withdrawTx(List.of(), A, B);
         var reg = new TxCert.RegStaking(own, Optional.empty());
@@ -204,7 +212,7 @@ class JscV2M3cAttackTest {
         // ResignColdCommittee, the last arm, is true. A tag past it, approved by the governor for that very purpose, is refused.
         var gov = new Credential.ScriptCredential(new ScriptHash(GOVERNOR));
         var cfg = new Steward.Config(gov, keys(A, B, C), BigInteger.TWO, POOL, PAYEE, StateHarness.T0.add(BigInteger.valueOf(600_000)), new byte[]{1});
-        var s = StateHarness.of(StewardClient.SPEC, cfg);
+        var s = AikenLeg.of(StewardClient.SPEC, cfg);
         var sOwn = s.ownCredential();
         var upd = new TxCert.UpdateDRep(sOwn);
         var stx = s.withdrawTx(List.of(), A);
@@ -218,6 +226,33 @@ class JscV2M3cAttackTest {
                     "Steward: an approved certificate of tag " + tag);
         }
         System.out.println("[M3c attacks] A37: certificates of tags 11, 12 and 255 refused (StakedVault), 11 and 12 approved and refused (Steward)");
+    }
+
+    /**
+     * #253 r3 follow-up: a 100,000-level opaque inline datum (on a wallet output beside StakedVault's registration) through
+     * the M3 leg: retargeted, translated, digested into its vector id and compared without recursion, accepted by both
+     * validators, and paired by the native pass with its Aiken build's record.
+     */
+    @Test
+    void aDeepOpaqueDatum_crossesTheLegWithoutRecursion() {
+        var h = AikenLeg.of(StakedVaultClient.SPEC, vaultParams());
+        var own = h.ownCredential();
+        var tx = h.withdrawTx(List.of(), A, B);
+        var reg = new TxCert.RegStaking(own, Optional.empty());
+        PlutusData deep = PlutusData.integer(7);
+        for (int i = 0; i < 100_000; i++) deep = new PlutusData.ListData(List.of(deep));
+        var sc = (PlutusData.ConstrData) h.certifyContext(tx, reg);
+        var info = (PlutusData.ConstrData) sc.fields().get(0);
+        var fields = new ArrayList<>(info.fields());
+        var outputs = new ArrayList<>(((PlutusData.ListData) fields.get(2)).items());
+        PlutusData address = new PlutusData.ConstrData(0, List.of(new PlutusData.ConstrData(0, List.of(PlutusData.bytes(A))), new PlutusData.ConstrData(1, List.of())));
+        PlutusData value = new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[0]),
+                new PlutusData.MapData(List.of(new PlutusData.Pair(PlutusData.bytes(new byte[0]), PlutusData.integer(2_000_000)))))));
+        outputs.add(new PlutusData.ConstrData(0, List.of(address, value, new PlutusData.ConstrData(2, List.of(deep)), new PlutusData.ConstrData(1, List.of()))));
+        fields.set(2, new PlutusData.ListData(outputs));
+        var ctx = new PlutusData.ConstrData(sc.constructorTag(), List.of(new PlutusData.ConstrData(info.constructorTag(), fields), sc.fields().get(1), sc.fields().get(2)));
+        accepted(h.evaluateContext("CERTIFY", ctx), "StakedVault's registration beside a 100,000-level datum");
+        System.out.println("[M3c attacks] deep data: a 100,000-level opaque inline datum through the M3 leg, accepted by both, no recursion");
     }
 
     // ------------------------------------------------------------------ A44, K48: the adopted state as data
@@ -269,9 +304,9 @@ class JscV2M3cAttackTest {
     @Test
     @SuppressWarnings("unchecked")
     void theAdoptedState_isCheckedAsData() {
-        var h1 = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(TallyV1Client.SPEC);
+        var h1 = (StateHarness<Object>) (StateHarness<?>) AikenLeg.of(TallyV1Client.SPEC);
         var cfg = new TallyV2.Config(h1.policy(), keys(A, B), BigInteger.TWO, StateHarness.T0.add(BigInteger.valueOf(600_000)));
-        var h2 = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(TallyV2Client.SPEC, cfg);
+        var h2 = (StateHarness<Object>) (StateHarness<?>) AikenLeg.of(TallyV2Client.SPEC, cfg);
         JulcMap<byte[], BigInteger> tags = JulcMap.<byte[], BigInteger>empty().insert(new byte[]{'b'}, BigInteger.valueOf(4)).insert(new byte[]{'a'}, BigInteger.valueOf(3));
         var old = new TallyV1.State(ADMIN, h2.policy(), keys(A, B, C), BigInteger.TWO, tags, Optional.of(new byte[]{'b'}), true,
                 new TallyV1.Weighted(BigInteger.valueOf(3)));
@@ -302,7 +337,40 @@ class JscV2M3cAttackTest {
         more.add(PlutusData.integer(0));
         bad.put("a field more", new PlutusData.ConstrData(0, more));
         bad.put("constructor 1", new PlutusData.ConstrData(1, fs));
-        for (var e : bad.entrySet()) refused(h2.evaluate(tallyAdoption(h1, h2, old, e.getValue())), "TallyV2 adopts an old state with " + e.getKey());
+        // ADR-0026 D12's I8 exception (crossed cases of class 2, a migrate's prior state), #253 C131: pinned by build and
+        // vector with JuLC's exact trace list (as AikenEmittedMigrateTest's crossed rows): in the traced build JuLC refuses
+        // these five with an adopt key, Aiken's typed decode first, untraced. Every other row, in either build, refuses with
+        // equal trace lists on both (the leg and the native pass fail otherwise), e.g. the 29-byte admin's ["#old:mint2.1"].
+        var crossedRows = Map.of(
+                "traced|the note an Option of tag 2", List.of("adopt: datumOk"),
+                "traced|live a Bool of tag 2", List.of("adopt: datumOk"),
+                "traced|a field short", List.of("adopt: shapeOk"),
+                "traced|a field more", List.of("adopt: shapeOk"),
+                "traced|constructor 1", List.of("adopt: shapeOk"));
+        var sameOnBoth = Map.of(
+                "the tags out of canonical order", List.of("#old:mint2.1"), "a tag twice", List.of("#old:mint2.1"),
+                "a tag key of 65 bytes", List.of("#old:mint2.1"), "a voter of 27 bytes", List.of("#old:mint2.1"),
+                "an admin of 29 bytes", List.of("#old:mint2.1"));
+        String build = AikenLeg.M3_TRACES ? "traced" : "default";
+        var crossedSeen = new java.util.TreeSet<String>();
+        for (var e : bad.entrySet()) {
+            String what = "TallyV2 adopts an old state with " + e.getKey();
+            var julcKey = crossedRows.get(build + "|" + e.getKey());
+            StateHarness.Verdict v = julcKey == null ? h2.evaluate(tallyAdoption(h1, h2, old, e.getValue()))
+                    : AikenLeg.untracedRefusal("D12 I8 crossed class 2: a migrate's prior state (TallyV1, " + e.getKey() + ")", julcKey,
+                            () -> h2.evaluate(tallyAdoption(h1, h2, old, e.getValue())));
+            refused(v, what);
+            if (!AikenLeg.onM3()) continue;
+            List<String> traces = AikenLeg.traces(v.results().get("MINT"));
+            if (julcKey != null) {
+                // The verdict is the JuLC build's in the leg's run and the Aiken build's in the native pass.
+                assertEquals(AikenLeg.NATIVE ? List.of() : julcKey, traces, "the pinned crossed row (" + build + "): " + what);
+                crossedSeen.add(build + "|" + e.getKey());
+            } else if (sameOnBoth.containsKey(e.getKey())) {
+                assertEquals(sameOnBoth.get(e.getKey()), traces, "the same trace list on both (" + build + "): " + what);
+            }
+        }
+        if (AikenLeg.onM3() && AikenLeg.M3_TRACES) assertEquals(new java.util.TreeSet<>(crossedRows.keySet()), crossedSeen, "every pinned crossed row met");
         // Stated (review F3, semantics §4): the sum types' other malformations are taken as the previous version wrote them,
         // as a read state's are. The previous version is a .jsc contract (init migrate imports one), whose validator checks
         // every output datum against its typed state, so an instance holding its token never has one of these. The outcomes,
@@ -313,13 +381,17 @@ class JscV2M3cAttackTest {
         stated.put("mode an enum of tag 2", field(honest, 7, d -> new PlutusData.ConstrData(2, List.of())));
         stated.put("mode Weighted without its field", field(honest, 7, d -> new PlutusData.ConstrData(1, List.of())));
         stated.put("mode Plain with a field", field(honest, 7, d -> new PlutusData.ConstrData(0, List.of(PlutusData.integer(1)))));
-        for (var e : stated.entrySet()) accepted(h2.evaluate(tallyAdoption(h1, h2, old, e.getValue())), "stated: " + e.getKey());
+        // ADR-0026 D12 class 2 (a migrate's prior state, M3 provisional): Aiken's typed decode may refuse these (M3c leg).
+        String priorState = "D12 class 2: a migrate's prior state of the wrong shape (TallyV1, ";
+        for (var e : stated.entrySet()) acceptedUnlessRefusedMore(AikenLeg.refuseMore(priorState + e.getKey() + ")",
+                () -> h2.evaluate(tallyAdoption(h1, h2, old, e.getValue()))), "stated: " + e.getKey());
         // Stated (D5): the check is the checked-input rule (key and hash lengths, map order and keys), as for a read state;
         // a value's kind is its writer's type, so an Int that is bytes in a field the adoption never reads (a tag's value)
         // is not looked at: read, it would fail. No build of TallyV1 can write one (its outputs are its typed states).
         var unread = field(honest, 4, d -> new PlutusData.MapData(List.of(a, new PlutusData.Pair(PlutusData.bytes(new byte[]{'b'}),
                 PlutusData.bytes(new byte[]{4})))));
-        accepted(h2.evaluate(tallyAdoption(h1, h2, old, unread)), "stated: a tag value of the wrong kind, never read");
+        acceptedUnlessRefusedMore(AikenLeg.refuseMore(priorState + "a tag value of the wrong kind, never read)",
+                () -> h2.evaluate(tallyAdoption(h1, h2, old, unread))), "stated: a tag value of the wrong kind, never read");
         System.out.println("[M3c attacks] A44/K48: " + bad.size() + " malformed old states refused by the adopting mint: " + bad.keySet());
     }
 
@@ -348,8 +420,8 @@ class JscV2M3cAttackTest {
     @Test
     @SuppressWarnings("unchecked")
     void anOrdinaryInitSeededByThePreviousInstance_isNoAdoption() {
-        var h1 = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(CounterV1Client.SPEC);
-        var h2 = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(CounterV2Client.SPEC, new CounterV2.Config(h1.policy()));
+        var h1 = (StateHarness<Object>) (StateHarness<?>) AikenLeg.of(CounterV1Client.SPEC);
+        var h2 = (StateHarness<Object>) (StateHarness<?>) AikenLeg.of(CounterV2Client.SPEC, new CounterV2.Config(h1.policy()));
         assertTrue(h2.minAda() >= h1.minAda(), "the successor's deposit covers the old one's");
         // The state the attacker makes up (EVE the admin), in place of the adoption's (the old admin's, the old count).
         var made = new CounterV2.State(EVE, BigInteger.ZERO, BigInteger.ONE);
@@ -376,8 +448,8 @@ class JscV2M3cAttackTest {
     @Test
     @SuppressWarnings("unchecked")
     void twoOldInstancesIntoOneNew_isRefused() {
-        var h1 = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(CounterV1Client.SPEC);
-        var h2 = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(CounterV2Client.SPEC, new CounterV2.Config(h1.policy()));
+        var h1 = (StateHarness<Object>) (StateHarness<?>) AikenLeg.of(CounterV1Client.SPEC);
+        var h2 = (StateHarness<Object>) (StateHarness<?>) AikenLeg.of(CounterV2Client.SPEC, new CounterV2.Config(h1.policy()));
         var adopted = new CounterV2.State(ADMIN, BigInteger.valueOf(41), BigInteger.ONE);
         var tx = counterMigration(h1, h2, adopted);
         accepted(h1.evaluate(tx), "the control: one instance into one");
@@ -403,8 +475,8 @@ class JscV2M3cAttackTest {
     @SuppressWarnings("unchecked")
     void aStakedContractMigrates_andItsMigrationIsChecked() {
         var cfg = new StakedCounterV1.Config(keys(A, B, C), BigInteger.TWO, POOL, PAYEE);
-        var h1 = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(StakedCounterV1Client.SPEC, cfg);
-        var h2 = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(CounterV2Client.SPEC, new CounterV2.Config(h1.policy()));
+        var h1 = (StateHarness<Object>) (StateHarness<?>) AikenLeg.of(StakedCounterV1Client.SPEC, cfg);
+        var h2 = (StateHarness<Object>) (StateHarness<?>) AikenLeg.of(CounterV2Client.SPEC, new CounterV2.Config(h1.policy()));
         assertTrue(h1.stateAddress().stakingCredential().isPresent(), "stakeSelf: the state is staked to its own script");
         var adopted = new CounterV2.State(ADMIN, BigInteger.valueOf(41), BigInteger.ONE);
         java.util.function.BiFunction<org.julclang.ledger.Address, Long, TxModel> migration = (to, delta) -> {
@@ -476,8 +548,8 @@ class JscV2M3cAttackTest {
     @Test
     @SuppressWarnings("unchecked")
     void aSuccessorThatIsTheOldPolicy_isNoMigration() {
-        var h1 = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(CounterV1Client.SPEC);
-        var h2 = (StateHarness<Object>) (StateHarness<?>) StateHarness.of(CounterV2Client.SPEC, new CounterV2.Config(h1.policy()));
+        var h1 = (StateHarness<Object>) (StateHarness<?>) AikenLeg.of(CounterV1Client.SPEC);
+        var h2 = (StateHarness<Object>) (StateHarness<?>) AikenLeg.of(CounterV2Client.SPEC, new CounterV2.Config(h1.policy()));
         BigInteger funds = ADA.multiply(BigInteger.TEN);
         for (byte[] to : List.of(h2.policy(), h1.policy())) {
             boolean own = java.util.Arrays.equals(to, h1.policy());
@@ -497,5 +569,55 @@ class JscV2M3cAttackTest {
             else accepted(v, "CounterV1 migrating into CounterV2");
         }
         System.out.println("[M3c attacks] A43: a migration into the old version's own policy refused (the honest one accepted)");
+    }
+
+    /**
+     * #253 C134: A43's own-successor context, translated for another script: the successor pin is renamed in the spent
+     * input's datum and in the spending script info's copy of it alike (matched by the input reference); a script info
+     * whose datum is not the spent input's and names the script at the pin is refused, never half-translated.
+     */
+    @Test
+    void theA43Context_renamesThePinInTheInputAndTheScriptInfoAlike() {
+        var h1 = StateHarness.of(CounterV1Client.SPEC);   // JuLC's build, observed directly (not the leg)
+        var contexts = new ArrayList<PlutusData>();
+        h1.observer((key, context, result) -> { if (key.startsWith("SPEND")) contexts.add(context); });
+        byte[] p = h1.policy(), other = StateHarness.fill(28, 0x5C);
+        var s = new CounterV1.State(ADMIN, p, BigInteger.valueOf(41));
+        var live = h1.live(s, ADA.multiply(BigInteger.TEN));
+        Ctx c = h1.ctx(ADMIN, BigInteger.ZERO, live.lovelace());
+        JulcList<Payout> none = JulcList.empty();
+        var tx = h1.destroy(live, new CounterV1Validator.Upgrade(c), new CounterV1Validator.BurnInstance(), none, ADMIN, c);
+        tx.outputs.add(new TxOut(h1.stateAddress(), Value.lovelace(live.lovelace()).merge(token(p, successorId(), 1)),
+                new OutputDatum.OutputDatumInline(StateHarness.data(new CounterV1.State(ADMIN, new byte[0], BigInteger.valueOf(41)))), Optional.empty()));
+        tx.mint = tx.mint.merge(token(p, successorId(), 1));
+        refused(h1.evaluate(tx), "CounterV1 migrating into its own policy");
+        assertEquals(1, contexts.size());
+        PlutusData julc = org.julclang.state.testkit.ScriptContexts.ledgerOrdered(contexts.get(0));
+        Map<String, Integer> pins = Map.of(HexFormat.of().formatHex(p), 1);   // CounterV1's state: admin, successor, n
+        var julcInfo = (PlutusData.ConstrData) ((PlutusData.ConstrData) julc).fields().get(0);
+        var moved = (PlutusData.ConstrData) org.julclang.state.testkit.ScriptContexts.retarget(julc, p, other);
+        var fs = new ArrayList<>(((PlutusData.ConstrData) moved.fields().get(0)).fields());
+        AikenLeg.successorPins(julcInfo.fields(), fs, p, other, pins);
+        PlutusData info = AikenLeg.spendingDatumPins(julcInfo.fields().get(0), fs.get(0), moved.fields().get(2), p, pins);
+        PlutusData spentDatum = null;
+        var ref = ((PlutusData.ConstrData) info).fields().get(0);
+        for (PlutusData in : ((PlutusData.ListData) fs.get(0)).items()) {
+            var i = (PlutusData.ConstrData) in;
+            if (i.fields().get(0).equals(ref)) spentDatum = ((PlutusData.ConstrData) ((PlutusData.ConstrData) i.fields().get(1)).fields().get(2)).fields().get(0);
+        }
+        PlutusData renamed = StateHarness.data(new CounterV1.State(ADMIN, other, BigInteger.valueOf(41)));
+        assertEquals(renamed, spentDatum, "the spent input's datum names the other script as its successor");
+        assertEquals(new PlutusData.ConstrData(1, List.of(ref, PlutusData.constr(0, renamed))), info, "the script info's copy too");
+        // A script info whose datum is not the spent input's, naming the script at the pin: refused.
+        PlutusData forged = new PlutusData.ConstrData(1, List.of(ref, PlutusData.constr(0,
+                StateHarness.data(new CounterV1.State(ADMIN, p, BigInteger.valueOf(42))))));
+        assertThrows(IllegalArgumentException.class, () -> AikenLeg.spendingDatumPins(julcInfo.fields().get(0), fs.get(0), forged, p, pins));
+        // #253 C140 (Codex's case): the resolved datum (admin, from, 41), the argument (admin, to, 41): different before the
+        // translation, equal after it. Refused, not made consistent.
+        PlutusData converging = new PlutusData.ConstrData(1, List.of(ref, PlutusData.constr(0, renamed)));
+        var e = assertThrows(IllegalArgumentException.class, () -> AikenLeg.spendingDatumPins(julcInfo.fields().get(0), fs.get(0), converging, p, pins));
+        assertTrue(e.getMessage().contains("would equal it after the translation"), e.getMessage());
+        System.out.println("[M3c attacks] C134, C140: A43's pin renamed in the spent input and the script info alike; a forged copy refused,"
+                + " and so is one the translation would make equal");
     }
 }

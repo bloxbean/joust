@@ -1,0 +1,38 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "org.julclang.state.examples.dsl.StashReader",
+  "source": "StashReader.jsc",
+  "module": "org/julclang/state/examples/dsl/stash_reader",
+  "modules": {"types": "org/julclang/state/examples/dsl/stash_reader/types", "transitions": "org/julclang/state/examples/dsl/stash_reader/transitions"},
+  "files": {"types.ak": "9f1604c5ebb52e89e9d478afa7032f26ced2988a8812875a9526a30321dac088", "transitions.ak": "70df53dd0d7cf22d84cfbd18234150a8b02bd59e806a68d7a61b938f81ae3e54"},
+  "types": {
+    "BigInteger": "Int",
+    "ForeignInstance": "ForeignInstance",
+    "Stash.State": "Stash_State",
+    "StashReader.Config": "Config",
+    "StashReader.State": "State",
+    "Value": "Value"
+  },
+  "typeModules": {"ForeignInstance": "joust/funds", "Value": "joust/value"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "n", "aiken": "n", "type": "Int"}],
+    "Config": [{"name": "stash", "aiken": "stash", "type": "ForeignInstance"}],
+    "Stash_State": [{"name": "n", "aiken": "n", "type": "Int"}, {"name": "held", "aiken": "held", "type": "Value"}]
+  },
+  "params": {"java": "StashReader.Config", "type": "Config"},
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "params__", "javaType": "StashReader.Config", "aiken": "_params", "type": "Config", "role": "params"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "StashReader.State", "type": "State"}},
+    {"method": "peek", "kind": "action", "function": "peek",
+     "params": [{"java": "s__", "javaType": "StashReader.State", "aiken": "_state", "type": "State", "role": "state"}, {"java": "params__", "javaType": "StashReader.Config", "aiken": "_params", "type": "Config", "role": "params"}, {"java": "got", "javaType": "Stash.State", "aiken": "got", "type": "Stash_State", "role": "reads", "reads": "stash", "contract": "Stash"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "StashReader.State", "type": "State"}}
+  ],
+  "invariants": [],
+  "foreign": [
+    {"contract": "Stash", "fqcn": "org.julclang.state.examples.dsl.Stash", "state": "Stash_State"}
+  ]
+}

@@ -66,6 +66,9 @@ public final class ServedContract implements ContractCalls {
         try (InputStream in = client.getClassLoader().getResourceAsStream(resource)) {
             if (in == null) throw new IllegalArgumentException("no description " + resource + " (rebuild with the JOUST processor)");
             JsonNode d = JsonValues.JSON.readTree(in);
+            // ADR-0026 D6 (#230 D48): the description resolved here and the client's spec are one build (the backend, and
+            // an Aiken description's hash against the unapplied script the handle uses), before anything is served.
+            org.julclang.state.runtime.ScriptPairing.check(fq, d.get("x-joust"), spec);
             if (d.get("x-joust").has("params")) {
                 throw new IllegalArgumentException(spec.name() + " takes @Params: not served yet (ADR-0013 phase 3)");
             }

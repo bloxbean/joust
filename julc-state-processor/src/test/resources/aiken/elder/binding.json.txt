@@ -1,0 +1,43 @@
+{
+  "schema": "joust.aiken.binding/3",
+  "contract": "t.aiken.Elder",
+  "source": "Elder.jsc",
+  "module": "t/aiken/elder",
+  "modules": {"types": "t/aiken/elder/types", "transitions": "t/aiken/elder/transitions"},
+  "files": {"types.ak": "@TYPES@", "transitions.ak": "@TRANSITIONS@"},
+  "types": {
+    "BigInteger": "Int",
+    "Elder.State": "State",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "byte[]": "ByteArray"
+  },
+  "variants": [],
+  "fields": {
+    "State": [{"name": "admin", "aiken": "admin", "type": "ByteArray"}, {"name": "successor", "aiken": "successor", "type": "ByteArray"},
+              {"name": "count", "aiken": "count", "type": "Int"}]
+  },
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout"},
+  "params": null,
+  "events": null,
+  "results": {},
+  "invariants": [],
+  "foreign": [],
+  "owned": [],
+  "methods": [
+    {"method": "open", "kind": "init", "function": "open",
+     "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Elder.State", "type": "State"}},
+    {"method": "increment", "kind": "action", "function": "increment",
+     "params": [{"java": "s__", "javaType": "Elder.State", "aiken": "s__", "type": "State", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Elder.State", "type": "State"}},
+    {"method": "setSuccessor", "kind": "action", "function": "set_successor",
+     "params": [{"java": "s__", "javaType": "Elder.State", "aiken": "s__", "type": "State", "role": "state"},
+                {"java": "successor", "javaType": "byte[]", "aiken": "successor", "type": "ByteArray", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Elder.State", "type": "State"}},
+    {"method": "upgrade", "kind": "destroy", "function": "upgrade",
+     "params": [{"java": "s__", "javaType": "Elder.State", "aiken": "_s__", "type": "State", "role": "state"},
+                {"java": "ctx", "javaType": "Ctx", "aiken": "_ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ]
+}

@@ -3,6 +3,7 @@
 // rewards go. Each prepared transaction is verified before the wallet signs: nothing beyond the operation, the
 // wallet's funds bounded (it pays the fee only), the redeemers the page's own.
 
+import { deploymentProblems } from './onchain.js';
 import { DEFAULT_LIMITS, add, isWalletEnterprise, integrityChecks, scriptBearingChecks } from './verify.js';
 import { codec as makeCodec } from './data.js';
 import { Data, dataEqual } from './pdata.js';
@@ -36,6 +37,9 @@ export function rewardsData(...a) {
  * @param o.chain        { tip, params, utxo }
  */
 export async function verifyPurpose(o) {
+  // ADR-0026 D6 (#230 D64): the description and the deployment are one build, before anything is read.
+  const pairing = deploymentProblems(o.description, o.deployment);
+  if (pairing.length) return { problems: pairing, report: {} };
   const { description, deployment, txHex, wallet, chain, op } = o;
   const limits = { ...DEFAULT_LIMITS, ...(o.limits ?? {}) };
   const problems = [];

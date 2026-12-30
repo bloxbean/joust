@@ -1,0 +1,51 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "t.aiken.Payee",
+  "source": "Payee.jsc",
+  "module": "t/aiken/payee",
+  "modules": {"types": "t/aiken/payee/types", "transitions": "t/aiken/payee/transitions"},
+  "files": {"types.ak": "@TYPES@", "transitions.ak": "@TRANSITIONS@"},
+  "types": {
+    "BigInteger": "Int",
+    "Payee.State": "State",
+    "Payee.Config": "Config",
+    "Address": "Address",
+    "JulcMap<byte[], BigInteger>": "Pairs<ByteArray, Int>",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "byte[]": "ByteArray"
+  },
+  "variants": [],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "to", "aiken": "to", "type": "Address"},
+              {"name": "credits", "aiken": "credits", "type": "Pairs<ByteArray, Int>"}],
+    "Config": [{"name": "treasury", "aiken": "treasury", "type": "Address"}, {"name": "cap", "aiken": "cap", "type": "Int"}]
+  },
+  "typeModules": {"Ctx": "joust/context", "Payout": "joust/payout", "Address": "cardano/address"},
+  "params": {"java": "Payee.Config", "type": "Config"},
+  "events": null,
+  "results": {},
+  "invariants": [],
+  "foreign": [],
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "params__", "javaType": "Payee.Config", "aiken": "_params__", "type": "Config", "role": "params"},
+                {"java": "to", "javaType": "Address", "aiken": "to", "type": "Address", "role": "arg"},
+                {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Payee.State", "type": "State"}},
+    {"method": "redirect", "kind": "action", "function": "redirect",
+     "params": [{"java": "s__", "javaType": "Payee.State", "aiken": "s__", "type": "State", "role": "state"},
+                {"java": "to", "javaType": "Address", "aiken": "to", "type": "Address", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Payee.State", "type": "State"}},
+    {"method": "credit", "kind": "action", "function": "credit",
+     "params": [{"java": "s__", "javaType": "Payee.State", "aiken": "s__", "type": "State", "role": "state"},
+                {"java": "params__", "javaType": "Payee.Config", "aiken": "params__", "type": "Config", "role": "params"},
+                {"java": "who", "javaType": "byte[]", "aiken": "who", "type": "ByteArray", "role": "arg"},
+                {"java": "n", "javaType": "BigInteger", "aiken": "n", "type": "Int", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Payee.State", "type": "State"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Payee.State", "aiken": "s__", "type": "State", "role": "state"},
+                {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ]
+}

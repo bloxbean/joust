@@ -76,6 +76,35 @@ final class AttributedEnvironment implements ProcessingEnvironment {
         };
     }
 
+    /**
+     * The Javadoc of {@code e}: the comment javac associates with its declaration (this host's javac keeps documentation
+     * comments, as the processor's does), never a reading of the source text around it (reviews C15, C24 on #242: a
+     * comment elsewhere, a comment inside another comment, a string literal or another declaration's documentation is not
+     * {@code e}'s). Null when it has none.
+     */
+    String docComment(Element e) {
+        return elements.getDocComment(e);
+    }
+
+    /** Adds {@code d} to the build's diagnostics. */
+    void report(Toolchain.Diagnostic d) {
+        diagnostics.add(d);
+    }
+
+    /** A diagnostic at {@code e} (its file and line), with its source and code. */
+    Toolchain.Diagnostic diagnostic(Toolchain.Severity severity, String message, Element e, String source, String code) {
+        String file = null;
+        long line = -1;
+        TreePath path = e == null ? null : trees.getPath(e);
+        if (path != null) {
+            CompilationUnitTree unit = path.getCompilationUnit();
+            file = unit.getSourceFile().getName();
+            long pos = trees.getSourcePositions().getStartPosition(unit, path.getLeaf());
+            if (pos >= 0) line = unit.getLineMap().getLineNumber(pos);
+        }
+        return new Toolchain.Diagnostic(severity, message, file, line, -1, source, code);
+    }
+
     private void add(Diagnostic.Kind kind, CharSequence msg, Element e) {
         String file = null;
         long line = -1;

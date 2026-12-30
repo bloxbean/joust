@@ -1,0 +1,61 @@
+{
+  "abi": 2,
+  "contract": "org.julclang.state.examples.dsl.Addrs",
+  "source": "Addrs.jsc",
+  "datum": { "name": "State", "constr": 0, "fields": [
+      { "name": "owner", "type": "Key", "data": "bytes28" },
+      { "name": "a", "type": "Address", "data": "Address" },
+      { "name": "b", "type": "Address", "data": "Address" }
+    ] },
+  "redeemers": {
+    "spend": [
+      { "name": "Same", "constr": 0, "fields": [] },
+      { "name": "Differ", "constr": 1, "fields": [] }
+    ],
+    "mint": [
+      { "name": "CreateInstance", "constr": 0, "fields": [
+          { "name": "seed", "type": "TxOutRef", "data": "TxOutRef" },
+          { "name": "a", "type": "Address", "data": "Address" },
+          { "name": "b", "type": "Address", "data": "Address" },
+          { "name": "ctx", "type": "Ctx", "data": "Ctx" }
+        ] },
+      { "name": "BurnInstance", "constr": 1, "fields": [] }
+    ]
+  },
+  "types": {
+    "Address": { "kind": "ledger", "constructors": [{ "name": "Address", "constr": 0, "fields": [
+        { "name": "credential", "type": "Credential", "data": "Credential" },
+        { "name": "stakingCredential", "type": "Option<StakingCredential>", "data": "option<StakingCredential>" }
+      ] }] },
+    "Credential": { "kind": "ledger", "constructors": [
+      { "name": "PubKeyCredential", "constr": 0, "fields": [
+          { "name": "hash", "type": "Bytes", "data": "bytes" }
+        ] },
+      { "name": "ScriptCredential", "constr": 1, "fields": [
+          { "name": "hash", "type": "Bytes", "data": "bytes" }
+        ] }
+    ] },
+    "StakingCredential": { "kind": "ledger", "constructors": [
+      { "name": "StakingHash", "constr": 0, "fields": [
+          { "name": "credential", "type": "Credential", "data": "Credential" }
+        ] },
+      { "name": "StakingPtr", "constr": 1, "fields": [
+          { "name": "slot", "type": "Int", "data": "int" },
+          { "name": "txIndex", "type": "Int", "data": "int" },
+          { "name": "certIndex", "type": "Int", "data": "int" }
+        ] }
+    ] },
+    "Ctx": { "kind": "api", "constructors": [{ "name": "Ctx", "constr": 0, "fields": [
+        { "name": "caller", "type": "Key", "data": "bytes28" },
+        { "name": "received", "type": "Int", "data": "int" },
+        { "name": "balance", "type": "Int", "data": "int" },
+        { "name": "validFrom", "type": "Int", "data": "int" },
+        { "name": "validTo", "type": "Int", "data": "int" }
+      ] }] },
+    "TxOutRef": { "kind": "ledger", "constructors": [{ "name": "TxOutRef", "constr": 0, "fields": [
+        { "name": "txId", "type": "Bytes", "data": "bytes" },
+        { "name": "index", "type": "Int", "data": "int" }
+      ] }] }
+  },
+  "timeFields": []
+}

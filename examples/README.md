@@ -46,6 +46,12 @@ optimisations. The budgets are per script execution, from the harness tests. For
 10,000M CPU and 14M memory units (mainnet; 16.5M on DevKit). The ADR-0008 tables give the numbers from before the
 optimisations.
 
+These tables were measured with `pv11-safe`, JuLC's default profile before 0.1.0-pre23, on an earlier build of these
+examples. Since JuLC 0.1.0-pre24, JOUST builds with the COMPACT profile (`pv11-compact-preview2`). The
+[JuLC 0.1.0-pre24 report](../docs/research/julc-0.1.0-pre24-impact.md) compares the two profiles on JOUST's 96 validators
+and 188 script transactions recorded on DevKit: about 19 % smaller scripts, and about 17 % less CPU and 23 % less memory
+per call. Its percentages are not relative to these tables.
+
 | Contract | Script size | Call | Purpose | CPU | Mem |
 |---|---|---|---|---|---|
 | Counter | 5,631 B | create | MINT | 86.2M | 271k |

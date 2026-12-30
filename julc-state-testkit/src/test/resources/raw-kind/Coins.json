@@ -1,0 +1,1022 @@
+{
+  "preamble": {
+    "title": "org.julclang.state.examples.dsl.Coins",
+    "description": "JOUST contract Coins (ADR-0013 D3)",
+    "version": "0.0.0",
+    "plutusVersion": "v3",
+    "compiler": {
+      "name": "joust"
+    }
+  },
+  "validators": [
+    {
+      "title": "CoinsValidator.mint",
+      "redeemer": {
+        "title": "redeemer",
+        "schema": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.CoinsValidator.Lifecycle"
+        }
+      }
+    },
+    {
+      "title": "CoinsValidator.spend",
+      "datum": {
+        "title": "datum",
+        "schema": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.Coins.State"
+        }
+      },
+      "redeemer": {
+        "title": "redeemer",
+        "schema": {
+          "$ref": "#/definitions/org.julclang.state.examples.dsl.CoinsValidator.Calls"
+        }
+      }
+    }
+  ],
+  "x-joust": {
+    "version": 2,
+    "contract": "Coins",
+    "package": "org.julclang.state.examples.dsl",
+    "validator": "CoinsValidator",
+    "client": "CoinsClient",
+    "state": {
+      "$ref": "#/definitions/org.julclang.state.examples.dsl.Coins.State"
+    },
+    "stakeSelf": false,
+    "minAda": 5200000,
+    "maxDatumBytes": 512,
+    "assetAware": true,
+    "owned": [],
+    "creations": [
+      {
+        "name": "init",
+        "kind": "init",
+        "redeemer": {
+          "purpose": "mint",
+          "constructor": "CreateInstance",
+          "index": 0
+        },
+        "args": [
+          {
+            "name": "beneficiary",
+            "type": "Address",
+            "schema": {
+              "$ref": "#/definitions/org.julclang.ledger.Address"
+            }
+          }
+        ],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "needsService": false,
+        "recipe": {
+          "transition": "init",
+          "redeemerFields": [
+            "seed",
+            "beneficiary",
+            "ctx"
+          ],
+          "target": "org.julclang.state.examples.dsl.Coins.State",
+          "shared": false,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "$funds",
+            "beneficiary"
+          ],
+          "stepEvents": false
+        }
+      }
+    ],
+    "actions": [
+      {
+        "name": "lodge",
+        "kind": "action",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Lodge",
+          "index": 0
+        },
+        "fields": [
+          "policy",
+          "name",
+          "n",
+          "ctx",
+          "assetsIn"
+        ],
+        "args": [
+          {
+            "name": "policy",
+            "type": "byte[]",
+            "schema": {
+              "dataType": "bytes"
+            }
+          },
+          {
+            "name": "name",
+            "type": "byte[]",
+            "schema": {
+              "dataType": "bytes"
+            }
+          },
+          {
+            "name": "n",
+            "type": "BigInteger",
+            "schema": {
+              "dataType": "integer"
+            }
+          }
+        ],
+        "ctx": true,
+        "payable": true,
+        "takesAssets": true,
+        "policies": {
+          "signedBy": [],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": false,
+          "sends": true,
+          "mint": true,
+          "accepted": true,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": true,
+        "recipe": {
+          "transition": "lodge",
+          "redeemerFields": [
+            "policy",
+            "name",
+            "n",
+            "ctx",
+            "assetsIn"
+          ],
+          "target": "org.julclang.state.examples.dsl.Coins.State",
+          "shared": false,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "$funds",
+            "policy",
+            "name",
+            "n"
+          ],
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "redeem",
+        "kind": "action",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Redeem",
+          "index": 1
+        },
+        "fields": [
+          "policy",
+          "name",
+          "n",
+          "ctx",
+          "assetsIn"
+        ],
+        "args": [
+          {
+            "name": "policy",
+            "type": "byte[]",
+            "schema": {
+              "dataType": "bytes"
+            }
+          },
+          {
+            "name": "name",
+            "type": "byte[]",
+            "schema": {
+              "dataType": "bytes"
+            }
+          },
+          {
+            "name": "n",
+            "type": "BigInteger",
+            "schema": {
+              "dataType": "integer"
+            }
+          }
+        ],
+        "ctx": true,
+        "payable": true,
+        "takesAssets": true,
+        "policies": {
+          "signedBy": [],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": false,
+          "sends": true,
+          "mint": true,
+          "accepted": true,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": true,
+        "recipe": {
+          "transition": "redeem",
+          "redeemerFields": [
+            "policy",
+            "name",
+            "n",
+            "ctx",
+            "assetsIn"
+          ],
+          "target": "org.julclang.state.examples.dsl.Coins.State",
+          "shared": false,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "$funds",
+            "policy",
+            "name",
+            "n"
+          ],
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "probe",
+        "kind": "action",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Probe",
+          "index": 2
+        },
+        "fields": [
+          "policy",
+          "name",
+          "n",
+          "k",
+          "ctx",
+          "assetsIn"
+        ],
+        "args": [
+          {
+            "name": "policy",
+            "type": "byte[]",
+            "schema": {
+              "dataType": "bytes"
+            }
+          },
+          {
+            "name": "name",
+            "type": "byte[]",
+            "schema": {
+              "dataType": "bytes"
+            }
+          },
+          {
+            "name": "n",
+            "type": "BigInteger",
+            "schema": {
+              "dataType": "integer"
+            }
+          },
+          {
+            "name": "k",
+            "type": "BigInteger",
+            "schema": {
+              "dataType": "integer"
+            }
+          }
+        ],
+        "ctx": true,
+        "payable": true,
+        "takesAssets": true,
+        "policies": {
+          "signedBy": [],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": false,
+          "sends": true,
+          "mint": true,
+          "accepted": true,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": true,
+        "recipe": {
+          "transition": "probe",
+          "redeemerFields": [
+            "policy",
+            "name",
+            "n",
+            "k",
+            "ctx",
+            "assetsIn"
+          ],
+          "target": "org.julclang.state.examples.dsl.Coins.State",
+          "shared": false,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "$funds",
+            "policy",
+            "name",
+            "n",
+            "k"
+          ],
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "forge",
+        "kind": "action",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Forge",
+          "index": 3
+        },
+        "fields": [
+          "name",
+          "n",
+          "m"
+        ],
+        "args": [
+          {
+            "name": "name",
+            "type": "byte[]",
+            "schema": {
+              "dataType": "bytes"
+            }
+          },
+          {
+            "name": "n",
+            "type": "BigInteger",
+            "schema": {
+              "dataType": "integer"
+            }
+          },
+          {
+            "name": "m",
+            "type": "BigInteger",
+            "schema": {
+              "dataType": "integer"
+            }
+          }
+        ],
+        "ctx": false,
+        "payable": false,
+        "takesAssets": false,
+        "policies": {
+          "signedBy": [],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": false,
+          "sends": true,
+          "mint": true,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": true,
+        "recipe": {
+          "transition": "forge",
+          "redeemerFields": [
+            "name",
+            "n",
+            "m"
+          ],
+          "target": "org.julclang.state.examples.dsl.Coins.State",
+          "shared": false,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "$funds",
+            "name",
+            "n",
+            "m"
+          ],
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "give",
+        "kind": "action",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Give",
+          "index": 4
+        },
+        "fields": [
+          "name",
+          "k",
+          "ctx"
+        ],
+        "args": [
+          {
+            "name": "name",
+            "type": "byte[]",
+            "schema": {
+              "dataType": "bytes"
+            }
+          },
+          {
+            "name": "k",
+            "type": "BigInteger",
+            "schema": {
+              "dataType": "integer"
+            }
+          }
+        ],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "policies": {
+          "signedBy": [],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": true,
+          "payouts": false,
+          "sends": true,
+          "mint": true,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": true,
+        "recipe": {
+          "transition": "give",
+          "redeemerFields": [
+            "name",
+            "k",
+            "ctx"
+          ],
+          "target": "org.julclang.state.examples.dsl.Coins.State",
+          "shared": false,
+          "signers": [],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "$funds",
+            "name",
+            "k"
+          ],
+          "stepEvents": false
+        }
+      },
+      {
+        "name": "close",
+        "kind": "destroy",
+        "redeemer": {
+          "purpose": "spend",
+          "constructor": "Close",
+          "index": 5
+        },
+        "fields": [
+          "ctx"
+        ],
+        "args": [],
+        "ctx": true,
+        "payable": false,
+        "takesAssets": false,
+        "policies": {
+          "signedBy": [
+            "owner"
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "quorum": null,
+          "authorizedBy": [],
+          "shared": false,
+          "into": false,
+          "admits": null,
+          "receives": false,
+          "batched": false,
+          "migrateTo": null
+        },
+        "returns": {
+          "state": false,
+          "payouts": true,
+          "sends": true,
+          "mint": false,
+          "accepted": false,
+          "events": false,
+          "deposits": false
+        },
+        "needsService": true,
+        "recipe": {
+          "transition": "close",
+          "redeemerFields": [
+            "ctx"
+          ],
+          "burn": {
+            "constructor": "BurnInstance",
+            "index": 1
+          },
+          "target": "org.julclang.state.examples.dsl.Coins.State",
+          "shared": false,
+          "signers": [
+            {
+              "field": "owner",
+              "index": 0
+            }
+          ],
+          "validAfter": [],
+          "validBefore": [],
+          "params": false,
+          "reads": [],
+          "transitionArgs": [
+            "$funds"
+          ],
+          "stepEvents": false
+        }
+      }
+    ],
+    "views": [],
+    "tokens": {
+      "instance": "blake2b_256(seed txId ++ I2OSP(seed index, 2)), 32 bytes",
+      "object": "0x4f ++ blake2b_224(seed txId ++ I2OSP(seed index, 2)), 29 bytes",
+      "intent": "0x49 ++ blake2b_224(seed txId ++ I2OSP(seed index, 2)), 29 bytes"
+    },
+    "encoding": {
+      "canonicalMaps": true,
+      "note": "inline datums are canonical CBOR: map keys sorted (SortedMaps); records are constructor 0",
+      "json": {
+        "integer": "a decimal string (or a safe JavaScript integer)",
+        "bytes": "lowercase hex",
+        "constructor": "an object by field title; a sum type adds \"$variant\" (its constructor title)",
+        "Bool": "true or false",
+        "Optional": "null for None, else the value",
+        "list": "an array",
+        "map": "an array of [key, value] pairs, in canonical key order",
+        "Data": "hex CBOR of any Plutus data"
+      }
+    }
+  },
+  "definitions": {
+    "org.julclang.state.api.Ctx": {
+      "title": "Ctx",
+      "anyOf": [
+        {
+          "title": "Ctx",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "caller",
+              "dataType": "bytes"
+            },
+            {
+              "title": "received",
+              "dataType": "integer"
+            },
+            {
+              "title": "balance",
+              "dataType": "integer"
+            },
+            {
+              "title": "validFrom",
+              "dataType": "integer"
+            },
+            {
+              "title": "validTo",
+              "dataType": "integer"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.CoinsValidator.Calls": {
+      "title": "Calls",
+      "anyOf": [
+        {
+          "title": "Lodge",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "policy",
+              "dataType": "bytes"
+            },
+            {
+              "title": "name",
+              "dataType": "bytes"
+            },
+            {
+              "title": "n",
+              "dataType": "integer"
+            },
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            },
+            {
+              "title": "assetsIn",
+              "dataType": "map",
+              "keys": {
+                "dataType": "bytes"
+              },
+              "values": {
+                "dataType": "map",
+                "keys": {
+                  "dataType": "bytes"
+                },
+                "values": {
+                  "dataType": "integer"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "title": "Redeem",
+          "dataType": "constructor",
+          "index": 1,
+          "fields": [
+            {
+              "title": "policy",
+              "dataType": "bytes"
+            },
+            {
+              "title": "name",
+              "dataType": "bytes"
+            },
+            {
+              "title": "n",
+              "dataType": "integer"
+            },
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            },
+            {
+              "title": "assetsIn",
+              "dataType": "map",
+              "keys": {
+                "dataType": "bytes"
+              },
+              "values": {
+                "dataType": "map",
+                "keys": {
+                  "dataType": "bytes"
+                },
+                "values": {
+                  "dataType": "integer"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "title": "Probe",
+          "dataType": "constructor",
+          "index": 2,
+          "fields": [
+            {
+              "title": "policy",
+              "dataType": "bytes"
+            },
+            {
+              "title": "name",
+              "dataType": "bytes"
+            },
+            {
+              "title": "n",
+              "dataType": "integer"
+            },
+            {
+              "title": "k",
+              "dataType": "integer"
+            },
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            },
+            {
+              "title": "assetsIn",
+              "dataType": "map",
+              "keys": {
+                "dataType": "bytes"
+              },
+              "values": {
+                "dataType": "map",
+                "keys": {
+                  "dataType": "bytes"
+                },
+                "values": {
+                  "dataType": "integer"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "title": "Forge",
+          "dataType": "constructor",
+          "index": 3,
+          "fields": [
+            {
+              "title": "name",
+              "dataType": "bytes"
+            },
+            {
+              "title": "n",
+              "dataType": "integer"
+            },
+            {
+              "title": "m",
+              "dataType": "integer"
+            }
+          ]
+        },
+        {
+          "title": "Give",
+          "dataType": "constructor",
+          "index": 4,
+          "fields": [
+            {
+              "title": "name",
+              "dataType": "bytes"
+            },
+            {
+              "title": "k",
+              "dataType": "integer"
+            },
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        },
+        {
+          "title": "Close",
+          "dataType": "constructor",
+          "index": 5,
+          "fields": [
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.ledger.TxOutRef": {
+      "title": "TxOutRef",
+      "anyOf": [
+        {
+          "title": "TxOutRef",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "txId",
+              "dataType": "bytes"
+            },
+            {
+              "title": "index",
+              "dataType": "integer"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.ledger.Address": {
+      "title": "Address",
+      "anyOf": [
+        {
+          "title": "Address",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "credential",
+              "$ref": "#/definitions/org.julclang.ledger.Credential"
+            },
+            {
+              "title": "stakingCredential",
+              "anyOf": [
+                {
+                  "title": "Some",
+                  "dataType": "constructor",
+                  "index": 0,
+                  "fields": [
+                    {
+                      "title": "value",
+                      "$ref": "#/definitions/org.julclang.ledger.StakingCredential"
+                    }
+                  ]
+                },
+                {
+                  "title": "None",
+                  "dataType": "constructor",
+                  "index": 1,
+                  "fields": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.ledger.Credential": {
+      "title": "Credential",
+      "anyOf": [
+        {
+          "title": "PubKeyCredential",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "hash",
+              "dataType": "bytes"
+            }
+          ]
+        },
+        {
+          "title": "ScriptCredential",
+          "dataType": "constructor",
+          "index": 1,
+          "fields": [
+            {
+              "title": "hash",
+              "dataType": "bytes"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.ledger.StakingCredential": {
+      "title": "StakingCredential",
+      "anyOf": [
+        {
+          "title": "StakingHash",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "credential",
+              "$ref": "#/definitions/org.julclang.ledger.Credential"
+            }
+          ]
+        },
+        {
+          "title": "StakingPtr",
+          "dataType": "constructor",
+          "index": 1,
+          "fields": [
+            {
+              "title": "slot",
+              "dataType": "integer"
+            },
+            {
+              "title": "txIndex",
+              "dataType": "integer"
+            },
+            {
+              "title": "certIndex",
+              "dataType": "integer"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.CoinsValidator.Lifecycle": {
+      "title": "Lifecycle",
+      "anyOf": [
+        {
+          "title": "CreateInstance",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "seed",
+              "$ref": "#/definitions/org.julclang.ledger.TxOutRef"
+            },
+            {
+              "title": "beneficiary",
+              "$ref": "#/definitions/org.julclang.ledger.Address"
+            },
+            {
+              "title": "ctx",
+              "$ref": "#/definitions/org.julclang.state.api.Ctx"
+            }
+          ]
+        },
+        {
+          "title": "BurnInstance",
+          "dataType": "constructor",
+          "index": 1,
+          "fields": []
+        },
+        {
+          "title": "ByAction",
+          "dataType": "constructor",
+          "index": 2,
+          "fields": [
+            {
+              "title": "by",
+              "$ref": "#/definitions/org.julclang.ledger.TxOutRef"
+            }
+          ]
+        }
+      ]
+    },
+    "org.julclang.state.examples.dsl.Coins.State": {
+      "title": "State",
+      "anyOf": [
+        {
+          "title": "State",
+          "dataType": "constructor",
+          "index": 0,
+          "fields": [
+            {
+              "title": "owner",
+              "dataType": "bytes"
+            },
+            {
+              "title": "beneficiary",
+              "$ref": "#/definitions/org.julclang.ledger.Address"
+            },
+            {
+              "title": "minted",
+              "dataType": "integer"
+            },
+            {
+              "title": "label",
+              "dataType": "bytes"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

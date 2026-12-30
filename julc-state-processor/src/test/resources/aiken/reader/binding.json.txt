@@ -1,0 +1,45 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "t.aiken.Reader",
+  "source": "Reader.jsc",
+  "module": "t/aiken/reader",
+  "modules": {"types": "t/aiken/reader/types", "transitions": "t/aiken/reader/transitions"},
+  "files": {"types.ak": "@TYPES@", "transitions.ak": "@TRANSITIONS@"},
+  "types": {
+    "BigInteger": "Int",
+    "Reader.State": "State",
+    "Reader.Config": "Config",
+    "Feed.State": "Feed_State",
+    "ForeignInstance": "ForeignInstance",
+    "byte[]": "ByteArray"
+  },
+  "variants": [],
+  "fields": {
+    "State": [{"name": "last", "aiken": "last", "type": "Int"}, {"name": "source", "aiken": "source", "type": "ForeignInstance"}],
+    "Config": [{"name": "feed", "aiken": "feed", "type": "ForeignInstance"}],
+    "Feed_State": [{"name": "publisher", "aiken": "publisher", "type": "ByteArray"}, {"name": "price", "aiken": "price", "type": "Int"}]
+  },
+  "typeModules": {"ForeignInstance": "joust/funds"},
+  "params": {"java": "Reader.Config", "type": "Config"},
+  "events": null,
+  "results": {},
+  "invariants": [],
+  "foreign": [{"contract": "Feed", "fqcn": "t.aiken.Feed", "state": "Feed_State"}],
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "params__", "javaType": "Reader.Config", "aiken": "_params", "type": "Config", "role": "params"},
+                {"java": "source", "javaType": "ForeignInstance", "aiken": "source", "type": "ForeignInstance", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Reader.State", "type": "State"}},
+    {"method": "peek", "kind": "action", "function": "peek",
+     "params": [{"java": "s__", "javaType": "Reader.State", "aiken": "state", "type": "State", "role": "state"},
+                {"java": "params__", "javaType": "Reader.Config", "aiken": "_params", "type": "Config", "role": "params"},
+                {"java": "got", "javaType": "Feed.State", "aiken": "got", "type": "Feed_State", "role": "reads", "reads": "feed", "contract": "Feed"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Reader.State", "type": "State"}},
+    {"method": "copy", "kind": "action", "function": "copy",
+     "params": [{"java": "s__", "javaType": "Reader.State", "aiken": "state", "type": "State", "role": "state"},
+                {"java": "params__", "javaType": "Reader.Config", "aiken": "_params", "type": "Config", "role": "params"},
+                {"java": "got", "javaType": "Feed.State", "aiken": "got", "type": "Feed_State", "role": "reads", "reads": "feed", "contract": "Feed"},
+                {"java": "bump", "javaType": "BigInteger", "aiken": "bump", "type": "Int", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Reader.State", "type": "State"}}
+  ]
+}

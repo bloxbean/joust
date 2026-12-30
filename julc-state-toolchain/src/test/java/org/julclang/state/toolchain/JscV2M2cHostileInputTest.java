@@ -1,7 +1,10 @@
 package org.julclang.state.toolchain;
 
 import org.julclang.core.PlutusData;
+import org.julclang.state.dsl.v2.Interpreter.AddrV;
 import org.julclang.state.dsl.v2.Interpreter.Bytes;
+import org.julclang.state.dsl.v2.Interpreter.CredV;
+import org.julclang.state.dsl.v2.Interpreter.StakeHash;
 import org.julclang.state.dsl.v2.Interpreter.DepositV;
 import org.julclang.state.dsl.v2.Interpreter.MapV;
 import org.julclang.state.dsl.v2.Interpreter.Opt;
@@ -195,6 +198,15 @@ class JscV2M2cHostileInputTest {
         bad.put("an Address with a pointer", with(slip, 6, with(reply, 1, constr(0, constr(1, integer(1), integer(2), integer(3))))));
         bad.put("an Address whose stake is of tag 3", with(slip, 6, with(reply, 1, constr(3))));
         bad.put("an Address with one field", with(slip, 6, constr(0, ((PlutusData.ConstrData) reply).fields().get(0))));
+        // #245 r2 (D10, address.address_from_data's guards): the honest reply's staking hash under a wrapper of another tag
+        // with its one field, so that a decode without the tag check reads exactly the honest address (and the honest next
+        // state): a staking part of tag 5 holding the staking hash, and a staking hash of tag 1 (a pointer's) holding its
+        // credential. Both validators refuse each (JuLC's addressFromData: the tags).
+        PlutusData stake = ((PlutusData.ConstrData) reply).fields().get(1);
+        PlutusData inline = ((PlutusData.ConstrData) stake).fields().get(0);
+        bad.put("an Address whose stake is of tag 5 with the staking hash", with(slip, 6, with(reply, 1, constr(5, inline))));
+        bad.put("an Address whose staking hash is of tag 1 with one credential", with(slip, 6, with(reply, 1,
+                constr(0, constr(1, ((PlutusData.ConstrData) inline).fields().get(0))))));
         int refused = 0;
         for (var e : bad.entrySet()) {
             Object[] r = f.receiverRaw("post", in, one, List.of(e.getValue()), next, BUYER);
@@ -205,6 +217,23 @@ class JscV2M2cHostileInputTest {
         Object[] honest = f.receiverRaw("post", in, one, List.of(slip), next, BUYER);
         assertTrue(((String) honest[0]).startsWith("ok:"), "the honest slip: the transition program " + honest[0]);
         assertEquals(true, honest[1], "the honest slip: the validator " + f.lastVerdict);
+        // #245 r2 (D10, address.credential_from_data's length check): a staking key of 27 bytes, with the next state that
+        // stores that reply (a decode without the length check reads it): refused by both validators.
+        PlutusData short27 = with(reply, 1, constr(0, constr(0, constr(0, bytes(new byte[27])))));
+        Rec next27 = JscV2M2cFourWayTest.inbox(0, 0, 0, 0, 0, 0, Opt.some(new AddrV(JscV2M2cFourWayTest.STAKED.payment(),
+                Opt.some(new StakeHash(new CredV(false, Bytes.of(new byte[27])))))), 0, 0);
+        Object[] r27 = f.receiverRaw("post", in, one, List.of(with(slip, 6, short27)), next27, BUYER);
+        assertEquals("refused", r27[0], "a 27-byte staking key: the transition program");
+        assertEquals(false, r27[1], "a 27-byte staking key: the validator " + f.lastVerdict);
+        // #245 r2 (D10 group addr-pay27-Inbox): a payment hash of 27 bytes, with the next state that stores that reply, so
+        // that a decode without credential_from_data's length guard and address_from_data's credential_ok reads it and
+        // accepts: refused by both validators (JuLC's addressFromData: the length).
+        PlutusData pay27 = with(reply, 0, constr(1, bytes(new byte[27])));
+        Rec nextPay27 = JscV2M2cFourWayTest.inbox(0, 0, 0, 0, 0, 0, Opt.some(new AddrV(new CredV(true, Bytes.of(new byte[27])),
+                JscV2M2cFourWayTest.STAKED.stake())), 0, 0);
+        Object[] p27 = f.receiverRaw("post", in, one, List.of(with(slip, 6, pay27)), nextPay27, BUYER);
+        assertEquals("refused", p27[0], "a 27-byte payment hash: the transition program");
+        assertEquals(false, p27[1], "a 27-byte payment hash: the validator " + f.lastVerdict);
 
         // The scalar memo types: Key (28 bytes), Bytes, an unread Value.
         Tx keyed = deposits(f, at(BUYER, 0, 0), new DepositV(JscV2M2cFourWayTest.lovelace(1_000_000), Bytes.of(A)));

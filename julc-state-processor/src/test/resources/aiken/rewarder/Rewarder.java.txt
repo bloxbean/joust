@@ -1,0 +1,68 @@
+package t.aiken;
+
+import java.math.BigInteger;
+import java.util.Optional;
+import org.julclang.core.types.JulcList;
+import org.julclang.ledger.Address;
+import org.julclang.ledger.Credential;
+import org.julclang.ledger.TxCert;
+import org.julclang.ledger.GovernanceActionId;
+import org.julclang.ledger.OutputDatum;
+import org.julclang.ledger.PubKeyHash;
+import org.julclang.ledger.Vote;
+import org.julclang.ledger.Voter;
+import org.julclang.state.api.Action;
+import org.julclang.state.api.Assets;
+import org.julclang.state.api.AuthorizedBy;
+import org.julclang.state.api.Certify;
+import org.julclang.state.api.Certs;
+import org.julclang.state.api.Ctx;
+import org.julclang.state.api.Init;
+import org.julclang.state.api.Params;
+import org.julclang.state.api.Require;
+import org.julclang.state.api.Send;
+import org.julclang.state.api.Sends;
+import org.julclang.state.api.StateContract;
+import org.julclang.state.api.Votes;
+import org.julclang.state.api.Withdraw;
+
+/**
+ * Test fixture (ADR-0026 M3, purposes with governors, ADR-0010 I33): a withdrawal reading its Ctx and an argument,
+ * certificates and votes, each approved by the params' auditor (a key or a governor script whose approval is bound to the script info).
+ * @MARKER@
+ */
+@StateContract
+public class Rewarder {
+
+    @Params
+    public record Config(Credential auditor, byte[] payee) {}
+
+    public record State(BigInteger n) {}
+
+    @Init
+    public static State open(Config cfg) {
+        return new State(BigInteger.ZERO);
+    }
+
+    @Action
+    public static State bump(State s) {
+        return new State(s.n().add(BigInteger.ONE));
+    }
+
+    @Withdraw @AuthorizedBy("params.auditor")
+    public static JulcList<Send> collect(Config cfg, BigInteger amount, BigInteger memo, Ctx ctx) {
+        Require.that(memo.signum() >= 0, "memo must not be negative");
+        return Sends.of(new Address(new Credential.PubKeyCredential(new PubKeyHash(cfg.payee())), Optional.empty()),
+                Assets.lovelace(amount), new OutputDatum.NoOutputDatum());
+    }
+
+    @Certify @AuthorizedBy("params.auditor")
+    public static boolean certificate(Config cfg, TxCert cert) {
+        return Certs.isRegistration(cert);
+    }
+
+    @Votes @AuthorizedBy("params.auditor")
+    public static boolean vote(Config cfg, Voter voter, GovernanceActionId action, Vote vote) {
+        return true;
+    }
+}

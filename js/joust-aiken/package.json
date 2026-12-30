@@ -1,0 +1,27 @@
+{
+  "name": "@julclang/joust-aiken",
+  "version": "0.1.0-pre1-snapshot",
+  "description": "JOUST's optional Aiken backend for npm projects: the Node-only toolchain engine that generates the Aiken validator of a .jsc contract and attaches the script the pinned Aiken compiler builds (ADR-0026 D11). Add it with @aiken-lang/aiken@1.1.23 to a project with \"onchain\": \"aiken\".",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "engine"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/bloxbean/joust/tree/main/js/joust-aiken",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bloxbean/joust.git",
+    "directory": "js/joust-aiken"
+  },
+  "publishConfig": {
+    "registry": "http://127.0.0.1:4873/"
+  }
+}

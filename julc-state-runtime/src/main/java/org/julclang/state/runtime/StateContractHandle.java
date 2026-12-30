@@ -173,14 +173,71 @@ public final class StateContractHandle<S> {
         }
     }
 
+    /**
+     * The unapplied script of {@code spec}, checked: the one place a contract's script is read for serving or advertising
+     * (ADR-0026 D3a layer 1, r11; #230 r7 D31). An Aiken contract's script comes only from its build, vouched for by the pin
+     * beside its validator class ({@link ValidatorScripts#checkAikenPin}); a JuLC contract's is its given script, else the one
+     * beside its validator class (M1c S1). For a contract with {@code @Params} it is the template, before any parameter is
+     * applied: never a deployment's hash. {@link #scriptFor} and the dev host's catalogue both read scripts through this.
+     */
+    public static PlutusV3Script unappliedScript(ContractSpec<?> spec) {
+        checkBackend(spec);
+        String cbor = spec.scriptCborHex() != null ? spec.scriptCborHex() : ValidatorScripts.output(spec.validatorClass()).cborHex();
+        PlutusV3Script script = PlutusV3Script.builder().cborHex(cbor).build();
+        if (spec.scriptHash() != null) checkScriptHash(spec, script);
+        return script;
+    }
+
+    /**
+     * ADR-0026 D3a (#230 r6, final pass D38): refuses an Aiken spec whose script its build does not vouch for, and an unknown
+     * backend. A generated client's script is vouched for by the pin beside its validator class; a described contract's
+     * given script by the hash its description carries ({@code x-joust.onchain.scriptHash}), checked against it in
+     * {@link #checkScriptHash}.
+     */
+    private static void checkBackend(ContractSpec<?> spec) {
+        if (spec.onchain() == null) return;
+        if (!spec.isAiken()) throw new JoustException(spec.name() + ": unknown on-chain backend " + spec.onchain());
+        if (spec.scriptCborHex() != null && spec.validatorClass() == null) {
+            // A described contract (ADR-0015 D4): only with the hash its build gave the script, compared once it is read.
+            if (spec.scriptHash() == null) {
+                throw new JoustException(spec.name() + " was built by the Aiken backend, but its description gives no script hash"
+                        + " (x-joust.onchain.scriptHash): the script given with it cannot be paired with that build, and is refused"
+                        + " (ADR-0026 D3a)");
+            }
+            return;
+        }
+        if (spec.scriptCborHex() != null || spec.validatorClass() == null) {
+            throw new JoustException(spec.name() + " was built by the Aiken backend: its script is loaded only from its build"
+                    + " (the validator class and the pin beside it, or a description with the script's hash), never from a given"
+                    + " script alone");
+        }
+        ValidatorScripts.checkAikenPin(spec.validatorClass());
+    }
+
+    /** Refuses {@code script} unless its hash is the one {@code spec} names ({@link ContractSpec#scriptHash}). */
+    private static void checkScriptHash(ContractSpec<?> spec, PlutusV3Script script) {
+        String actual;
+        try {
+            actual = HexUtil.encodeHexString(script.getScriptHash());
+        } catch (Exception e) {
+            throw new JoustException(spec.name() + ": the given script cannot be read: " + e.getMessage(), e);
+        }
+        if (!spec.scriptHash().equals(actual)) {
+            throw new JoustException(spec.name() + ": the given script has the hash " + actual + ", but its build gave "
+                    + spec.scriptHash() + (spec.isAiken() ? " (x-joust.onchain.scriptHash)" : "") + ": it is not that build's"
+                    + " script, and is refused (ADR-0026 D3a)");
+        }
+    }
+
     /** The applied script of {@code spec} for {@code params} (null: none); refuses one too large to publish by reference. */
     public static PlutusV3Script scriptFor(ContractSpec<?> spec, Object params) {
+        PlutusV3Script unapplied = unappliedScript(spec);   // checked (D3a layer 1); applied below as before
         PlutusV3Script s = spec.scriptCborHex() != null && params != null
                 // A described contract (ADR-0015 D4): its compiled script with the params (Data) applied.
                 ? org.julclang.clientlib.JulcScriptAdapter.fromProgram(org.julclang.clientlib.JulcScriptAdapter
                         .toProgram(spec.scriptCborHex()).applyParams(params instanceof org.julclang.core.PlutusData d ? d
                                 : PlutusDataAdapter.fromClientLib(PlutusDataAdapter.convert(params))))
-                : spec.scriptCborHex() != null ? PlutusV3Script.builder().cborHex(spec.scriptCborHex()).build()
+                : spec.scriptCborHex() != null ? unapplied
                 // The script beside the validator class, never another validator's of the same simple name (M1c S1).
                 : params == null ? ValidatorScripts.load(spec.validatorClass())
                 : ValidatorScripts.load(spec.validatorClass(), PlutusDataAdapter.convert(params));

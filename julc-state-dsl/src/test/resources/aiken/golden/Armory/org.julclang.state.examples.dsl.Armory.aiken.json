@@ -1,0 +1,50 @@
+{
+  "schema": "joust.aiken.binding/3",
+  "contract": "org.julclang.state.examples.dsl.Armory",
+  "source": "Armory.jsc",
+  "module": "org/julclang/state/examples/dsl/armory",
+  "modules": {"types": "org/julclang/state/examples/dsl/armory/types", "transitions": "org/julclang/state/examples/dsl/armory/transitions"},
+  "files": {"types.ak": "3daea7606913288d678b1a9b00cd94fe4f204f3a69216aa0c5a4c4e40cd0dca7", "transitions.ak": "c6b7128547dd8489653ebb3e242df4dc72931de4cc21883d20ea8af1efae299a"},
+  "types": {
+    "Armory.State": "State",
+    "Armory.Vault": "Vault",
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "MerkleMap": "MerkleMap",
+    "boolean": "Bool",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "MerkleMap": "joust/bigmap", "Payout": "joust/payout"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "keeper", "aiken": "keeper", "type": "ByteArray"}, {"name": "isOpen", "aiken": "is_open", "type": "Bool"}],
+    "Vault": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "kinds", "aiken": "kinds", "type": "Int"}, {"name": "inventory", "aiken": "inventory", "type": "MerkleMap"}]
+  },
+  "params": null,
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Armory.State", "type": "State"}},
+    {"method": "setOpen", "kind": "action", "function": "set_open",
+     "params": [{"java": "s__", "javaType": "Armory.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "nowOpen", "javaType": "boolean", "aiken": "now_open", "type": "Bool", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Armory.State", "type": "State"}},
+    {"method": "openVault", "kind": "ownedInit", "function": "open_vault",
+     "params": [{"java": "armory", "javaType": "Armory.State", "aiken": "armory", "type": "State", "role": "shared"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Armory.Vault", "type": "Vault"}},
+    {"method": "stash", "kind": "ownedAction", "function": "stash",
+     "params": [{"java": "s__", "javaType": "Armory.Vault", "aiken": "state", "type": "Vault", "role": "state"}, {"java": "item", "javaType": "byte[]", "aiken": "item", "type": "ByteArray", "role": "arg"}, {"java": "count", "javaType": "BigInteger", "aiken": "count", "type": "Int", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Armory.Vault", "type": "Vault"}},
+    {"method": "take", "kind": "ownedAction", "function": "take",
+     "params": [{"java": "s__", "javaType": "Armory.Vault", "aiken": "state", "type": "Vault", "role": "state"}, {"java": "item", "javaType": "byte[]", "aiken": "item", "type": "ByteArray", "role": "arg"}, {"java": "count", "javaType": "BigInteger", "aiken": "count", "type": "Int", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Armory.Vault", "type": "Vault"}},
+    {"method": "closeVault", "kind": "ownedDestroy", "function": "close_vault",
+     "params": [{"java": "s__", "javaType": "Armory.Vault", "aiken": "state", "type": "Vault", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}}
+  ],
+  "invariants": [],
+  "foreign": [],
+  "owned": [{"java": "Armory.Vault", "type": "Vault"}]
+}

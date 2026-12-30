@@ -1,0 +1,49 @@
+{
+  "schema": "joust.aiken.binding/3",
+  "contract": "org.julclang.state.examples.dsl.StakedQueue",
+  "source": "StakedQueue.jsc",
+  "module": "org/julclang/state/examples/dsl/staked_queue",
+  "modules": {"types": "org/julclang/state/examples/dsl/staked_queue/types", "transitions": "org/julclang/state/examples/dsl/staked_queue/transitions"},
+  "files": {"types.ak": "1ed6d144f80adbee9fcb34bbf56e81436558612fac0b63c560a7c2241044b087", "transitions.ak": "765ea3ebc11cf1fb53ce80708cf1d82d8e29c3be9a7a23e72d7a55bff9541868"},
+  "types": {
+    "BigInteger": "Int",
+    "Credential": "Credential",
+    "Ctx": "Ctx",
+    "DRep": "DRep",
+    "Delegatee": "Delegatee",
+    "JulcList<Send>": "List<Send>",
+    "JulcList<byte[]>": "List<ByteArray>",
+    "Optional<BigInteger>": "Option<Int>",
+    "StakedQueue.Config": "Config",
+    "StakedQueue.State": "State",
+    "TxCert": "TxCert",
+    "boolean": "Bool",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Credential": "cardano/address", "Ctx": "joust/context", "DRep": "joust/ledger", "Delegatee": "joust/ledger", "Send": "joust/funds", "TxCert": "joust/ledger"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "admin", "aiken": "admin", "type": "ByteArray"}, {"name": "count", "aiken": "count", "type": "Int"}],
+    "Config": [{"name": "council", "aiken": "council", "type": "List<ByteArray>"}, {"name": "quorum", "aiken": "quorum", "type": "Int"}, {"name": "pool", "aiken": "pool", "type": "ByteArray"}, {"name": "payee", "aiken": "payee", "type": "ByteArray"}]
+  },
+  "params": {"java": "StakedQueue.Config", "type": "Config"},
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "params__", "javaType": "StakedQueue.Config", "aiken": "params", "type": "Config", "role": "params"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "StakedQueue.State", "type": "State"}},
+    {"method": "tick", "kind": "action", "function": "tick",
+     "params": [{"java": "s__", "javaType": "StakedQueue.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "_ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "StakedQueue.State", "type": "State"}},
+    {"method": "collect", "kind": "withdraw", "function": "collect",
+     "params": [{"java": "params__", "javaType": "StakedQueue.Config", "aiken": "params", "type": "Config", "role": "params"}, {"java": "amount", "javaType": "BigInteger", "aiken": "amount", "type": "Int", "role": "amount"}],
+     "hasCtx": false, "returns": {"kind": "sends", "javaType": "JulcList<Send>", "type": "List<Send>"}},
+    {"method": "certificate", "kind": "certify", "function": "u_6365727469666963617465",
+     "params": [{"java": "params__", "javaType": "StakedQueue.Config", "aiken": "params", "type": "Config", "role": "params"}, {"java": "cert", "javaType": "TxCert", "aiken": "cert", "type": "TxCert", "role": "cert"}],
+     "hasCtx": false, "returns": {"kind": "bool", "javaType": "boolean", "type": "Bool"}}
+  ],
+  "invariants": [],
+  "foreign": [],
+  "owned": []
+}

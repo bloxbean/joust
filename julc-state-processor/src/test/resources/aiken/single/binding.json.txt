@@ -1,0 +1,31 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "t.aiken.Single",
+  "source": "Single.jsc",
+  "module": "t/aiken/single",
+  "modules": {"types": "t/aiken/single/types", "transitions": "t/aiken/single/transitions"},
+  "files": {"types.ak": "@TYPES@", "transitions.ak": "@TRANSITIONS@"},
+  "types": {
+    "BigInteger": "Int",
+    "Single.State": "State",
+    "byte[]": "ByteArray"
+  },
+  "variants": [],
+  "fields": {
+    "State": [{"name": "owner", "aiken": "owner", "type": "ByteArray"}, {"name": "n", "aiken": "n", "type": "Int"}]
+  },
+  "typeModules": {},
+  "params": null,
+  "events": null,
+  "results": {},
+  "invariants": [],
+  "foreign": [],
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "owner", "javaType": "byte[]", "aiken": "owner", "type": "ByteArray", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Single.State", "type": "State"}},
+    {"method": "set", "kind": "action", "function": "set",
+     "params": [{"java": "s__", "javaType": "Single.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "maxValidityMs", "javaType": "BigInteger", "aiken": "max_validity_ms", "type": "Int", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Single.State", "type": "State"}}
+  ]
+}

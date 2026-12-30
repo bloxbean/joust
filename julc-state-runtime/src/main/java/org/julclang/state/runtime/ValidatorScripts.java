@@ -2,6 +2,7 @@ package org.julclang.state.runtime;
 
 import com.bloxbean.cardano.client.plutus.spec.PlutusData;
 import com.bloxbean.cardano.client.plutus.spec.PlutusV3Script;
+import com.bloxbean.cardano.client.util.HexUtil;
 import org.julclang.clientlib.JulcScriptAdapter;
 import org.julclang.clientlib.PlutusDataAdapter;
 import org.julclang.clientlib.ValidatorOutput;
@@ -76,6 +77,57 @@ public final class ValidatorScripts {
     /** The validator's compiled output (script, hash, parameters), read beside its class. */
     public static ValidatorOutput output(Class<?> validator) {
         return OUTPUTS.get(validator);
+    }
+
+    /**
+     * ADR-0026 D3a (#230 r6): checks that the script beside {@code holder} (an Aiken contract's generated holder) is the one
+     * its Aiken build wrote. The build writes {@code <holder>Aiken.SCRIPT_HASH} with the script; the pin must load through
+     * the holder's own class loader, come from the holder's own location (a pin from another jar cannot vouch for this
+     * holder's script), and name the hash of the unapplied script read here (by the rules above). A JuLC-built validator
+     * of that name (a stale class-path copy, a shaded jar) has no pin, and a JuLC script beside an Aiken holder has another
+     * hash: both are refused. Stale copies affect JuLC builds just as much; only Aiken contracts are checked this way.
+     */
+    public static void checkAikenPin(Class<?> holder) {
+        String pinName = holder.getName() + "Aiken";
+        Class<?> pin;
+        try {
+            pin = Class.forName(pinName, false, holder.getClassLoader());
+        } catch (ClassNotFoundException | LinkageError e) {
+            throw new JoustException(holder.getName() + ": no " + pinName + " beside it: this validator class is not the one the"
+                    + " Aiken build wrote (a JuLC-built copy on the class path?), so its script is refused (ADR-0026 D3a)");
+        }
+        URL a = location(holder), b = location(pin);
+        if (a == null || !a.equals(b)) {
+            throw new JoustException(holder.getName() + ": " + pinName + " comes from " + b + ", not from the validator's own location "
+                    + a + ": a pin vouches only for the script beside it (ADR-0026 D3a)");
+        }
+        String expected;
+        try {
+            var f = pin.getDeclaredField("SCRIPT_HASH");
+            int m = f.getModifiers();
+            if (!java.lang.reflect.Modifier.isStatic(m) || !java.lang.reflect.Modifier.isFinal(m) || f.getType() != String.class) {
+                throw new NoSuchFieldException("SCRIPT_HASH is not a static final String");
+            }
+            f.setAccessible(true);
+            expected = (String) f.get(null);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            throw new JoustException(holder.getName() + ": " + pinName + " has no readable SCRIPT_HASH (" + e.getMessage() + ")");
+        }
+        String actual;
+        try {
+            actual = HexUtil.encodeHexString(PlutusV3Script.builder().cborHex(output(holder).cborHex()).build().getScriptHash());
+        } catch (com.bloxbean.cardano.client.exception.CborSerializationException e) {
+            throw new JoustException(holder.getName() + ": the script beside it cannot be read: " + e.getMessage());
+        }
+        if (expected == null || !expected.equals(actual)) {
+            throw new JoustException(holder.getName() + ": the script beside it has the hash " + actual + ", but its Aiken build"
+                    + " wrote " + expected + " (" + pinName + "): it is not that build's script, and is refused (ADR-0026 D3a)");
+        }
+    }
+
+    private static URL location(Class<?> c) {
+        var pd = c.getProtectionDomain();
+        return pd == null || pd.getCodeSource() == null ? null : pd.getCodeSource().getLocation();
     }
 
     /** The script of {@code validator}, which takes no parameters (refused, as JuLC refuses, if it does). */

@@ -285,6 +285,8 @@ class JscV2M1aFourWayTest {
         var f = LEGS.get("StdBytes");
         f.check("init", null, List.of(), at(OWNER, 0, 0), OWNER);
         Rec s = stdBytes();
+        // #253 r6 C219: BurnInstance (MINT #1: no destroy, so onlyBurns), an arm of the all-constructor inventory.
+        f.burnTheInstance(s, OWNER);
         byte[] b70 = new byte[70];
         for (int i = 0; i < b70.length; i++) b70[i] = (byte) (i * 37 + 200);
         var samples = List.of(Bytes.of(new byte[0]), bs("01"), bs("ff00"), bs("0102030405"), bs("80000000000000000001"), Bytes.of(b70));
@@ -402,6 +404,11 @@ class JscV2M1aFourWayTest {
         assertTrue(f.check("write", s, List.of(n(63), n(0)), null, null).startsWith("ok:"));
         assertEquals("refused", f.check("discarded", s, List.of(n(64), n(0)), null, null), "a discarded write fails where it is made");
         assertTrue(f.check("discarded", s, List.of(n(64), n(1)), null, null).startsWith("ok:"));
+        // #262 r13 (C404, V716): a negative value, which write and discarded compute with no require before it (1 - 2 = -1):
+        // refused by BigMap.set's own check ("BigMap.set: a value cannot be negative") on every leg, a stored write and a
+        // write read through and discarded alike.
+        assertEquals("refused", f.check("write", s, List.of(n(0), n(2)), null, null), "1 - 2 = -1, a negative write");
+        assertEquals("refused", f.check("discarded", s, List.of(n(0), n(2)), null, null), "a negative write read through and discarded");
         report(f);
     }
 

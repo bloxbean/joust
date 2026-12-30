@@ -26,6 +26,8 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { SETTINGS_FILES, isGradle, isNpmRoot, trusted } from '../project.js';
 import { launchHost } from './host.js';
+import { checkScriptPairing, plutusScriptHash } from '@julclang/state-client';
+import { unwrapScript } from '../../playground/check.js';
 import { manifestOf, readJar } from './jar.js';
 
 export const SPEC_PATH = 'build/joust/host-spec.json';
@@ -560,6 +562,13 @@ export function snapshotContracts(entries) {
         fail(`${title}: its compiled script is not JSON`);
       }
       if (typeof script !== 'string' || !/^(?:[0-9a-f]{2})+$/.test(script)) fail(`${title}: its compiled script has no cborHex`);
+      // ADR-0026 D6 (#230 D49): an Aiken description's scriptHash is the hash of the unapplied script read beside its
+      // validator; a missing or malformed hash, or another build's, is refused before the snapshot is used.
+      try {
+        checkScriptPairing(desc, plutusScriptHash(unwrapScript(script), 3));
+      } catch (e) {
+        fail(`${title}: ${e.message}`);
+      }
       out.push({ description: bytes.toString('utf8'), script });
     }
   }

@@ -18,6 +18,7 @@ import { parseTx, addressParts, integrityHashOf } from './ledger.js';
 import { dataHex, decodeData } from './pdata.js';
 import { isKeyedCall, verifyKeyed } from './keyed.js';
 import { outputRegistry, claimedSends } from './claims.js';
+import { deploymentProblems } from './onchain.js';
 
 export const DEFAULT_LIMITS = {
   maxCollateral: 5_000_000n,     // lovelace a failing script may cost
@@ -88,6 +89,9 @@ export function redeemerDefs(c, description) {
  * @returns { problems: string[], report }
  */
 export async function verifyPrepared(o) {
+  // ADR-0026 D6 (#230 D49): an Aiken description and the deployment it is checked against are one build, before anything.
+  const pairing = deploymentProblems(o.description, o.deployment);
+  if (pairing.length) return { problems: pairing, report: { outputs: [], next: null, redeemer: null, created: null } };
   // A keyed call, or a keyed contract's creation with its list heads: the keyed rules (ADR-0016 D11).
   if (isKeyedCall(o.description, o.call)) return verifyKeyed(o);
   const { description, deployment, txHex, call, wallet, chain } = o;

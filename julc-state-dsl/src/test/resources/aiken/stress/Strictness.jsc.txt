@@ -1,0 +1,209 @@
+jsc 1
+package t.stress
+
+import { take, drop } from "std/bytes"
+import { div, mod } from "std/math"
+
+// ADR-0026 M1, review r1 on #229 (C1, C4, C5, C7): evaluation order. Java evaluates every const, argument and operand
+// where it is written, left to right, and only && || ?: ?? and arms lazily; Aiken's optimizer inlines, drops and
+// reorders. Each action fails in more than one place, so the differential test (which compares refusal messages, I8)
+// sees any check that runs late, early, or not at all.
+
+type Duo = { a: Int, b: Int }
+enum Single { Ticket { who: Key, cost: Int } }
+enum Two { Alpha, Beta { k: Int } }
+
+fn checked(z: Int): Int {
+  require(z > 0, "invalid")
+  return z
+}
+fn ignore(x: Int, y: Int): Int = 42
+fn first(x: Int, y: Int): Int = x
+fn box(x: Int): Duo = Duo { a: 2, b: x }
+fn yes(x: Int): Bool = true
+// Parity (review r4): a failing value that is its block's value is not bound and forced; it is computed as the block's
+// value, at the block's end. These fail in the tail of a branch, a fn, a lambda and a match arm, with a check after.
+fn tailDiv(z: Int): Int = if z > 5 { 1 } else { 100 / (z - 3) }
+fn tailCall(z: Int): Int = z > 9 ? 1 : checked(z - 2)
+fn left(z: Int): Int {
+  require(z != 0, "left")
+  return z
+}
+fn right(z: Int): Int {
+  require(z != 0, "right")
+  return z
+}
+
+contract Strictness {
+  state { n: Int }
+
+  init() {
+    return { n: 0 }
+  }
+
+  // C1: a failing const read in a lazy arm and passed to an unused parameter.
+  action claim(z: Int) open {
+    const q = checked(z)
+    pay(asKey(#00000000000000000000000000000000000000000000000000000000), (z == 0 ? 1000000 : q) + ignore(z, q))
+    return state
+  }
+  action multi(z: Int) { const q = 1 / z return { n: z == 0 ? 4 : q + q } }
+  action multiArg(z: Int) { const q = 1 / z return { n: ignore(q, q) } }
+  action singleArg(z: Int) { return { n: ignore(1 / z, z) } }
+  action selectA(z: Int) { return { n: (Duo { a: 2, b: 1 / z }).a } }
+  action selectB(z: Int) { return { n: box(1 / z).a } }
+  action alias(z: Int) { const q = 1 / z const h = q return { n: ignore(h, q) } }
+  action multiArgB(z: Int) { const q = 1 / z return { n: first(z, q) + first(z, q) } }
+  action multiReq(z: Int) { const q = 1 / z require(z == 0 || q > 0, "bad") return { n: z == 0 ? 4 : q } }
+  action listHead(z: Int) { return { n: [2, 1 / z].head ?? 1 } }
+  action len(z: Int) { return { n: [1 / z].length } }
+  action emptyTest(z: Int) { return { n: [1 / z].isEmpty ? 1 : 2 } }
+  action someCheck(z: Int) { return { n: match Some(1 / z) { None => 1, _ => 2 } } }
+  action wildcard(z: Int) { return { n: match Some(1 / z) { _ => 2 } } }
+  action elim(z: Int) { const q = 1 / z return { n: (z == 0 ? 4 : q) + ignore(z, q) } }
+  action eOne(z: Int) { const q = 1 / z return { n: z == 0 || q > 0 ? 4 : ignore(z, q) } }
+  action eTwo(z: Int) { const q = 1 / z return { n: (z == 0 ? 4 : q) + (true ? 1 : q) } }
+  action eThree(z: Int) { const q = 1 / z return { n: z == 0 || q > 0 || yes(q) ? 5 : 0 } }
+  action eFour(z: Int) { const q = 1 / z return { n: (z == 0 ? 4 : q) + (false ? q : 0) } }
+  action eSix(z: Int) { const q = 1 / z return { n: (z == 0 ? 4 : q) + (q - q) } }
+  action eSeven(z: Int) { const q = 1 / z return { n: (z == 0 ? 4 : q) + q * 0 } }
+  action eEight(z: Int) { const q = 1 / z return { n: (z == 0 ? 4 : q) + (q == q ? 1 : 0) } }
+  action eNine(z: Int) { const q = 1 / z return { n: (z == 0 ? 4 : q) + [z].fold(0, (k, i) => i == 0 ? 0 : q) } }
+  action foldInit(z: Int) { return { n: range(0, z).fold(1 / z, (k, i) => 0) } }
+  action foldInitList(z: Int) { return { n: [z].fold(1 / z, (k, i) => 0) } }
+  action unread(z: Int) { const q = 1 / z require(z != 0, "after") return { n: z == 1 ? q : 0 } }
+
+  // C4: checks in a paying arm or loop run before the checks after it.
+  action ifPay(z: Int) open {
+    if z == 0 {
+      pay(asKey(take(#01, z)), 0)
+    }
+    require(false, "later")
+    return state
+  }
+  action ifNeg(z: Int) open {
+    if z == 0 {
+      pay(asKey(#00000000000000000000000000000000000000000000000000000000), -1)
+    }
+    require(false, "later")
+    return state
+  }
+  action ifReq(z: Int) open {
+    if z == 0 {
+      require(false, "earlier")
+      pay(asKey(take(#01, z)), 1)
+    }
+    return { n: div(1, z) }
+  }
+  action ifOrd(z: Int) open {
+    if z == 0 {
+      require(false, "first")
+      pay(asKey(#00000000000000000000000000000000000000000000000000000000), 1)
+    }
+    require(z != 0, "second")
+    return state
+  }
+  action elseIf(z: Int) open {
+    if z > 5 {
+      pay(asKey(#00000000000000000000000000000000000000000000000000000000), z)
+    } else if 10 / z > 2 {
+      require(z != 1, "one")
+      pay(asKey(#00000000000000000000000000000000000000000000000000000000), 1)
+    }
+    require(z != 2, "two")
+    return state
+  }
+  action forPay(z: Int) open {
+    for (const i of range(z, 1)) {
+      require(false, "earlier")
+      pay(asKey(take(#01, z)), i)
+    }
+    require(false, "later")
+    return state
+  }
+  action forPayList(z: Int) open {
+    for (const i of [z]) {
+      require(false, "earlier")
+      pay(asKey(take(#01, z)), i)
+    }
+    require(false, "later")
+    return state
+  }
+  action matchPay(o: Option<Int>) open {
+    match o {
+      Some(v) => {
+        require(v != 0, "zero")
+        pay(asKey(#00000000000000000000000000000000000000000000000000000000), v)
+      }
+      None => {
+      }
+    }
+    require(false, "later")
+    return state
+  }
+
+  // C5: operands in source order, whatever Aiken's lowering of the operator.
+  action gt(z: Int) { return { n: left(z) > right(z) ? 1 : 0 } }
+  action ge(z: Int) { return { n: left(z) >= right(z) ? 1 : 0 } }
+  action lt(z: Int) { return { n: left(z) < right(z) ? 1 : 0 } }
+  action le(z: Int) { return { n: left(z) <= right(z) ? 1 : 0 } }
+  action add(z: Int) { return { n: left(z) + right(z) } }
+  action sub(z: Int) { return { n: left(z) - right(z) } }
+  action eq(z: Int) { return { n: left(z) == right(z) ? 1 : 0 } }
+  action li(z: Int) { return { n: [left(z), right(z)].sum() } }
+  action arith(z: Int) { return { n: div(1, z) + mod(1, z) } }
+  action cmp(z: Int) { return { n: div(1, z) > mod(1, z) ? 1 : 0 } }
+  action multiKey(z: Int) { const x = div(1, z) require(false, "later") return { n: x + x } }
+  action newOrder(z: Int) { return { n: (Duo { a: left(z), b: right(z) }).b } }
+
+  // C7: one clause.
+  action oneClause(x: Single) { return { n: match x { Ticket { cost } => cost } } }
+  action singleStmt(x: Single) {
+    match x {
+      Ticket { cost } => {
+        require(cost != 0, "no cost")
+      }
+    }
+    return { n: 1 }
+  }
+  action wildOnly(x: Single) { return { n: match x { _ => 3 } } }
+  // C12: a scrutinee no arm binds is still consumed (a parameter, a local, a constructor, a statement).
+  action wildParam(z: Int) { return { n: match Some(z) { _ => 42 } } }
+  action wildLocal(z: Int) { const o = Some(z) return { n: match o { _ => 42 } } }
+  action wildCtor(z: Int) { return { n: match Alpha { _ => z } } }
+  action wildStmt(z: Int) {
+    match Some(z) {
+      _ => {
+        require(true, "never")
+      }
+    }
+    return { n: 1 }
+  }
+  action wildFail(z: Int) { return { n: match Some(10 / z) { _ => 42 } } }
+  action tailBranch(z: Int) {
+    const a = if z > 0 { 10 / (z - 1) } else { 0 }
+    require(z != 1 && z != 3, "late")
+    return { n: a }
+  }
+  action tailUnused(z: Int) { return { n: ignore(if z > 0 { 10 / (z - 1) } else { 0 }, checked(z)) } }
+  action tailFn(z: Int) {
+    const t = tailDiv(z) + tailCall(z)
+    require(z != 2, "late")
+    return { n: t }
+  }
+  action tailLambda(z: Int) { return { n: [1, 2].fold(0, (a, x) => a == 9 ? 0 : 10 / (z - x)) } }
+  action tailArm(z: Int) { return { n: match Some(z) { Some(v) => 10 / (v - 4), None => 0 } } }
+
+  // C6: messages that look like comments or module calls.
+  action url(z: Int) {
+    require(z > 0, "see https://example.org")
+    require(z / 2 > 0, "bad")
+    return { n: z }
+  }
+  action listy(z: Int) { require(z > 0, "list. abc//def") return { n: z } }
+  action noList(z: Int) { require(z > 0, "see list.md // payout.") return { n: z } }
+
+  // E3: a spread alone.
+  view spread(ys: List<Int>): List<Int> = [...ys]
+  view spreadLen(ys: List<Int>): Int = [...ys].length + [...(ys.isEmpty ? [1] : ys)].length
+}

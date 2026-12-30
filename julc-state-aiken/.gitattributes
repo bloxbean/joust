@@ -1,0 +1,3 @@
+# Aiken sources are hashed byte for byte (the support library tree hash, the recorded script hashes): never convert
+# line endings.
+*.ak -text

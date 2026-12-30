@@ -1,0 +1,109 @@
+package t.aiken;
+
+import java.math.BigInteger;
+import java.util.Optional;
+import org.julclang.core.types.JulcList;
+import org.julclang.ledger.Address;
+import org.julclang.ledger.Credential;
+import org.julclang.ledger.GovernanceAction;
+import org.julclang.ledger.GovernanceActionId;
+import org.julclang.ledger.OutputDatum;
+import org.julclang.ledger.ProposalProcedure;
+import org.julclang.ledger.PubKeyHash;
+import org.julclang.ledger.TxCert;
+import org.julclang.ledger.Vote;
+import org.julclang.ledger.Voter;
+import org.julclang.state.api.Action;
+import org.julclang.state.api.Assets;
+import org.julclang.state.api.Certify;
+import org.julclang.state.api.Certs;
+import org.julclang.state.api.Ctx;
+import org.julclang.state.api.Destroy;
+import org.julclang.state.api.Init;
+import org.julclang.state.api.Params;
+import org.julclang.state.api.Payable;
+import org.julclang.state.api.Payout;
+import org.julclang.state.api.Payouts;
+import org.julclang.state.api.Propose;
+import org.julclang.state.api.Quorum;
+import org.julclang.state.api.Require;
+import org.julclang.state.api.Send;
+import org.julclang.state.api.Sends;
+import org.julclang.state.api.StateContract;
+import org.julclang.state.api.Votes;
+import org.julclang.state.api.Withdraw;
+
+/**
+ * Test fixture (ADR-0026 M3, purposes, ADR-0010): examples/staking's StakedVault, staked to its own script. Rewards go
+ * to the payee; registration, delegation to the params' pool and DRep lifecycle certificates are allowed; the council
+ * votes (an abstention fails the handler); proposals withdraw at most the cap from the treasury.
+ * @MARKER@
+ */
+@StateContract(stakeSelf = true)
+public class Staked {
+
+    @Params
+    public record Config(JulcList<byte[]> council, BigInteger quorum, byte[] pool, byte[] payee, BigInteger cap) {}
+
+    public record State(BigInteger deposits) {}
+
+    @Init @Payable
+    public static State open(Config cfg, Ctx ctx) {
+        return new State(ctx.received());
+    }
+
+    @Action @Payable
+    public static State deposit(State s, Ctx ctx) {
+        Require.that(ctx.received().signum() > 0, "deposit some ADA");
+        return new State(s.deposits().add(ctx.received()));
+    }
+
+    @Destroy @Quorum(keys = "params.council", threshold = "params.quorum")
+    public static JulcList<Payout> close(State s, Config cfg, Ctx ctx) {
+        return Payouts.of(cfg.payee(), ctx.balance());
+    }
+
+    @Withdraw @Quorum(keys = "params.council", threshold = "params.quorum")
+    public static JulcList<Send> collect(Config cfg, BigInteger amount) {
+        return amount.signum() == 0 ? Sends.none()
+                : Sends.of(wallet(cfg.payee()), Assets.lovelace(amount), new OutputDatum.NoOutputDatum());
+    }
+
+    @Certify @Quorum(keys = "params.council", threshold = "params.quorum")
+    public static boolean certificate(Config cfg, TxCert cert) {
+        return Certs.isRegistration(cert) || Certs.delegatesOnlyTo(cert, cfg.pool()) || Certs.isDRepLifecycle(cert);
+    }
+
+    @Votes @Quorum(keys = "params.council", threshold = "params.quorum")
+    public static boolean vote(Config cfg, Voter voter, GovernanceActionId action, Vote vote) {
+        boolean abstains = switch (vote) {
+            case Vote.Abstain a -> true;
+            default -> false;
+        };
+        Require.that(!abstains, "no abstention");
+        return switch (vote) {
+            case Vote.VoteYes y -> true;
+            default -> false;
+        };
+    }
+
+    @Propose
+    public static boolean proposal(Config cfg, ProposalProcedure p) {
+        return switch (p.governanceAction()) {
+            case GovernanceAction.TreasuryWithdrawals t -> totalOf(t).compareTo(cfg.cap()) <= 0;
+            default -> true;
+        };
+    }
+
+    static BigInteger totalOf(GovernanceAction.TreasuryWithdrawals t) {
+        BigInteger sum = BigInteger.ZERO;
+        for (var k : t.withdrawals().keys()) {
+            sum = sum.add(t.withdrawals().get(k));
+        }
+        return sum;
+    }
+
+    static Address wallet(byte[] key) {
+        return new Address(new Credential.PubKeyCredential(new PubKeyHash(key)), Optional.empty());
+    }
+}

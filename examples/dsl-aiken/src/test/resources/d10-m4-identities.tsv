@@ -1,0 +1,10 @@
+# #262 r13 (V718, C406; ADR-0026 D10 on M4, the coordinator's ruling 1 of r12): the M4 run's reviewed identity points. A single
+# mutant whose compiled scripts are byte-identical to the unmutated ones (the run's -t compact and the default -t silent) on
+# every contract it can change is no mutant (not run, not counted), but only when it is listed here: point TAB row TAB the
+# contracts it is identical on (exactly, comma-separated) TAB why the script cannot change. The run (AikenMutationTest) and
+# check-aiken-parity.py --m4-mutants --traced both fail on an identity not listed, on a listed point that is no longer an
+# identity, and on another set of contracts: a mutation operator that stops mutating is a failure, never a smaller count.
+MapVotes purpose:CERTIFY check:allowed	MapVotes	MapVotes	the check is transitions.register(params, cert), whose body is the literal True (MapVotes.jsc: certify register(cert: TxCert) quorum ... = true); Aiken inlines it, so the conjunct replaced by True compiles to the same script
+MapVotes purpose:PROPOSE purpose:propose	MapVotes	MapVotes	the propose handler's result is transitions.guard(params, proposal__), whose body is the literal True (MapVotes.jsc: propose guard(p: ProposalProcedure) = true); Aiken inlines it, so the result replaced by True compiles to the same script
+bigmap.get: if entry_present(e) { -> if True {	bigmap.ak	Points,Token,Ledger,Shelf,Bounds,Locker,Safes,Armory,MapInbox,MapVotes,Drawers	no M4 validator calls bigmap.get (no lowering emits it), and Aiken compiles only the functions a validator reaches, so no script holds the mutated line
+bigmap.get_option_int: if entry_present(e) { -> if True {	bigmap.ak	Points,Token,Ledger,Shelf,Bounds,Locker,Safes,Armory,MapInbox,MapVotes,Drawers	no M4 validator calls bigmap.get_option_int (the lowering of get on a BigMap<K, Int>; no M4 contract reads one so: a follow-up, #262 V719), and Aiken compiles only the functions a validator reaches, so no script holds the mutated line

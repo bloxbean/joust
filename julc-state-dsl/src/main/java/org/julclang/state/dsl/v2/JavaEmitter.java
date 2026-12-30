@@ -130,12 +130,8 @@ final class JavaEmitter {
 
     private String source() {
         if (p.library()) return librarySource();
-        List<Ir.Method> spend = Abi.spendOrder(p), intents = Abi.intentOrder(p);
-        for (int i = 0; i < spend.size(); i++) redeemers.put(spend.get(i).name(), "spend" + i);
-        for (int k = 0; k < intents.size(); k++) redeemers.putIfAbsent(intents.get(k).name(), "intent" + k);
-        // M3a: an owned init's key names its mint redeemer constructor, after CreateInstance and BurnInstance (D12).
-        List<Ir.Method> creations = Abi.ownedInits(p);
-        for (int k = 0; k < creations.size(); k++) redeemers.put(creations.get(k).name(), "mint" + (2 + k));
+        // The keys' redeemers (D12), from the table the Aiken emitter shares (ADR-0026 D3).
+        redeemers.putAll(MessageKeys.redeemers(p));
         var body = new StringBuilder();
         var results = new TreeSet<String>();
         for (Ir.Method m : p.methods()) {
@@ -416,7 +412,7 @@ final class JavaEmitter {
      * script, and each key names one construct.
      */
     private String key(String kind, int n, Syntax.Pos pos, String what) {
-        String k = "#" + kind + ":" + redeemer + "." + n;
+        String k = MessageKeys.key(kind, redeemer, n);
         checks.add(new Check(k, kind, pos, owner, what));
         return k;
     }
@@ -431,38 +427,7 @@ final class JavaEmitter {
      * {@code accept}) and position, numbered per kind in source order from 1 (iterative: J18).
      */
     private static Map<String, Map<Syntax.Pos, Integer>> ordinals(Ir.Block body) {
-        var found = new TreeMap<String, List<Syntax.Pos>>();
-        var work = new ArrayDeque<Ir.Block>();
-        work.push(body);
-        while (!work.isEmpty()) {
-            Ir.Block b = work.pop();
-            if (b == null) continue;
-            for (Ir.Stmt st : b.stmts()) {
-                switch (st) {
-                    case Ir.Pay y -> found.computeIfAbsent("pay", k -> new ArrayList<>()).add(y.pos());
-                    case Ir.Send y -> found.computeIfAbsent("send", k -> new ArrayList<>()).add(y.pos());
-                    case Ir.Mint y -> found.computeIfAbsent("mint", k -> new ArrayList<>()).add(y.pos());
-                    case Ir.Accept y -> found.computeIfAbsent("accept", k -> new ArrayList<>()).add(y.pos());
-                    case Ir.Deposit y -> found.computeIfAbsent("deposit", k -> new ArrayList<>()).add(y.pos());
-                    case Ir.If i -> {
-                        for (Ir.Branch br : i.branches()) work.push(br.then());
-                        if (i.otherwise() != null) work.push(i.otherwise());
-                    }
-                    case Ir.For f -> work.push(f.body());
-                    case Ir.MatchStmt m -> m.arms().forEach(a -> work.push(a.body()));
-                    default -> {
-                    }
-                }
-            }
-        }
-        var out = new HashMap<String, Map<Syntax.Pos, Integer>>();
-        found.forEach((kind, ps) -> {
-            ps.sort(Comparator.comparingInt(Syntax.Pos::line).thenComparingInt(Syntax.Pos::col));
-            var m = new HashMap<Syntax.Pos, Integer>();
-            for (Syntax.Pos q : ps) m.putIfAbsent(q, m.size() + 1);
-            out.put(kind, m);
-        });
-        return out;
+        return MessageKeys.ordinals(body);
     }
 
     /** A source-map marker (D12): {@code File.jsc:line:col}, in a comment before the code it lowers. */
@@ -523,16 +488,7 @@ final class JavaEmitter {
         owner = m.name();
         kind = m.kind();
         stateType = m.on() != null ? m.on() : "State";
-        redeemer = switch (m.kind()) {
-            case INIT -> "mint0";
-            case ACTION, DESTROY, OWNED_INIT, OWNED_ACTION, OWNED_DESTROY -> redeemers.get(m.name());
-            case VIEW -> null;
-            // M3c: a withdraw handler's redeemer is Rewards (the only constructor of its purpose); the others carry nothing;
-            // the adoption's is the mint redeemer's Adopt, last in the Lifecycle.
-            case WITHDRAW -> "withdraw0";
-            case CERTIFY, VOTE, PROPOSE -> m.kind().name().toLowerCase() + "0";
-            case MIGRATE -> "mint" + Abi.adoptIndex(p);
-        };
+        redeemer = MessageKeys.redeemer(p, redeemers, m);
         ordinals = ordinals(m.body());
         String ann = switch (m.kind()) {
             case INIT -> "Init";
@@ -652,8 +608,7 @@ final class JavaEmitter {
             // M3a: an owned init's fields start with the seed and the instance; a move's with its destination.
             // M3c: a withdrawal's arguments follow Rewards' marker (its amount is the handler's first parameter); an adoption's
             // follow Adopt's seed.
-            int field = m.params().indexOf(l) + (m.kind() == Ir.Kind.INIT || m.kind() == Ir.Kind.WITHDRAW || m.kind() == Ir.Kind.MIGRATE ? 1
-                    : m.kind() == Ir.Kind.OWNED_INIT ? 2 : m.owned() != null && m.owned().into() != null ? 1 : 0);
+            int field = MessageKeys.inputField(m, l);
             imports.add("org.julclang.state.api.Require");
             stmts.append("        Require.that(").append(checkCall(l.type, l.name)).append(", ")
                     .append(str(key("input", field, l.pos, l.name))).append(");\n");

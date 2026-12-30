@@ -1,0 +1,58 @@
+package t.aiken;
+
+import java.math.BigInteger;
+import org.julclang.core.types.JulcList;
+import org.julclang.stdlib.lib.ByteStringLib;
+import org.julclang.state.api.Action;
+import org.julclang.state.api.Ctx;
+import org.julclang.state.api.Destroy;
+import org.julclang.state.api.Init;
+import org.julclang.state.api.Invariant;
+import org.julclang.state.api.Migrate;
+import org.julclang.state.api.Params;
+import org.julclang.state.api.Payout;
+import org.julclang.state.api.Payouts;
+import org.julclang.state.api.Quorum;
+import org.julclang.state.api.Require;
+import org.julclang.state.api.SignedBy;
+import org.julclang.state.api.StateContract;
+
+/**
+ * Test fixture (ADR-0026 M3, migration, ADR-0011 D4): examples/upgrade's CounterV2 with TallyV2's checks. It adopts
+ * Elder's instances (params.previous) with an argument and the transaction (its admin adopts), and is checked as a
+ * creation is: its params quorum, its invariant on the adopted state; an ordinary creation never spends an Elder (I41).
+ * @MARKER@
+ */
+@StateContract
+public class Heir {
+    @Params
+    public record Config(byte[] previous, JulcList<byte[]> council, BigInteger needed) {}
+
+    public record State(byte[] admin, BigInteger count, BigInteger bonus) {}
+
+    @Init
+    public static State open(Config params__, Ctx ctx) {
+        return new State(ctx.caller(), BigInteger.ZERO, BigInteger.ZERO);
+    }
+
+    @Migrate(from = "params.previous")
+    public static State adopt(Config params__, Elder.State old, BigInteger bonus, Ctx ctx) {
+        Require.that(ByteStringLib.equals(ctx.caller(), old.admin()), "the admin adopts");
+        return new State(old.admin(), old.count(), bonus);
+    }
+
+    @Action @SignedBy("admin")
+    public static State bump(State s__) {
+        return new State(s__.admin(), s__.count().add(BigInteger.ONE), s__.bonus());
+    }
+
+    @Destroy @Quorum(keys = "params.council", threshold = "params.needed")
+    public static JulcList<Payout> close(State s__, Ctx ctx) {
+        return Payouts.of(s__.admin(), ctx.balance());
+    }
+
+    @Invariant
+    public static boolean sane(State s__) {
+        return s__.bonus().signum() >= 0 && s__.bonus().compareTo(BigInteger.valueOf(100)) <= 0;
+    }
+}

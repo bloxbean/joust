@@ -1,0 +1,5 @@
+# #253 r8 (ADR-0026 r36 F63): the distinct jointly accepted contexts with a negative quantity in an input's or output's value
+# (no ledger builds them: no base), counted per leg and build (CountPins): leg, build, what, count. A changed count fails
+# until reviewed.
+dsl-aiken	default	negative-quantity contexts	7
+dsl-aiken	traced	negative-quantity contexts	7

@@ -1,0 +1,192 @@
+// ADR-0026 D1, D5, D6: the Aiken on-chain backend for a module of this build that lowers .jsc (the plugin's
+// joust { onchain = 'aiken' } for the JOUST build's own modules, which do not apply the plugin).
+//
+// A module applies this script after declaring its generateJsc task; it then
+//   - finds the pinned compiler as AikenCompiler.locate does: -Pjoust.aiken=<path>, else JOUST_AIKEN, else aiken on PATH;
+//     only when none of these is configured, aikup's ~/.aiken/bin/aiken;
+//   - passes --onchain aiken --aiken-out build/generated/aiken to generateJsc;
+//   - passes -Ajoust.onchain=aiken, -Ajoust.aiken.emitted, -Ajoust.aiken.compiler and -Ajoust.aiken.work (and
+//     -Ajoust.traces=true under -Pjoust.traces) to the processor, with the compiler's path and reported version, the
+//     binding directory and the trace level as declared inputs of compileJava;
+//   - without a compiler (or with another version), disables the module's tasks with a notice, so that the default build
+//     stays green; under -Pjoust.aiken.required=true (or -Djoust.aiken.required=true), fails instead (D10, no silent
+//     skip).
+// ext.joustAiken holds what was found: [available, path, version (the whole --version answer), reason, required, traces,
+// tree (JoustSafeTree: a module's own build directories are emptied with it, never with deleteDir)].
+
+def pinned = '1.1.23'
+apply from: new File(buildscript.sourceFile.parentFile, 'joust-aiken-required.gradle')   // beside this script (#234 review C22)
+def required = joustAikenRequired
+def traces = project.hasProperty('joust.traces') && project.property('joust.traces').toString() != 'false'
+
+// The same order as AikenCompiler.locate (+ the aikup fallback only when nothing is configured, as the module's tests do).
+def locate = {
+    String explicit = providers.gradleProperty('joust.aiken').orNull
+    if (explicit != null && !explicit.isBlank()) return [file(explicit.strip()), '-Pjoust.aiken']
+    String env = providers.environmentVariable('JOUST_AIKEN').orNull
+    if (env != null && !env.isBlank()) return [new File(env.strip()), 'JOUST_AIKEN']
+    String path = providers.environmentVariable('PATH').orElse('').get()
+    for (String d : path.split(File.pathSeparator)) {
+        if (d.isEmpty()) continue
+        for (String n : ['aiken', 'aiken.exe']) {
+            File f = new File(d, n)
+            if (f.isFile() && f.canExecute()) return [f, 'PATH']
+        }
+    }
+    File aikup = new File(System.getProperty('user.home'), '.aiken/bin/aiken')
+    if (aikup.isFile() && aikup.canExecute()) return [aikup, 'aikup (~/.aiken/bin/aiken)']
+    return [null, null]
+}
+
+def found = locate()
+File aikenBinary = found[0]
+String version = null       // the whole answer to --version, e.g. "aiken v1.1.23+8949565" (a compileJava input)
+String reason = null
+if (aikenBinary == null) {
+    reason = 'no Aiken compiler: set -Pjoust.aiken=<path> or JOUST_AIKEN, or put aiken on PATH (aikup install v' + pinned +
+            ', or npm i -D @aiken-lang/aiken@' + pinned + ')'
+} else if (!aikenBinary.isFile() || !aikenBinary.canExecute()) {
+    reason = "the Aiken compiler from ${found[1]} (${aikenBinary}) is not an executable file"
+} else {
+    // AikenCompiler's grammar (the processor's, JSC1401): exactly "aiken v1.1.23" or "aiken v1.1.23+<commit>", from a
+    // run that exits 0 within the time limit (JoustAikenVersion). Anything else, a pre-release such as -rc1 included, is
+    // not the pin.
+    String answer = providers.of(JoustAikenVersion) { parameters { binary = aikenBinary.absolutePath } }.get()
+    def m = answer =~ /^aiken (v\d+\.\d+\.\d+)(\+[0-9A-Za-z]+)?$/
+    if (answer.startsWith(JoustAikenVersion.UNUSABLE)) {
+        reason = "the Aiken compiler at ${aikenBinary} could not report its version: ${answer.substring(JoustAikenVersion.UNUSABLE.length())}"
+    } else if (!m.matches() || m.group(1) != 'v' + pinned) {
+        reason = "the Aiken compiler at ${aikenBinary} reports ${answer ?: 'nothing'}, not the pinned v${pinned}"
+    } else {
+        version = answer
+    }
+}
+boolean available = reason == null
+ext.joustAiken = [available: available, path: aikenBinary?.absolutePath, version: version, reason: reason,
+                  required: required, traces: traces, tree: JoustSafeTree]
+
+def aikenOut = layout.buildDirectory.dir('generated/aiken')
+def aikenWork = layout.buildDirectory.dir('aiken')
+
+// Under -Pjoust.aiken.required=true a missing or wrong compiler fails the module's build, at execution (so that other
+// projects' tasks in the same invocation are not affected by configuration).
+def checkAiken = tasks.register('checkAikenCompiler') {
+    description = 'Checks that the pinned Aiken compiler is available (ADR-0026 D5); fails only under -Pjoust.aiken.required=true'
+    def why = reason
+    def mustHave = required
+    def path = project.path   // read here: the action runs without the project (configuration cache)
+    onlyIf { why != null && mustHave }
+    doLast {
+        throw new GradleException("${path}: the Aiken compiler is required (-Pjoust.aiken.required=true): ${why}")
+    }
+}
+
+if (!available && !required) {
+    logger.warn("[aiken] ${project.path} SKIPPED: ${reason} (set -Pjoust.aiken.required=true to fail instead)")
+    // Every task of the module but the check itself: nothing is generated, compiled or tested without the compiler.
+    tasks.configureEach { t -> if (t.name != 'checkAikenCompiler') t.enabled = false }
+}
+
+tasks.named('generateJsc', JavaExec) {
+    dependsOn checkAiken
+    outputs.dir(aikenOut).withPropertyName('aiken')
+    args '--onchain', 'aiken', '--aiken-out', aikenOut.get().asFile.path
+}
+
+tasks.named('compileJava', JavaCompile) {
+    dependsOn checkAiken
+    def compilerPath = aikenBinary?.absolutePath ?: ''
+    inputs.dir(aikenOut).withPropertyName('aikenEmitted').withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property('aikenCompilerPath', compilerPath)
+    inputs.property('aikenCompilerVersion', version ?: '')
+    // The binary itself (its content): another build of v1.1.23 at the same path rebuilds (#234 review C2, D5).
+    if (available) inputs.file(aikenBinary).withPropertyName('aikenCompilerBinary').withPathSensitivity(PathSensitivity.NONE)
+    inputs.property('aikenOnchain', 'aiken')
+    inputs.property('aikenTraces', traces)
+    // The kept project (the hand-off's source, read by the tests): an output, so that removing it rebuilds. The
+    // processor makes a fresh <work>/project-<random> per build and never deletes one; the work directory is this
+    // build's, so it is emptied first and holds exactly the last build's project.
+    outputs.dir(aikenWork).withPropertyName('aikenWork')
+    def workDir = aikenWork.get().asFile
+    def root = projectDir
+    doFirst { JoustSafeTree.empty(workDir, root) }
+    options.compilerArgs += ['-Ajoust.onchain=aiken', "-Ajoust.aiken.emitted=${aikenOut.get().asFile.path}".toString(),
+                             "-Ajoust.aiken.compiler=${compilerPath}".toString(), "-Ajoust.aiken.work=${aikenWork.get().asFile.path}".toString()]
+    if (traces) options.compilerArgs += ['-Ajoust.traces=true']
+}
+
+/**
+ * The compiler's answer to {@code --version}, stripped, from a run that exits 0 within {@link #SECONDS}; otherwise
+ * {@link #UNUSABLE} and why. A value source, so that the configuration cache re-runs it to check its entry.
+ */
+abstract class JoustAikenVersion implements ValueSource<String, Params> {
+    static final String UNUSABLE = 'unusable: '
+    static final int SECONDS = 30
+
+    interface Params extends ValueSourceParameters {
+        Property<String> getBinary()
+    }
+
+    @Override
+    String obtain() {
+        File log = File.createTempFile('joust-aiken-version', '.txt')
+        try {
+            Process p = new ProcessBuilder(parameters.binary.get(), '--version').redirectErrorStream(true)
+                    .redirectOutput(log).redirectInput(ProcessBuilder.Redirect.from(new File(System.getProperty('os.name').startsWith('Windows') ? 'NUL' : '/dev/null')))
+                    .start()
+            if (!p.waitFor(SECONDS, java.util.concurrent.TimeUnit.SECONDS)) {
+                p.destroyForcibly()
+                return UNUSABLE + "no answer to --version within ${SECONDS} s"
+            }
+            String out = log.getText('UTF-8').strip()
+            if (p.exitValue() != 0) return UNUSABLE + "--version exited with ${p.exitValue()}" + (out ? ": ${out}" : '')
+            return out
+        } catch (IOException e) {
+            return UNUSABLE + e.message
+        } finally {
+            log.delete()
+        }
+    }
+}
+
+/**
+ * Empties a build's own directory without following a symbolic link (#234 review C1): the directory, and every directory
+ * between it and the project directory, must not be a link (else the build fails); inside it, a link is removed, never
+ * followed. A file that cannot be removed fails the build.
+ */
+class JoustSafeTree {
+    static void empty(File dir, File projectDir) {
+        java.nio.file.Path d = dir.toPath().toAbsolutePath().normalize()
+        java.nio.file.Path root = projectDir.toPath().toAbsolutePath().normalize()
+        if (!d.startsWith(root) || d == root) throw new GradleException("refusing to empty ${d}: it is not inside the project directory ${root}")
+        for (java.nio.file.Path p = d; p != root; p = p.parent) {
+            if (java.nio.file.Files.isSymbolicLink(p)) throw new GradleException("refusing to empty ${d}: ${p} is a symbolic link")
+        }
+        if (java.nio.file.Files.exists(d, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            if (!java.nio.file.Files.isDirectory(d, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                throw new GradleException("refusing to empty ${d}: it is not a directory")
+            }
+            // walkFileTree without FOLLOW_LINKS visits a link as a file: the link is deleted, its target is not entered.
+            java.nio.file.Files.walkFileTree(d, new java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                @Override
+                java.nio.file.FileVisitResult visitFile(java.nio.file.Path f, java.nio.file.attribute.BasicFileAttributes attrs) {
+                    java.nio.file.Files.delete(f)
+                    return java.nio.file.FileVisitResult.CONTINUE
+                }
+
+                @Override
+                java.nio.file.FileVisitResult visitFileFailed(java.nio.file.Path f, IOException e) {
+                    throw e
+                }
+
+                @Override
+                java.nio.file.FileVisitResult postVisitDirectory(java.nio.file.Path sub, IOException e) {
+                    if (e != null) throw e
+                    if (sub != d) java.nio.file.Files.delete(sub)
+                    return java.nio.file.FileVisitResult.CONTINUE
+                }
+            })
+        }
+        java.nio.file.Files.createDirectories(d)
+    }
+}

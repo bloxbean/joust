@@ -16,6 +16,7 @@ import { blake2b } from '@noble/hashes/blake2.js';
 import { hexToBytes, bytesToHex } from './hex.js';
 import { addressHex, bech32Of, rewardAddress } from './ledger.js';
 import { DEFAULT_LIMITS } from './verify.js';
+import { deploymentProblems } from './onchain.js';
 
 export const PUBLICATION_KINDS = ['referenceScript', 'stakeRegistration', 'verifier'];
 const MAP_TYPE = 'org.julclang.state.api.MerkleMap';
@@ -243,6 +244,8 @@ export function publicationExpectation({ prerequisite, anchors, networkId }) {
   const [kind, hash] = splitId(id ?? '');
   const problems = [];
   const fail = (msg) => problems.push(`publicationShape/kind: ${msg}`);
+  // ADR-0026 D6 (#230 D57): the anchored description and the contract's policy are one build (never a verifier's hash).
+  for (const m of deploymentProblems(anchors.description, { policy: anchors.policy })) problems.push(`notVerifiable/onchain: ${m}`);
   const x = anchors.description?.['x-joust'] ?? {};
   const mapContract = !!definitions(anchors.description)[MAP_TYPE];
   const map = mapContract && !!anchors.mapVerifier?.hash && hash === anchors.mapVerifier.hash;

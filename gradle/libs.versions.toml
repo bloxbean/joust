@@ -1,11 +1,11 @@
 [versions]
-# JuLC 0.1.0-pre22 (tag v0.1.0-pre22 at b782bf4c, released 2026-11-19; includes bloxbean/julc#311, #313, #348),
-# on Maven Central and in the BloxBean release repository (https://repo.bloxbean.org/maven/releases). It depends on
-# cardano-client-lib 0.8.0-pre8: keep the two in step.
-julc = "0.1.0-pre22"
-cardano-client-lib = "0.8.0-pre8"
+# JuLC 0.1.0-pre24 (tag v0.1.0-pre24 at f8b2a1fd, released 2026-12-28; includes bloxbean/julc#311, #313, #348; compiles
+# at COMPACT by default, #356/ADR-079), on Maven Central and in the BloxBean release repository
+# (https://repo.bloxbean.org/maven/releases). It depends on cardano-client-lib 0.8.0-pre9: keep the two in step.
+julc = "0.1.0-pre24"
+cardano-client-lib = "0.8.0-pre9"
 junit = "5.11.4"
-# JuLC 0.1.0-pre22 uses bcprov 1.86 in every published module (julc-vm, julc-vm-java, julc-testkit).
+# JuLC 0.1.0-pre24 uses bcprov 1.86 in every published module (julc-vm, julc-vm-java, julc-testkit).
 bouncycastle = "1.86"
 assertj = "3.25.1"
 # Coverage-guided fuzzing (as JuLC, ADR-063 D13): gradle/jazzer-fuzz.gradle.

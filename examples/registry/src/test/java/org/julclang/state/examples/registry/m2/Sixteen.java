@@ -17,8 +17,9 @@ import org.julclang.stdlib.lib.ByteStringLib;
 import java.math.BigInteger;
 
 /**
- * ADR-0016 D1 allows sixteen keyed types; with one minimal initializer and retire each, the script is 18,169 bytes,
- * over the runtime's 15,000: it cannot be published as a reference script, so no instance of it can be created (M2).
+ * ADR-0016 D1 allows sixteen keyed types; with one minimal initializer and retire each, the script was 18,169 bytes,
+ * over the runtime's 15,000, so no instance of it could be created (M2). JuLC 0.1.0-pre24's COMPACT profile brings it
+ * to 13,464 bytes: CapacityDevnetTest now creates one, with sixteen heads and the largest @Init argument.
  */
 @StateContract(maxDatumBytes = 256)
 public class Sixteen {

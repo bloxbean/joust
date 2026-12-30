@@ -1,0 +1,12 @@
+# The shards of julc-state-processor's suite in CI's aiken-processor matrix (#244 r10): one line per shard, a name and
+# the test classes it runs (-PprocessorShard=<name>, julc-state-processor/build.gradle). The shard `rest` is implicit:
+# every class no line names. AikenMutationClosingTest runs in every shard and is never listed.
+# A fixture with mutation runs shares its shard with every class that records vectors on its validators (printed by the
+# closing step: "D10 closing: <validator> recorded by ..."); the closing step fails on a mutation-tested validator with
+# vectors and no mutation run in its JVM. AikenSpendBoundaryM3Test, AikenStrictFirstReadsTest and
+# AikenStateEvidenceSealedAndPriorTest record on Bank, Guild, Heir, Pool and Registry, so those five fixtures share one.
+# .github/ci/check-processor-aiken.py checks each shard against JUnit's discovery (:julc-state-processor:testInventory):
+# every class a line names (a fixture or a recorder) passes every discovered test, none skipped, in this shard only;
+# --union checks that the shards ran every discovered test exactly once.
+m3-shared: AikenBatchEvaluationTest AikenGuildEvaluationTest AikenKeyedEvaluationTest AikenMigrationEvaluationTest AikenOwnedEvaluationTest AikenSpendBoundaryM3Test AikenStrictFirstReadsTest AikenStrictLocalsM3Test AikenStateEvidenceBatchTest AikenStateEvidenceIntentTest AikenStateEvidenceKeyedTest AikenStateEvidenceSealedAndPriorTest
+keys-desk-purposes: AikenKeysEvaluationTest AikenDeskEvaluationTest AikenPurposesEvaluationTest AikenGovernanceDecodeTest AikenPurposeGovernorsEvaluationTest

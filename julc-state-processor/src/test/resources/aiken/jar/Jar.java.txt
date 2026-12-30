@@ -1,0 +1,51 @@
+package t.aiken;
+
+import java.math.BigInteger;
+import org.julclang.core.types.JulcList;
+import org.julclang.state.api.Action;
+import org.julclang.state.api.Batched;
+import org.julclang.state.api.Ctx;
+import org.julclang.state.api.Destroy;
+import org.julclang.state.api.Init;
+import org.julclang.state.api.Payable;
+import org.julclang.state.api.Payout;
+import org.julclang.state.api.Payouts;
+import org.julclang.state.api.Require;
+import org.julclang.state.api.SignedBy;
+import org.julclang.state.api.StateContract;
+
+/**
+ * Test fixture (ADR-0026 M3, batched intents, ADR-0004): Pool with one batched action, so IntentCall has one constructor
+ * (the generated batch has no single-clause `when`, which `aiken build -D` refuses). The donation carries a memo.
+ * @MARKER@
+ */
+@StateContract(maxDatumBytes = 192)
+public class Jar {
+    public record State(byte[] admin, BigInteger donated, BigInteger sold, BigInteger price, BigInteger step) {}
+
+    public record Sale(State state, JulcList<Payout> payouts) {}
+
+    @Init
+    public static State init(BigInteger price, BigInteger step, Ctx ctx) {
+        Require.that(price.compareTo(BigInteger.ZERO) > 0 && step.compareTo(BigInteger.ZERO) >= 0, "bad pricing");
+        return new State(ctx.caller(), BigInteger.ZERO, BigInteger.ZERO, price, step);
+    }
+
+    @Action @Batched @Payable
+    public static State donate(State s__, BigInteger memo, Ctx ctx) {
+        Require.that(ctx.received().compareTo(BigInteger.valueOf(1_000_000)) >= 0, "donate at least 1 ADA");
+        Require.that(memo.signum() >= 0, "memo must not be negative");
+        return new State(s__.admin(), s__.donated().add(ctx.received()), s__.sold(), s__.price(), s__.step());
+    }
+
+    @Action @SignedBy("admin")
+    public static Sale withdraw(State s__, BigInteger amount, Ctx ctx) {
+        Require.that(amount.compareTo(BigInteger.ZERO) > 0 && amount.compareTo(ctx.balance()) <= 0, "bad amount");
+        return new Sale(s__, Payouts.of(s__.admin(), amount));
+    }
+
+    @Destroy @SignedBy("admin")
+    public static JulcList<Payout> close(State s__, Ctx ctx) {
+        return Payouts.of(s__.admin(), ctx.balance());
+    }
+}

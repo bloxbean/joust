@@ -20,4 +20,5 @@ mkdir -p js/node_modules/@julclang
 ln -sfn ../../state-client js/node_modules/@julclang/state-client
 ln -sfn ../../joust-runtime js/node_modules/@julclang/joust-runtime
 ln -sfn ../../joust js/node_modules/@julclang/joust
+ln -sfn ../../joust-aiken js/node_modules/@julclang/joust-aiken   # the Node-only Aiken engine (ADR-0026 D11 r24)
 echo "setup-js: js/node_modules ready; engines: $(ls js/joust/engine 2>/dev/null | tr '\n' ' ' || true)"

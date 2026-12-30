@@ -1,0 +1,49 @@
+{
+  "schema": "joust.aiken.binding/2",
+  "contract": "org.julclang.state.examples.dsl.Token",
+  "source": "Token.jsc",
+  "module": "org/julclang/state/examples/dsl/token",
+  "modules": {"types": "org/julclang/state/examples/dsl/token/types", "transitions": "org/julclang/state/examples/dsl/token/transitions"},
+  "files": {"types.ak": "820770ed1e2eeff887d128f04f1d30f902b5f730b55d052d4cd6ec3c48ed3e0f", "transitions.ak": "e2785382b88ea19005d6e54b1f0ee4f225b98aa02461b47d491f652bb12b63a9"},
+  "types": {
+    "BigInteger": "Int",
+    "Ctx": "Ctx",
+    "JulcList<Payout>": "List<Payout>",
+    "MerkleMap": "MerkleMap",
+    "Token.State": "State",
+    "byte[]": "ByteArray"
+  },
+  "typeModules": {"Ctx": "joust/context", "MerkleMap": "joust/bigmap", "Payout": "joust/payout"},
+  "variants": [],
+  "fields": {
+    "State": [{"name": "admin", "aiken": "admin", "type": "ByteArray"}, {"name": "supply", "aiken": "supply", "type": "Int"}, {"name": "balances", "aiken": "balances", "type": "MerkleMap"}]
+  },
+  "params": null,
+  "events": null,
+  "results": {},
+  "methods": [
+    {"method": "init", "kind": "init", "function": "init",
+     "params": [{"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Token.State", "type": "State"}},
+    {"method": "mint", "kind": "action", "function": "mint",
+     "params": [{"java": "s__", "javaType": "Token.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "to", "javaType": "byte[]", "aiken": "to", "type": "ByteArray", "role": "arg"}, {"java": "amount", "javaType": "BigInteger", "aiken": "amount", "type": "Int", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "state", "javaType": "Token.State", "type": "State"}},
+    {"method": "transfer", "kind": "action", "function": "transfer",
+     "params": [{"java": "s__", "javaType": "Token.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "to", "javaType": "byte[]", "aiken": "to", "type": "ByteArray", "role": "arg"}, {"java": "amount", "javaType": "BigInteger", "aiken": "amount", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Token.State", "type": "State"}},
+    {"method": "burn", "kind": "action", "function": "burn",
+     "params": [{"java": "s__", "javaType": "Token.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "amount", "javaType": "BigInteger", "aiken": "amount", "type": "Int", "role": "arg"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "state", "javaType": "Token.State", "type": "State"}},
+    {"method": "close", "kind": "destroy", "function": "close",
+     "params": [{"java": "s__", "javaType": "Token.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "ctx", "javaType": "Ctx", "aiken": "ctx", "type": "Ctx", "role": "ctx"}],
+     "hasCtx": true, "returns": {"kind": "payouts", "javaType": "JulcList<Payout>", "type": "List<Payout>"}},
+    {"method": "balanceOf", "kind": "view", "function": "balance_of",
+     "params": [{"java": "s__", "javaType": "Token.State", "aiken": "state", "type": "State", "role": "state"}, {"java": "holder", "javaType": "byte[]", "aiken": "holder", "type": "ByteArray", "role": "arg"}],
+     "hasCtx": false, "returns": {"kind": "value", "javaType": "BigInteger", "type": "Int"}},
+    {"method": "supply", "kind": "view", "function": "supply",
+     "params": [{"java": "s__", "javaType": "Token.State", "aiken": "state", "type": "State", "role": "state"}],
+     "hasCtx": false, "returns": {"kind": "value", "javaType": "BigInteger", "type": "Int"}}
+  ],
+  "invariants": [],
+  "foreign": []
+}

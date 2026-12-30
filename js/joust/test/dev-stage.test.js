@@ -1,11 +1,15 @@
 import { test } from 'node:test';
+import { request as httpRequest } from 'node:http';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dev } from '../src/dev.js';
 import { stageDevelopment } from '../src/dev-stage.js';
 import { artifactWriter } from '../src/artifacts.js';
+import { unappliedHash } from '../src/pairing.js';
+import { outputKey } from '../src/snapshot.js';
+import { AA, BB, described, writeBuild } from './dev-build.js';
 
 test('failed deploy, runtime creation or publication leaves the last good generation serving', async t => {
   const root = mkdtempSync(join(tmpdir(), 'joust-stage-'));
@@ -103,7 +107,7 @@ test('dev serves the same scripts, deployment and clock to Vite and prepare acro
     assert.equal(url, net.chain + '/blocks/latest');
     return new Response('{}');
   });
-  let script = 'aa', failure = 'build';
+  let script = AA, failure = 'build';
   const logs = [];
   const server = await dev({ root, config, log: line => logs.push(line), port: 0 }, {
     getEngineFiles: () => ({ script: {}, wasm: {} }),
@@ -111,17 +115,12 @@ test('dev serves the same scripts, deployment and clock to Vite and prepare acro
     compile: ({ out, sourceOut }) => {
       if (failure === 'build') throw new Error('bad source');
       assert.equal(sourceOut, config.out);
-      const dir = join(root, out);
-      const description = JSON.stringify({ preamble: { title: 'app.Counter' }, 'x-joust': {} });
-      const files = artifactWriter(dir, assert.fail);
-      files.write('Counter.plutus', script);
-      writeFileSync(join(dir, 'contracts.json'), JSON.stringify([{ description, script }]));
-      writeFileSync(join(dir, 'validators.json'), JSON.stringify([{ name: 'Guardian', script }]));
-      writeFileSync(join(dir, 'joust.lock.json'), JSON.stringify({ outputs: files.finish() }));
+      // Every flat artifact the bundle and the validator list name (#254 C144, C158: the snapshot requires them).
+      writeBuild(join(root, out), [{ description: described('app.Counter'), script }], [{ name: 'Guardian', script }]);
       return { ok: true };
     },
     runtime: ({ deployments, contracts, validators, clock }) => {
-      const policy = contracts[0].script;
+      const policy = unappliedHash(contracts[0].script);
       if (!deployments) return { ensureDeployment: () => ({ policy, address: policy, referenceScripts: [policy] }) };
       if (failure === 'runtime') throw new Error('service unavailable');
       return { service: { prepare: () => ({ deployments, contracts, validators, clock }) } };
@@ -138,7 +137,7 @@ test('dev serves the same scripts, deployment and clock to Vite and prepare acro
     assert.equal(legacy.clock.zeroTimeMs, zeroTimeMs);
     assert.deepEqual(legacy.clock, saved.clock);
     assert.deepEqual(legacy.deployments, saved.contracts);
-    assert.equal(legacy.deployments['app.Counter'].policy, expected);
+    assert.equal(legacy.deployments['app.Counter'].policy, unappliedHash(expected));
     assert.equal(bundle.contracts[0].script, expected);
     assert.equal(bundle.validators[0].script, expected);
     assert.equal(await (await get('Counter.plutus')).text(), expected);
@@ -152,22 +151,27 @@ test('dev serves the same scripts, deployment and clock to Vite and prepare acro
   assert.equal((await get('network.json?bundle')).status, 503);
   failure = null;
   await server.rebuild();
-  await verify('aa', 1000);
+  await verify(AA, 1000);
   const recovery = logs.find(line => line.includes('kept as ')).split('kept as ')[1];
   assert.equal(readFileSync(recovery, 'utf8'), 'unreadable');
   assert.ok(logs.includes('wrote ' + record));
-  script = 'bb';
+  script = BB;
   net.clock = { ...net.clock, zeroTimeMs: 2000 };
   failure = 'runtime';
   logs.length = 0;
   await server.rebuild();
   assert.ok(logs.includes('deploy failed: service unavailable'));
   assert.ok(!logs.some(line => line.startsWith('wrote ')));
-  await verify('aa', 1000);
+  await verify(AA, 1000);
   failure = null;
   await server.rebuild();
-  const saved = await verify('bb', 2000);
-  assert.deepEqual(saved.superseded.map(d => d.policy), ['aa']);
+  const saved = await verify(BB, 2000);
+  assert.deepEqual(saved.superseded.map(d => d.policy), [unappliedHash(AA)]);
+  // #254 C167: a page's network module asks for its clients' generation (the second activation here); another is refused.
+  assert.equal((await get('network.json?bundle&generation=2')).status, 200);
+  const stale = await get('network.json?bundle&generation=1');
+  assert.equal(stale.status, 409);
+  assert.match(await stale.text(), /the build changed while the page loaded \(generation 1, now 2\): reload the page/);
 });
 
 test('a save during the initial compile queues another build', async t => {
@@ -195,4 +199,178 @@ test('a save during the initial compile queues another build', async t => {
   });
   t.after(() => server.close());
   assert.equal(builds, 2);
+});
+
+// Issue #248 (ADR-0026 D6): joust dev checks each Aiken description against the unapplied script beside it before it
+// deploys or serves a build, and serves the contract bundle and artifacts from that checked snapshot only: a build whose
+// description names another script, or whose flat artifacts cross contracts.json, is refused (the last good build keeps
+// serving), and a file changed in the output directory afterwards is never served.
+test('dev serves only a build whose Aiken descriptions pair with their scripts, from the checked snapshot', async t => {
+  const { plutusScriptHash } = await import('@julclang/state-client');
+  const root = mkdtempSync(join(tmpdir(), 'joust-pair-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const net = { chain: 'http://chain.invalid', networkId: 0, clock: { zeroSlot: 0, zeroTimeMs: 1000, slotLengthMs: 1000 } };
+  const config = { contracts: 'contracts', out: 'custom', network: 'devkit', networks: { devkit: net } };
+  mkdirSync(join(root, config.contracts));
+  mkdirSync(join(root, config.out));
+  const request = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async () => new Response('{}'));
+  // A script and the hash of its unapplied program (contracts.json holds the CBOR byte string of the program's CBOR).
+  const scriptOf = (inner) => (0x40 + inner.length / 2).toString(16) + inner;
+  const good = scriptOf('01020304'), other = scriptOf('05060708');
+  const hashOf = (script) => plutusScriptHash(script.slice(2), 3);
+  const describe = (hash) => described('app.Counter', { backend: 'aiken', scriptHash: hash });
+  let build = { description: describe(hashOf(good)), script: good, flat: null };
+  // The entry's build record (#254 C146): the backend and hash its description names.
+  const built = (b) => ({ onchain: JSON.parse(b.description)['x-joust'].onchain });
+  const logs = [];
+  const server = await dev({ root, config, log: line => logs.push(line), port: 0 }, {
+    getEngineFiles: () => ({ script: {}, wasm: {} }),
+    wallet: {},
+    compile: ({ out }) => {
+      writeBuild(join(root, out), [{ description: build.description, script: build.script, built: built(build) }], [], build.flat ?? {});
+      return { ok: true };
+    },
+    runtime: ({ deployments, contracts }) => {
+      const policy = hashOf(contracts[0].script);
+      if (!deployments) return { ensureDeployment: () => ({ policy, address: policy, referenceScripts: [policy] }) };
+      return { service: { prepare: () => ({}) } };
+    },
+  });
+  t.after(() => server.close());
+  const get = (path) => request(server.url + '/joust/' + path);
+  const served = async () => ({ plutus: await (await get('Counter.plutus')).text(), bundle: await (await get('contracts.json')).json() });
+  let s = await served();
+  assert.equal(s.plutus, good, logs.join('\n'));
+  assert.equal(s.bundle[0].script, good);
+
+  // The description names another script's hash: refused before the deploy; the good build keeps serving.
+  build = { description: describe(hashOf(other)), script: good, flat: null };
+  logs.length = 0;
+  await server.rebuild();
+  assert.ok(logs.some(l => /deploy failed: .*not one build/.test(l)), logs.join('\n'));
+  assert.ok(!logs.some(l => l.startsWith('wrote ')), logs.join('\n'));
+  s = await served();
+  assert.equal(s.plutus, good);
+  assert.equal(JSON.parse(s.bundle[0].description)['x-joust'].onchain.scriptHash, hashOf(good));
+
+  // A malformed or missing hash: refused too.
+  for (const hash of [undefined, 'ab', hashOf(good).toUpperCase()]) {
+    build = { description: describe(hash), script: good, flat: null };
+    logs.length = 0;
+    await server.rebuild();
+    assert.ok(logs.some(l => l.startsWith('deploy failed: ')), `${hash}: ${logs.join('\n')}`);
+  }
+
+  // A sound bundle whose flat artifacts are crossed (another build's Counter.plutus beside it): refused.
+  build = { description: describe(hashOf(other)), script: other, flat: { script: good, description: describe(hashOf(other)) } };
+  logs.length = 0;
+  await server.rebuild();
+  assert.ok(logs.some(l => /deploy failed: Counter\.plutus is not the script contracts\.json holds/.test(l)), logs.join('\n'));
+  s = await served();
+  assert.equal(s.plutus, good, 'the last good build');
+
+  // A consistent new build is served; a file changed in the output directory afterwards is not.
+  build = { description: describe(hashOf(other)), script: other, flat: null };
+  logs.length = 0;
+  await server.rebuild();
+  s = await served();
+  assert.equal(s.plutus, other, logs.join('\n'));
+  writeFileSync(join(root, config.out, 'Counter.plutus'), good);
+  writeFileSync(join(root, config.out, 'contracts.json'), JSON.stringify([{ description: describe(hashOf(good)), script: good,
+    built: { onchain: { backend: 'aiken', scriptHash: hashOf(good) } } }]));
+  writeFileSync(join(root, config.out, 'Stale.plutus'), good);
+  s = await served();
+  assert.equal(s.plutus, other, 'served from the checked snapshot, not the directory');
+  assert.equal(s.bundle[0].script, other);
+  assert.equal((await get('Stale.plutus')).status, 404, 'a file the snapshot does not hold');
+  assert.equal((await get('deployments.devkit.json')).status, 200);
+  // #254 C145: no other spelling of a top-level file reaches the directory; generated/ files and other networks'
+  // deployment records do, by their canonical paths only.
+  mkdirSync(join(root, config.out, 'generated', 'app'), { recursive: true });
+  writeFileSync(join(root, config.out, 'generated', 'app', 'Counter.java'), 'class Counter {}');
+  writeFileSync(join(root, config.out, 'deployments.preview.json'), '{}');
+  const raw = (path) => new Promise((resolve, reject) => {
+    // fetch normalises some paths itself: send the request line as written.
+    const u = new URL(server.url);
+    const req = httpRequest({ host: u.hostname, port: u.port, path, method: 'GET' }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  for (const alias of ['/joust//Counter.plutus', '/joust//Stale.plutus', '/joust/.//Stale.plutus', '/joust/%2e/Stale.plutus',
+    '/joust/generated//app/Counter.java', '/joust/generated/%2e%2e/Stale.plutus',
+    '/joust/generated/', '/joust/x/../Stale.plutus', '/joust/generated/app/..%2fStale.plutus', '/joust/deployments.devkit/x.json']) {
+    assert.equal(await raw(alias), 404, alias);
+  }
+  assert.equal(await raw('/joust/generated/app/Counter.java'), 200);
+  // (The URL parser itself resolves '.' and '..' segments: /joust/generated/./app/Counter.java is the canonical path.)
+  assert.equal(await raw('/joust/deployments.preview.json'), 200);
+
+  // #254 C157: no link on the way (a linked file or directory under generated/, even to a file the snapshot holds), and
+  // the active network's record by no other case.
+  symlinkSync(join(root, config.out, 'Counter.plutus'), join(root, config.out, 'generated', 'app', 'Link.plutus'));
+  symlinkSync(join(root, config.out), join(root, config.out, 'generated', 'out'), 'dir');
+  symlinkSync(join(root, config.out, 'generated', 'app'), join(root, config.out, 'generated', 'alias'), 'dir');
+  for (const alias of ['/joust/generated/app/Link.plutus', '/joust/generated/out/Counter.plutus', '/joust/generated/out/Stale.plutus',
+    '/joust/generated/alias/Counter.java']) {
+    assert.equal(await raw(alias), 404, alias);
+  }
+  // #254 C157, C172: the active network's record by another case is the snapshot's (the one name checkOutputs resolved),
+  // never the file on disk.
+  const record = await (await get('deployments.devkit.json')).text();
+  writeFileSync(join(root, config.out, 'deployments.devkit.json'), '{"changed": true}');
+  for (const alias of ['deployments.devkit.json', 'deployments.DevKit.json', 'deployments.DEVKIT.json']) {
+    const r = await get(alias);
+    assert.equal(r.status, 200, alias);
+    assert.equal(await r.text(), record, alias);
+  }
+
+  // #254 C156: the page route (the project root here: no page/ directory) never reads the output directory, by any
+  // spelling or link; the activated snapshot at /joust/ is the only way to it.
+  writeFileSync(join(root, 'index.html'), '<p>page</p>');
+  symlinkSync(join(root, config.out), join(root, 'linked'), 'dir');
+  assert.equal(await raw('/'), 200);
+  for (const alias of ['/custom/Counter.plutus', '/custom/contracts.json', '/custom/Stale.plutus', '/custom/generated/app/Counter.java',
+    '/linked/Counter.plutus', '/x/../custom/Counter.plutus', ...(['darwin', 'win32'].includes(process.platform) ? ['/CUSTOM/Counter.plutus'] : [])]) {
+    assert.equal(await raw(alias), 404, alias);
+  }
+});
+
+test('#254 C179: after a first build that failed, the activated snapshot is found by the output directory\'s real path', async t => {
+  // The project by a path that is not its real one (on macOS the temporary directory is /var, really /private/var).
+  const root = mkdtempSync(join(tmpdir(), 'joust-key-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const net = { chain: 'http://chain.invalid', networkId: 0, clock: { zeroSlot: 0, zeroTimeMs: 1000, slotLengthMs: 1000 } };
+  const config = { contracts: 'contracts', out: 'build/joust', network: 'devkit', networks: { devkit: net } };
+  mkdirSync(join(root, config.contracts));
+  t.mock.method(globalThis, 'fetch', async () => new Response('{}'));
+  let fail = true;
+  const server = await dev({ root, config, log: () => {}, port: 0 }, {
+    getEngineFiles: () => ({ script: {}, wasm: {} }),
+    wallet: {},
+    compile: ({ out }) => {
+      if (fail) throw new Error('bad source');
+      writeBuild(join(root, out), [{ description: described('app.Counter'), script: AA }]);
+      return { ok: true };
+    },
+    runtime: ({ deployments, contracts }) => {
+      const policy = unappliedHash(contracts[0].script);
+      if (!deployments) return { ensureDeployment: () => ({ policy, address: policy, referenceScripts: [policy] }) };
+      return { service: { prepare: () => ({}) } };
+    },
+  });
+  t.after(() => server.close());
+  const registry = globalThis[Symbol.for('@julclang/joust.dev-snapshots')];
+  const real = () => outputKey(join(realpathSync.native(root), config.out));
+  assert.equal(existsSync(join(root, config.out, 'contracts.json')), false, 'the first build failed');
+  assert.equal(registry.get(real())?.current(), null, 'registered, nothing activated yet');
+  fail = false;
+  await server.rebuild();
+  assert.ok(existsSync(join(root, config.out, 'contracts.json')));
+  // The plugin (a project config naming the project by its real path) finds the same entry, now activated.
+  assert.equal(registry.get(real())?.current()?.generation, 1);
+  assert.equal(outputKey(join(root, config.out)), real(), 'one key for both spellings');
 });
