@@ -11,7 +11,9 @@ import java.util.Map;
 import java.util.Random;
 import org.julclang.state.dsl.v2.JscFormat;
 import org.julclang.state.dsl.v2.Layouts;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /**
  * ADR-0021 r9 §15 F1 (L12) and F2, the script-hash leg: every {@code .jsc} example is built by the toolchain (javac, the
@@ -42,7 +44,11 @@ class JscFormatHashTest {
         return out;
     }
 
+    // Builds every example contract formatted and in each layout. JuLC 0.1.0-pre24's default COMPACT profile compiles
+    // about 2x slower than pre22: about 8 minutes locally (4 on pre22), and CI runs about 2.2x slower, so it gets its
+    // own limit instead of the 10-minute default.
     @Test
+    @Timeout(value = 40, unit = TimeUnit.MINUTES)
     void formattingAndLayouts_leaveEveryScriptHash() throws Exception {
         var libraries = JscV2HashStabilityTest.libraries();
         var formattedLibraries = new LinkedHashMap<String, String>();

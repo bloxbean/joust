@@ -496,7 +496,7 @@ jobs:
   build:
     if: ${{ !inputs.fuzz_minutes }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 150   # JuLC 0.1.0-pre24 compiles about 2x slower than pre22: the hash-stability tests alone take ~50 minutes
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

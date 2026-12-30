@@ -224,5 +224,11 @@ Correctness is unaffected:
     group's recordings. For example, `market/0004-Market.buy` is now `0005`.
   - `fixtures/m0/dex` has four more recordings, a second `deploy_Dex` and three composed transactions: the flow of
     `DexWalletDevnetTest` (#152), which was added after dex was last recorded.
+- **Compile time.** COMPACT compiles about 2x slower than pre22. Measured locally (JDK 25, one Gradle run each, at
+  this branch and at the pre22 base a3ba0842): `JscFormatHashTest` 237 → 474 s; `JscV2HashStabilityTest`'s
+  `behaviourNeutralEdits_leaveEveryScriptHash` 398 → 809 s and `aRealChange_movesTheScriptHash` 44 → 88 s. On CI,
+  which runs about 2.2x slower, three tests went past their limits, so they got their own: `JscFormatHashTest` 40
+  minutes, `behaviourNeutralEdits` 60 (was 20), and `AikenLegFourWayTest`'s launcher 30. The `build` job's limit went from 90
+  to 150 minutes. Execution on chain is not affected; this is the cost of building.
 - To keep the old output: `-Ajulc.optimization=safe` on the JuLC annotation processor. Deployed contracts are not
   affected; their scripts are what they were compiled to.
