@@ -18,7 +18,7 @@ const jsc = { ...jscGrammar };   // a copy: <Code> adjusts the object it is give
 const why = [
   { t: 'No datums, redeemers or UTxO plumbing', d: 'Write the state and the actions that change it. JOUST generates the validator, the minting policy for instance tokens, the redeemers and the transaction building.' },
   { t: 'One contract, never out of sync', d: 'The rules you write run in your app, to compute the next state and build the transaction, and on chain, where the validator re-runs them and enforces the result.' },
-  { t: 'Safe by construction', d: 'Every generated validator enforces a one-shot thread token, the exact datum and value, a verified caller and validity window, and tagged payouts. npm test runs part of the attack suite against your contract, offline.' },
+  { t: 'Safe by construction', d: 'Every generated validator enforces a one-shot thread token, the exact datum and value, a verified caller and validity window, and tagged payouts. npm test runs part of the attack suite against your contract, offline.', href: '/contracts/security-model/', link: 'Security model' },
   { t: 'A small, safe contract language', d: '.jsc has immutable values, integers that never overflow, equality by value, and maps, payouts, sends and mints built in. Prefer Java? Every contract can be written in Java too.' },
   { t: 'Typed clients for TypeScript and Java', d: 'Each contract gets a typed client: deploy, call actions, read views. A failing rule is refused before anything is signed or paid for.' },
   { t: 'All of Cardano', d: 'Native assets and minting, BigMap state, owned and keyed objects, batched intents, composition, staking, DRep votes and upgrades: in the language, not in hand-written scripts.' },
@@ -144,6 +144,7 @@ const ecosystem = [
             <article class="card">
               <h3>{w.t}</h3>
               <p>{w.d}</p>
+              {w.href && <a class="link-arrow" href={w.href}>{w.link} &rarr;</a>}
             </article>
           ))}
         </div>
@@ -153,6 +154,7 @@ const ecosystem = [
     <section class="section alt">
       <div class="wrap split">
         <div>
+          {/* unreleased: the Aiken backend */}
           <p class="eyebrow amber"><span class="dot amber"></span> Preview &middot; in the next release</p>
           <h2>Your choice of validator</h2>
           <p class="sub left">One <code>.jsc</code> source, the same client and the same transactions. JuLC compiles the validator by default. Choose Aiken, and JOUST writes the validator as an Aiken project and compiles it with the pinned Aiken compiler: a validator that Aiken developers can read and audit.</p>
@@ -160,13 +162,13 @@ const ecosystem = [
             <a class="btn btn-ghost" href="/start/for-aiken-developers/">For Aiken developers</a>
             <a class="link-arrow" href="/languages/aiken-backend/">On-chain backends: JuLC and Aiken &rarr;</a>
           </div>
-          <p class="note left">The Aiken backend is on <code>main</code> and comes with the next JOUST release; the newest <a href="https://github.com/bloxbean/joust/releases">release</a> does not have it yet.</p>
+          <p class="note left">The Aiken backend is on <code>main</code> and comes with the next JOUST release; the newest <a href="https://github.com/bloxbean/joust/releases">release</a> does not have it yet, and refuses <code>--onchain aiken</code>. Until then, start with the <a href="/start/quick-start/">Quick start</a> (JuLC) and set <code>"onchain": "aiken"</code> after the release.</p>
         </div>
         <ul class="checks">
           <li><strong>One switch.</strong> <code>npm create joust@latest my-app -- --onchain aiken</code>, or <code>"onchain": "aiken"</code> in <code>joust.config.json</code>. With Gradle: <code>joust {'{'} onchain = 'aiken' {'}'}</code>.</li>
           <li><strong>The same contract and client.</strong> The typed client, the description and the transactions do not change, and npm and Gradle build the same script.</li>
           <li><strong>Kept for audit.</strong> The generated Aiken project stays in <code>.joust/aiken/</code>, with JOUST's own Aiken library beside your validator: read it, or rebuild it with <code>aiken build</code>.</li>
-          <li><strong>For .jsc contracts.</strong> Java contracts always build with JuLC. On the npm path, the playground and pages do not run Aiken projects yet.</li>
+          <li><strong>For .jsc contracts.</strong> Java contracts always build with JuLC. Pages and <code>joust dev</code> serve an Aiken build; the npm playground does not run one yet (a Gradle project's does).</li>
         </ul>
       </div>
     </section>
@@ -211,10 +213,11 @@ const ecosystem = [
             <p class="start-note">No JDK. <code>npm test</code> runs offline; <code>npm start</code> needs DevKit, started in another terminal.</p>
             <a class="link-arrow" href="/start/quick-start/">Quick start &rarr;</a>
           </div>
+          {/* unreleased: the Aiken backend (create-joust --onchain aiken) */}
           <div class="start">
             <div class="start-head"><h3>Aiken on chain</h3><span class="pill amber">Preview &middot; next release</span></div>
             <Code code={START_AIKEN} lang="sh" theme={theme} />
-            <p class="start-note">Node 22. <code>npm install</code> adds the pinned Aiken compiler.</p>
+            <p class="start-note">Node 22. <code>npm install</code> adds the pinned Aiken compiler. The newest release refuses <code>--onchain</code>: use the Quick start until the next release.</p>
             <a class="link-arrow" href="/start/for-aiken-developers/">For Aiken developers &rarr;</a>
           </div>
           <div class="start">

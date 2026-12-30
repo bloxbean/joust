@@ -312,7 +312,7 @@ Modifiers follow the parameter list. They say who may call a method, when, and h
 | `after f` | Valid only after the time in the `Int` field `f` | `action`, `destroy`, owned actions and destroys |
 | `before f` | Valid only before the time in the `Int` field `f` | `action`, `destroy`, owned actions and destroys |
 | `open` | You state that anyone may call a method that pays | `action`, `destroy`, owned actions and destroys |
-| `quorum k t` | At least `t` of the keys in the list `k` sign ([Authorization](/contracts/authorization/)) | `action`, `destroy`, owned methods, `withdraw`, `certify` and `vote` handlers |
+| `quorum k t` | At least `t` of the keys in the list `k` sign ([Authorisation](/contracts/authorization/)) | `action`, `destroy`, owned methods, `withdraw`, `certify` and `vote` handlers |
 | `authorized c` | The credential `c` signs, or the script `c` approves in the same transaction | as `quorum` |
 | `batched` | The action also runs as an intent that a batcher applies ([Batched intents](/contracts/batched-intents/)) | `action` |
 | `batched only` | The action runs only as an intent | `action` |
@@ -324,10 +324,13 @@ Modifiers follow the parameter list. They say who may call a method, when, and h
 The [reference](/languages/jsc-reference/#modifiers) has every rule, and the Java annotation each modifier stands for.
 
 <Aside type="danger" title="A method that can pay needs an audience">
-An action or destroy that can reach a `pay` in any arm or loop must say who may call it: `only <key field>`, `quorum`,
-`authorized`, or `open` if anyone may, in which case its `require`s are the only guard (`JSC0408`). A destroy must pay
-at least once (`JSC0409`), and the checker warns when it never reads `balance` (`JSC9001`): a destroy must pay out
-everything the instance holds, the deposit included, or every call is rejected.
+An action or destroy that can reach a `pay`, `send`, `mint`, `burn` or `deposit` in any arm or loop must say who may
+call it: `only <key field>`, `quorum`, `authorized`, or `open` if anyone may, in which case its `require`s are the only
+guard (`JSC0408`). An ordinary destroy must move value out at least once, with one of those effects (`JSC0409`), and
+the checker warns when it never reads `balance` (`JSC9001`): a destroy must pay out everything the instance holds, the
+deposit included, or every call is rejected. A migrating destroy (`migrates to f`) is the exception: it moves
+everything into its successor, so it has no effects (`JSC1332`), and it needs `only`, `quorum` or `authorized`
+(`JSC1333`).
 </Aside>
 
 ### Immutable values
@@ -683,7 +686,7 @@ combinations `.jsc` refuses and a Java contract accepts; limits both languages s
 | A guardrail that reads a proposed parameter change (`ParameterChange.parameters`) | `JSC1320` |
 
 Two more things are written in Java: plain validators that are not state contracts, such as the governor an
-`authorized` contract names ([Authorization](/contracts/authorization/)), and anything that needs raw Plutus data.
+`authorized` contract names ([Authorisation](/contracts/authorization/)), and anything that needs raw Plutus data.
 Write such a contract in [Java](/languages/java/); you can start from the generated Java of a `.jsc` version.
 
 ## Next steps

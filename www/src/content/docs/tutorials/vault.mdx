@@ -255,7 +255,8 @@ compiles to the validator is pending.
    `contracts/app/`:
 
    ```sh
-   B=https://raw.githubusercontent.com/bloxbean/joust/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
+   V=$(npx joust version | cut -d' ' -f2)   # your project's JOUST version: fetch the files of its tag
+   B=https://raw.githubusercontent.com/bloxbean/joust/v$V/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
    curl -fsS -o contracts/app/Vault.jsc $B/Vault.jsc
    curl -fsS -o contracts/app/Vault.abi.json $B/Vault.abi.json
    ```
@@ -318,10 +319,10 @@ compiles to the validator is pending.
    ```
 
    `joust test` builds first, then runs every `test/*.test.js` with Node's test runner. The template's counter test
-   runs too:
+   runs too (its name depends on your JOUST version):
 
    ```text
-   ok 1 - a counter: create, increment, refuse, reset, close (offline)
+   ok 1 - a counter: …
    ok 2 - a vault: open, deposit, withdraw after the unlock time, close
    # pass 2
    # fail 0

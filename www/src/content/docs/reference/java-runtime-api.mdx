@@ -3,7 +3,7 @@ title: Java runtime API
 description: Every public class of julc-state-runtime and julc-state-server, with signatures, builder options and defaults, read from the sources.
 ---
 
-import { Aside, LinkCard } from '@astrojs/starlight/components';
+import { Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
 The public API of `julc-state-runtime` (package `org.julclang.state.runtime`) and `julc-state-server` (package
 `org.julclang.state.server`), from the sources in
@@ -20,7 +20,7 @@ public so that they can reach it, and it is marked **internal** below where you 
 
 <Aside type="caution">
 
-JOUST is pre-release. These signatures can change before the first release.
+JOUST is pre-release. These signatures can change before the first stable release.
 
 </Aside>
 
@@ -227,6 +227,13 @@ constructors leave `stakeSelf` false and the rest null (or empty).
 | `onchain(String backend)`, `isAiken()`, `AIKEN` (`"aiken"`) | The on-chain backend that built the script (null: JuLC). An Aiken spec's script is loaded only from its build |
 | `scriptHash(String hash)` | The hash the build gave the unapplied script (a described Aiken contract's `x-joust.onchain.scriptHash`); a given script is used only when it has it |
 | `layout()` | Where the state's MerkleMaps are |
+
+{/* unreleased: ContractSpec's onchain and scriptHash, ScriptPairing (aiken backend) */}
+<Aside type="note" title="In the next release">
+`ContractSpec`'s `onchain` and `scriptHash` components, `onchain(...)`, `isAiken()`, `AIKEN`, `scriptHash(...)` and
+`ScriptPairing` come with the Aiken backend, which is on `main` and comes with the next JOUST release. In the newest
+[release](https://github.com/bloxbean/joust/releases), `ContractSpec` ends at `keyed`.
+</Aside>
 
 `ScriptPairing` (same package) is the one check of a description against a script found separately:
 `ScriptPairing.onchain(name, xJoust)` reads `x-joust.onchain` (refusing a malformed entry rather than reading it as
@@ -438,6 +445,8 @@ page designates, which this service does not take, so the runtime engine or the 
 
 ## Next steps
 
+<CardGrid>
 <LinkCard title="Java off-chain runtime" description="The guide: configuring, calling, composing, wallets." href="/apps/java-runtime/" />
 <LinkCard title="State API" description="What contracts use: annotations, Ctx, Payouts, Require." href="/reference/state-api/" />
 <LinkCard title="Annotations" description="Every annotation and what it generates." href="/reference/annotations/" />
+</CardGrid>

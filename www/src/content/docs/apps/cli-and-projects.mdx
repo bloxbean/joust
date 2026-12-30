@@ -148,7 +148,7 @@ Use `npx joust ...` for anything else, such as `npx joust playground` or `npx jo
 | `joust serve [--network <name>] [--dir <dir>] [--port <port>]` | serves a built page with the chain API proxied ([below](#joust-serve)) |
 | `joust playground [--mode offline\|devkit] [--network <name>] [--port <port>] [--accept-abi] [--accept-lock] [--no-open]` | builds, then opens a browser page to call every contract ([The playground](/apps/playground/)) |
 | `joust scenario replay <file.json>`, `joust scenario test [dir] [--profile] [--compare <file.json>] [--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>]` | replays playground scenarios offline, as regression tests ([scenario tests](/reference/joust-cli/#scenario-tests)) |
-| `joust abi diff <Contract> [--upgrade] [--out <file>]` | the committed ABI manifest and the one the build computes now, with their SHA-256; `--upgrade` also compares the change with the recorded deployments |
+| `joust abi diff <Contract> [--upgrade] [--out <file>]` | the committed ABI manifest and the one the build computes now, with their SHA-256; `--upgrade` also compares the change with the recorded deployments (with a JuLC build, even in an Aiken project: [reviewing deployments](/reference/joust-cli/#reviewing-deployments)) |
 | `joust visualize <Contract> --output <file.html>` | writes a standalone page of the contract's lifecycle and operations |
 | `joust explore <Contract> --output <file.html> [--network <name> [--instance <unit>]]` | writes a page of the contract's deployments and, optionally, an instance's history ([reviewing deployments](/reference/joust-cli/#reviewing-deployments)) |
 | `joust version` | prints the package's version |

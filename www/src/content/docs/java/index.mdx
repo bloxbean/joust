@@ -35,31 +35,27 @@ need; recent releases are on Maven Central too.
 
 ## Create a project
 
-<Steps>
+**A Java contract:**
 
-1. **A Java contract:**
+```sh
+joust new my-app -l java              # -p org.example for your own package (default: app)
+cd my-app
+./gradlew build                       # the validator, the client, the description; and the tests
+./gradlew run                         # the counter on Yaci DevKit
+```
 
-   ```sh
-   joust new my-app -l java              # -p org.example for your own package (default: app)
-   cd my-app
-   ./gradlew build                       # the validator, the client, the description; and the tests
-   ./gradlew run                         # the counter on Yaci DevKit
-   ```
+The contract is `src/main/java/app/Counter.java`, with a JUnit test (`CounterTest`), an app that runs it on DevKit
+(`CounterMain`) and a DevKit connection (`Devnet`).
 
-   The contract is `src/main/java/app/Counter.java`, with a JUnit test (`CounterTest`), an app that runs it on DevKit
-   (`CounterMain`) and a DevKit connection (`Devnet`).
+**Or a `.jsc` contract in the same kind of project:**
 
-2. **Or a `.jsc` contract in the same kind of project:**
+```sh
+joust new my-app -l jsc
+```
 
-   ```sh
-   joust new my-app -l jsc
-   ```
-
-   The contract is `src/main/jsc/app/Counter.jsc`, with its ABI manifest beside it. The plugin lowers it to a Java
-   contract (into `build/generated/sources/jsc`) and compiles that, so the generated `CounterClient`, the test and the
-   app are the same Java as in a Java project. `./gradlew acceptJscAbi` accepts an encoding change you intend.
-
-</Steps>
+The contract is `src/main/jsc/app/Counter.jsc`, with its ABI manifest beside it. The plugin lowers it to a Java
+contract (into `build/generated/sources/jsc`) and compiles that, so the generated `CounterClient`, the test and the
+app are the same Java as in a Java project. `./gradlew acceptJscAbi` accepts an encoding change you intend.
 
 [Quick start: Java & Gradle](/start/quick-start-java/) walks through every file `joust new` writes, the test, the
 DevKit app and the playground.

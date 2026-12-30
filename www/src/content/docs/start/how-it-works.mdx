@@ -3,7 +3,7 @@ title: How JOUST works
 description: The architecture end to end - from a .jsc file to the generated validator (JuLC or Aiken), client and description, the runtime, an instance's life as UTxOs, and storage strategies.
 ---
 
-import { Aside, LinkCard, Steps } from '@astrojs/starlight/components';
+import { Aside, LinkCard, Steps, CardGrid } from '@astrojs/starlight/components';
 
 This page follows one contract from source to chain: what the build generates, what the generated validator checks,
 what the runtime does when you call an action, and how an instance lives as a chain of UTxOs. Read it once before
@@ -139,7 +139,7 @@ What the generated code checks, by kind of call:
 | Call | Checks |
 |---|---|
 | **Create** (mint `CreateInstance`) | The seed is consumed; exactly one token is minted under the policy, named by the seed; one output carries it, at the script address with no stake credential and no reference script; its datum equals `init(...)`; its value is exactly `minAda + received` plus the token; `Ctx` is valid with `balance == 0` |
-| **Action** (spend) | The input holds a thread token (otherwise it is junk and unspendable); the authorization rules (`only owner`, `@OnlyOwner` and the like) hold against the current state; `Ctx` matches the transaction if the function uses it; the continuing output is exact; each payout is paid and tagged |
+| **Action** (spend) | The input holds a thread token (otherwise it is junk and unspendable); the authorisation rules (`only owner`, `@OnlyOwner` and the like) hold against the current state; `Ctx` matches the transaction if the function uses it; the continuing output is exact; each payout is paid and tagged |
 | **Destroy** (spend, and mint `BurnInstance`) | As an action, plus: the payouts total everything the UTxO holds, deposit included; the thread token is burned (quantity -1); the burn redeemer only burns |
 
 **`Ctx` is checked, not trusted.** `Ctx` holds the facts of the transaction a function may read (`caller`,
@@ -178,7 +178,7 @@ When you call `instance.reset(wallet)` (or `counter.reset(alice)` in Java), the 
 
 1. **Locate** the state UTxO by its asset unit (policy id followed by the instance id) at the contract address,
    and decode the state from its inline datum.
-2. **Pre-check** the authorization rules: if the caller's key is not the one in `owner`, refuse the call now.
+2. **Pre-check** the authorisation rules: if the caller's key is not the one in `owner`, refuse the call now.
 3. **Pick the time window** if the call reads `Ctx` or has a time rule: slots first (tip to tip + TTL), then the
    milliseconds derived from them, so the off-chain run and the on-chain run see identical numbers.
 4. **Run your function off chain** with the decoded state and a `Ctx`. A failing `require` refuses the call here,
@@ -255,7 +255,9 @@ upgrades. Each has a guide under "Writing contracts", and the reasoning behind i
 
 ## Next steps
 
+<CardGrid>
 <LinkCard title="Quick start" description="Create a .jsc project with npm, test it offline, then run it on DevKit." href="/start/quick-start/" />
 <LinkCard title="Your first contract" description="Every part of the counter, explained." href="/start/first-contract/" />
 <LinkCard title="Security model" description="Each invariant, and the attack it stops." href="/contracts/security-model/" />
 <LinkCard title="Calling contracts from TypeScript" description="The runtime, wallets and the page verifier." href="/apps/javascript-clients/" />
+</CardGrid>

@@ -201,8 +201,8 @@ The Aiken backend and the script sizes on this page are from `main` and come wit
 [release](https://github.com/bloxbean/joust/releases) does not have them yet.
 </Aside>
 
-The cost is measured, not guessed: the counter's validator is 3,407 bytes, and an `increment` costs 69.5M CPU and
-178k memory units, measured on Yaci DevKit with the compiler of the next release
+The cost is measured, not guessed: the Java example counter's validator (`examples/counter`) is 3,407 bytes (the
+`npm create joust` template's is 3,430), and an `increment` costs 69.5M CPU and 178k memory units, measured on Yaci DevKit with the compiler of the next release
 ([the measurements](https://github.com/bloxbean/joust/blob/main/docs/research/julc-0.1.0-pre24-impact.md)). {/* joust-version-ok: 0.1.0-pre24-impact.md */}
 
 ## Your choice of validator
@@ -283,7 +283,7 @@ releases are on Maven Central too. The quick starts walk through the setup.
 
 What works today: every example in [`examples/`](/reference/examples/) is generated, tested against the attack
 suite, and runs end to end on [Yaci DevKit](/apps/networks-and-providers/), a local Cardano network. The optimistic
-L2 (`examples/rollup`) is a working spike, not a product. APIs can still change before the first release; the
+L2 (`examples/rollup`) is a working spike, not a product. APIs can still change before the first stable release; the
 [Status and roadmap](/project/status-and-roadmap/) page tracks what is next.
 
 ## Next steps

@@ -263,6 +263,14 @@ quantities, no empty token maps. Lovelace is the entry with the empty policy and
 | `static void check(Value v, String what)` | `void` | **JVM only.** Throws unless `v` is canonical (sorted, no zero quantities, no empty token maps, keys at most 32 bytes). The runtime and the harness run it on every value a method returns |
 | `static TreeMap<String, TreeMap<String, BigInteger>> read(Value v)` | `TreeMap` | **JVM only.** Entries by policy and token name, as lower-case hex, in ledger order |
 
+{/* unreleased: the withoutLovelace fix */}
+<Aside type="note" title="In the next release">
+A fix to `withoutLovelace` is on `main` and comes with the next JOUST release. In the newest
+[release](https://github.com/bloxbean/joust/releases), the JVM and the `.jsc` interpreters drop the whole empty
+policy, so a value holding a token with a non-empty name under the empty policy loses that token off chain, while the
+validator keeps it. On `main` they remove only the lovelace entry, as the validator does.
+</Aside>
+
 On chain the functions use the PV11 native Value builtins (CIP-153), which reject a non-canonical argument; ledger
 values and the results of these functions always are canonical. The JVM body normalises instead, and `check` makes
 sure a JVM test never passes on a value the chain would reject.
@@ -343,7 +351,7 @@ validator accepts only the one naming itself, its target and its action.
 
 Sources: [`Approval.java`](https://github.com/bloxbean/joust/blob/main/julc-state-api/src/main/java/org/julclang/state/api/Approval.java),
 [`Approvals.java`](https://github.com/bloxbean/joust/blob/main/julc-state-api/src/main/java/org/julclang/state/api/Approvals.java).
-Guide: [Authorization](/contracts/authorization/).
+Guide: [Authorisation](/contracts/authorization/).
 
 ## Certs
 

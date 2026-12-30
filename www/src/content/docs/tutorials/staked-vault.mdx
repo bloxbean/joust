@@ -180,7 +180,8 @@ In a project from the [Quick start](/start/quick-start/) (no DevKit needed), cop
 into `contracts/app/`, as in the [vault tutorial](/tutorials/vault/#run-it):
 
 ```sh
-B=https://raw.githubusercontent.com/bloxbean/joust/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
+V=$(npx joust version | cut -d' ' -f2)   # your project's JOUST version: fetch the files of its tag
+B=https://raw.githubusercontent.com/bloxbean/joust/v$V/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
 curl -fsS -o contracts/app/StakedVault.jsc $B/StakedVault.jsc
 curl -fsS -o contracts/app/StakedVault.abi.json $B/StakedVault.abi.json
 ```
@@ -335,7 +336,7 @@ The Aiken backend is on `main` and comes with the next JOUST release; the newest
 </Aside>
 
 `StakedVault.jsc` also builds with the [Aiken backend](/languages/aiken-backend/) in Gradle
-(`joust { onchain = 'aiken' }`, with `-Ajulc.blueprint=false` as above). On `main`, the npm toolchain's Aiken build
+(`joust { onchain = 'aiken' }`, with `-Ajulc.blueprint=false` as above). {/* known-issue: aiken-wasm-params */} On `main`, the npm toolchain's Aiken build
 stops on this contract with an internal error (`JSC0005`): build it with Gradle for Aiken until that is fixed. The
 Java twin always builds with JuLC.
 
@@ -350,6 +351,6 @@ Java twin always builds with JuLC.
 <CardGrid>
   <LinkCard title="Staking and governance" href="/contracts/staking-and-governance/" description="Every handler's shape, filter and limit." />
   <LinkCard title="Multisig treasury" href="/tutorials/multisig-treasury/" description="Quorums, authorized calls and events in depth." />
-  <LinkCard title="Authorization" href="/contracts/authorization/" description="Quorums and governors." />
+  <LinkCard title="Authorisation" href="/contracts/authorization/" description="Quorums and governors." />
   <LinkCard title="Deploy to preview" href="/tutorials/deploy-preview/" description="Take a contract to the public testnet." />
 </CardGrid>

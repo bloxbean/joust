@@ -7,9 +7,14 @@ import { Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
 `joust.config.json`, at the project's root, tells the `joust` CLI and the Vite plugin where the contracts are, where
 the build goes, which on-chain backend builds the validators, which networks to use and how to deploy. It belongs to
-npm projects. A Gradle project sets its sources and backend in `build.gradle` (see
-[Gradle builds](/apps/gradle-builds/)); if it has a `joust.config.json`, the playground and `joust scenario` read its
-network keys and `playground` from it. Every key is optional: a missing file means the defaults.
+npm projects. Every key is optional: a missing file means the defaults.
+
+A Gradle project has no `joust.config.json`: it sets its sources and backend in `build.gradle` (see
+[Gradle builds](/apps/gradle-builds/)). Don't add one to it. The file is what marks an npm project, so with it in the
+directory both the native `joust` and the npm `joust` treat the build as an npm project, and ask for an installed
+`@julclang/joust`. A Gradle project's playground uses the built-in settings instead: the `devkit` network below (Yaci
+Store at `http://localhost:8080/api/v1`, its admin API at `http://localhost:10000`), a 60-second validity window, and
+test identities from account 1 of DevKit's mnemonic. `joust scenario` replays offline and uses no network.
 The source of truth is [`js/joust/src/config.js`](https://github.com/bloxbean/joust/blob/main/js/joust/src/config.js)
 (and, for `playground`, `js/joust/src/playground/index.js`); this page lists every key the package reads.
 
@@ -38,7 +43,7 @@ The template's config (`npm create joust@latest my-app -- --onchain aiken` adds 
 | `dev.port` | `5178` | `dev`, `serve` | the port to serve on; `--port` overrides it |
 | `dev.ttlMs` | 20 000 on a DevKit, 180 000 elsewhere | `dev`, the Vite plugin | the TTL of transactions prepared for pages (the page worker, `joust dev`'s prepare service) |
 | `page` | `"page"` if it exists, else `"."` | `dev` | the page folder `joust dev` serves (with Vite when it holds `index.html` and the project has `vite`) |
-| `onchain` | `"julc"` | every command that builds; `playground` and `dev` | the [on-chain backend](/languages/aiken-backend/): `"julc"`, or `"aiken"` for `.jsc` contracts built by the pinned Aiken compiler (which needs `@aiken-lang/aiken` and `@julclang/joust-aiken` as dev dependencies, or `aiken` on `PATH`). Any other value, `null` included, is refused, never read as the default. With `"aiken"`, `joust playground` refuses the project and `joust dev` serves no playground |
+| `onchain` | `"julc"` | every command that builds, except `abi diff`, which always builds with JuLC; `playground` and `dev` | the [on-chain backend](/languages/aiken-backend/): `"julc"`, or `"aiken"` for `.jsc` contracts built by the pinned Aiken compiler (which needs `@aiken-lang/aiken` and `@julclang/joust-aiken` as dev dependencies, or `aiken` on `PATH`). Any other value, `null` included, is refused, never read as the default. With `"aiken"`, `joust playground` refuses the project and `joust dev` serves no playground |
 | `playground.ttlMs` | 60 000 | `playground --mode devkit`, `dev`'s playground | the validity window of the playground's DevKit transactions, in milliseconds (rounded up to whole slots) |
 | `playground.identityBase` | `1` | `playground --mode devkit`, `dev`'s playground | the account index, in DevKit's default mnemonic, of the first test identity; a whole number from 0 (the next ones follow it) |
 

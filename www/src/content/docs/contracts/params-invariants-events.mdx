@@ -184,7 +184,7 @@ instance, a cap. A state field can be changed by an action; a param cannot.
 ```js
 // A contract with params is one deployment per params value: its script applied to them
 // (published the first time; the wallet pays). The params are fixed in deployment.policy and address.
-const deployment = await rt.ensureDeployment('app.Treasury', walletA,
+const deployment = await rt.ensureDeployment('org.julclang.state.examples.dsl.Treasury', walletA,
   { guardian: { $variant: 'ScriptCredential', hash: guardian.hash }, maxPayout: 50_000_000n });
 const treasury = new Treasury({ service: rt.service, chain: rt.chain, deployment });
 const { instance } = await treasury.deploy(walletA, { council, quorum: 2n }, { lovelace: 200_000_000n });
@@ -265,7 +265,7 @@ return quorum && continues && paid && invariant_0 && quorumShape_1 && eventsOk;
 ```
 
 The second line is not yours: every contract with a quorum gets a generated well-formedness check (strictly
-ascending, 28-byte keys, `1 ≤ threshold ≤ n`) on the same outputs. See [Authorization](/contracts/authorization/).
+ascending, 28-byte keys, `1 ≤ threshold ≤ n`) on the same outputs. See [Authorisation](/contracts/authorization/).
 
 Rules and limits:
 
@@ -382,7 +382,7 @@ not built.
 
 <CardGrid>
 <LinkCard title="Multisig treasury tutorial" href="/tutorials/multisig-treasury/" description="All three features in one contract, end to end." />
-<LinkCard title="Authorization" href="/contracts/authorization/" description="quorum and authorized in detail." />
+<LinkCard title="Authorisation" href="/contracts/authorization/" description="quorum and authorized in detail." />
 <LinkCard title="Upgrades and migration" href="/contracts/upgrades/" description="Params that pin a previous version." />
 <LinkCard title="Reads and composition" href="/contracts/reads-and-composition/" description="Read another contract pinned in params." />
 </CardGrid>

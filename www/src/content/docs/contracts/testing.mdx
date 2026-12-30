@@ -82,6 +82,8 @@ ok 1 - a counter: create, increment, refuse, reset, close (offline)
 # fail 0
 ```
 
+The script size in that output was measured on `main`, with the compiler of the next release.
+
 The generated client is the same one an app uses, so the test exercises your real calls. Each call is prepared by
 the runtime engine (the same Wasm engine a page runs), from the in-memory ledger, exactly as from a chain: your code
 runs first and a failing `require` refuses the call before anything is submitted. The ledger then checks the

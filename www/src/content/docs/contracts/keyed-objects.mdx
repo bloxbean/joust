@@ -274,7 +274,7 @@ the anchor, relinks it to the new key and mints the new node's token. The policy
 (`anchor.key < key < anchor.next`), the key's length, the anchor's cooldown, that exactly one token is minted, and the
 new node: at the state address, its datum the method's result, its value exactly `minAda` plus what the call paid.
 With `signedKey`, the key must be a signer of the transaction. Every insert variant is its own redeemer
-(`Insert_<method>`), so a type may have several initializers, as `Entry` has `claim` and `grant`.
+(`Insert_<method>`), so a type may have several initialisers, as `Entry` has `claim` and `grant`.
 
 **Keyed action** (an owned action). Spends only the object's UTxO, as a plain owned action does. The validator also
 checks that the node keeps its token, its instance, its key and its place in the list (`next` and the time of its last
@@ -303,7 +303,7 @@ key, for good. It may carry nothing a third party controls: a `shared` parameter
 
 ## Calling keyed objects
 
-The generated clients give each keyed type an insert per initializer, a lookup by key, and a handle per object with
+The generated clients give each keyed type an insert per initialiser, a lookup by key, and a handle per object with
 its actions, removes and retires.
 
 <Tabs syncKey="client">
@@ -459,7 +459,7 @@ The compiler refuses:
   name, and names that clash with generated ones (`Link`, `Remove_*`, `Insert_*`, `anchor`, `removed`; the
   [.jsc reference](/languages/jsc-reference/) lists them all).
 
-It warns when a keyed initializer does not bind the key to the caller (in `.jsc`, neither `signed` nor a key taken
+It warns when a keyed initialiser does not bind the key to the caller (in `.jsc`, neither `signed` nor a key taken
 from `caller`; in Java, neither `signedKey` nor every return being `new T(...)` with the key argument
 `ctx.caller()`): anyone could then take a name someone else wants first. The registry's `claim` and `grant` warn, by
 design: a free name goes to whoever claims it.
@@ -470,7 +470,7 @@ Other limits:
   example, under the 15,000-byte limit for a reference script. All sixteen keyed types fit in one contract: a contract
   with sixteen minimal keyed types is 13,464 bytes, and `CapacityDevnetTest` creates one on DevKit with its sixteen
   heads. Traced builds are larger: check a traced registry's size before you deploy it.
-- **Arguments.** The runtime refuses initializer and `@Init` arguments over 4,096 serialised bytes in a keyed
+- **Arguments.** The runtime refuses initialiser and `@Init` arguments over 4,096 serialised bytes in a keyed
   contract.
 - **Locked deposits.** Heads and retired nodes keep their deposits for good, and retired nodes accumulate: the state
   address grows with every key ever retired, and so does the listing behind each insert and remove.

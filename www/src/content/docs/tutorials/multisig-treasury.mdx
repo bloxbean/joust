@@ -291,7 +291,8 @@ In a project from the [Quick start](/start/quick-start/) (no DevKit needed), cop
 into `contracts/app/`, as in the [vault tutorial](/tutorials/vault/#run-it):
 
 ```sh
-B=https://raw.githubusercontent.com/bloxbean/joust/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
+V=$(npx joust version | cut -d' ' -f2)   # your project's JOUST version: fetch the files of its tag
+B=https://raw.githubusercontent.com/bloxbean/joust/v$V/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
 curl -fsS -o contracts/app/Treasury.jsc $B/Treasury.jsc
 curl -fsS -o contracts/app/Treasury.abi.json $B/Treasury.abi.json
 ```
@@ -342,7 +343,7 @@ test('a treasury: quorum payments, a guardian freeze, a rotation, close', { time
   alone is refused before anything is signed.
 - `paid.report.events` holds the events the call emitted, as the validator checked them.
 - A script guardian is passed as the call's `governor` option instead of a signature; see
-  [Authorization](/contracts/authorization/).
+  [Authorisation](/contracts/authorization/).
 
 </TabItem>
 <TabItem label="Gradle">
@@ -434,7 +435,7 @@ The Aiken backend is on `main` and comes with the next JOUST release; the newest
 </Aside>
 
 `Treasury.jsc` also builds with the [Aiken backend](/languages/aiken-backend/) in Gradle (`joust { onchain = 'aiken' }`).
-A governor such as `TreasuryGuardian` is Java, so it always builds with JuLC, whichever backend the treasury uses. On
+A governor such as `TreasuryGuardian` is Java, so it always builds with JuLC, whichever backend the treasury uses. {/* known-issue: aiken-wasm-params */} On
 `main`, the npm toolchain's Aiken build stops on this contract with an internal error (`JSC0005`): build it with
 Gradle for Aiken until that is fixed.
 
@@ -453,7 +454,7 @@ About 35 lines of `.jsc`; every one of those guarantees is generated.
 ## Next steps
 
 <CardGrid>
-<LinkCard title="Authorization" href="/contracts/authorization/" description="Quorums, authorized calls and governors in depth." />
+<LinkCard title="Authorisation" href="/contracts/authorization/" description="Quorums, authorized calls and governors in depth." />
 <LinkCard title="Params, invariants and events" href="/contracts/params-invariants-events/" description="Pinning, invariants, event provenance." />
 <LinkCard title="Staked vault and governance" href="/tutorials/staked-vault/" description="A council that stakes and votes." />
 <LinkCard title="Security model" href="/contracts/security-model/" description="What the validator enforces." />

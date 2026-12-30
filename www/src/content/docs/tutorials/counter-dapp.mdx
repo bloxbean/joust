@@ -5,6 +5,10 @@ description: Build the template's Counter dApp end to end, from the .jsc contrac
 
 import { Aside, Steps, LinkCard, CardGrid, FileTree, Tabs, TabItem } from '@astrojs/starlight/components';
 
+In this tutorial you build the Counter dApp that `npm create joust` gives you, and read every file that makes it work.
+At the end you have a page, served on Yaci DevKit, that creates counters, increments them and closes them, with each
+transaction prepared in the page itself, checked by the page and signed by a wallet.
+
 <Aside type="caution" title="Experimental, pre-release">
 
 JOUST is experimental and pre-release: use it on DevKit and testnets, never to hold value. `.jsc` is a preview: the
@@ -13,10 +17,6 @@ compiles to the validator is pending.
 
 </Aside>
 
-In this tutorial you build the Counter dApp that `npm create joust` gives you, and read every file that makes it work.
-At the end you have a page, served on Yaci DevKit, that creates counters, increments them and closes them, with each
-transaction prepared in the page itself, checked by the page and signed by a wallet.
-
 You will learn:
 
 - how one contract call becomes both a check in the validator and the code that builds the transaction;
@@ -24,6 +24,15 @@ You will learn:
 - how the page runs the runtime engine in a Web Worker and gets its network from `virtual:joust/network`;
 - how the page connects CIP-30 wallets, and shows each call for review before signing;
 - what the page verifier checks, and why a bad call never reaches the wallet.
+
+## Before you start
+
+- **Node 22 or newer.** No JDK.
+- **Yaci DevKit, installed** (`npm install -g @bloxbean/yaci-devkit`): the page runs on it. Start it in a terminal
+  of its own and leave it running; the dev server (`npm run dev`) runs in another.
+- A browser. A CIP-30 wallet is optional: the page also has a test wallet for DevKit.
+
+[Install JOUST](/start/install/) has the details for each.
 
 ## Set up
 
@@ -159,7 +168,7 @@ and its **datum** (the data attached to the UTxO) is the state. Calling an actio
 - A `view` reads the state off chain, with no transaction.
 
 The contract chapters cover all of this in depth: [State and lifecycle](/contracts/state-and-lifecycle/),
-[Authorization](/contracts/authorization/), [Require and errors](/contracts/require-and-errors/).
+[Authorisation](/contracts/authorization/), [Require and errors](/contracts/require-and-errors/).
 
 ## 2. What `joust build` writes
 

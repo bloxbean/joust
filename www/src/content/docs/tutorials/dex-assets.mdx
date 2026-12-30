@@ -267,7 +267,8 @@ In a project from the [Quick start](/start/quick-start/) (no DevKit needed), cop
 into `contracts/app/`, as in the [vault tutorial](/tutorials/vault/#run-it):
 
 ```sh
-B=https://raw.githubusercontent.com/bloxbean/joust/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
+V=$(npx joust version | cut -d' ' -f2)   # your project's JOUST version: fetch the files of its tag
+B=https://raw.githubusercontent.com/bloxbean/joust/v$V/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
 curl -fsS -o contracts/app/Dex.jsc $B/Dex.jsc
 curl -fsS -o contracts/app/Dex.abi.json $B/Dex.abi.json
 ```

@@ -3,7 +3,7 @@ title: "Editors"
 description: "Edit .jsc with diagnostics and navigation in VS Code, Neovim, Helix and any LSP client, plus completion, quick fixes, rename and formatting in VS Code; joust fmt formats everywhere, and the tree-sitter grammar highlights."
 ---
 
-import { Aside } from '@astrojs/starlight/components';
+import { Aside, CardGrid, LinkCard } from '@astrojs/starlight/components';
 
 `.jsc` has a language server, `joust-lsp`. It ships in the `@julclang/joust` npm package and analyses each file with
 the same compiler front end the build uses, so its errors are the build's. What each editor gets:
@@ -264,3 +264,11 @@ cd tree-sitter-jsc
 npm ci
 npm run package     # dist/tree-sitter-jsc-<version>.tar.gz
 ```
+
+## Next steps
+
+<CardGrid>
+<LinkCard title=".jsc guide" description="The language: state, actions, modifiers and the standard library." href="/languages/jsc/" />
+<LinkCard title=".jsc reference" description="Every member, modifier, type, option and diagnostic." href="/languages/jsc-reference/" />
+<LinkCard title="Projects and the joust CLI" description="joust build, test, fmt and the rest, in an npm project." href="/apps/cli-and-projects/" />
+</CardGrid>

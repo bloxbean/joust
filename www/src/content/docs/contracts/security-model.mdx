@@ -138,6 +138,12 @@ must agree on the outcome. Generated programs are fuzzed the same way.
 
 ## Under the Aiken backend
 
+{/* unreleased: the Aiken backend */}
+<Aside type="note" title="In the next release">
+The Aiken backend is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet.
+</Aside>
+
 With the [Aiken backend](/languages/aiken-backend/), a `.jsc` contract's validator is generated as Aiken and compiled
 by the pinned Aiken compiler. Everything else stays the same: the same `.jsc` source, the same Java lowering for the
 JVM method, the transition program and the client, the same transactions, and the same generated checks. The shared
@@ -272,6 +278,6 @@ See [BigMap mirrors](/apps/map-mirrors/).
 <CardGrid>
 <LinkCard title="Testing" href="/contracts/testing/" description="Run the offline ledger and the attack suite." />
 <LinkCard title="Wallets" href="/apps/wallets/" description="CIP-30 signing and the page verifier." />
-<LinkCard title="Authorization" href="/contracts/authorization/" description="Who may call each method." />
+<LinkCard title="Authorisation" href="/contracts/authorization/" description="Who may call each method." />
 <LinkCard title="On-chain backends: JuLC and Aiken" href="/languages/aiken-backend/" description="What the Aiken backend changes, and what it does not." />
 </CardGrid>

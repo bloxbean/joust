@@ -6,15 +6,17 @@ next:
 description: Build the counter step by step in .jsc (or Java) - state, init, actions, only owner, a view, a destroy - then test it offline and run it on Yaci DevKit.
 ---
 
-import { Aside, LinkCard, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+import { Aside, LinkCard, Steps, Tabs, TabItem, CardGrid } from '@astrojs/starlight/components';
 
 In this tutorial you build the counter that `npm create joust` writes: a counter anyone can increment, that only its
 owner can reset or close. It is small, but it uses every basic part of a JOUST contract, and by the end you will have
 created, changed and closed one, offline and on a local Cardano network.
 
 You need the project from the [Quick start](/start/quick-start/) (`npm create joust@latest my-app`). It already holds
-the whole contract in `contracts/app/Counter.jsc`: open it and follow along, since the steps below build it up a piece
-at a time. Each Cardano term is explained the first time it comes up; the [Glossary](/reference/glossary/) has them
+the whole contract in `contracts/app/Counter.jsc`. Open it and read along: the steps below take it a piece at a time,
+and you build it once, after the last step. Keep the file as it is. Don't empty it to type the steps in: the template's
+`Counter.abi.json` records how the finished contract's calls are encoded, so a build of only some of them is refused
+with `JSC0002` (that check guards deployed instances: see [The ABI manifest](/languages/jsc/#the-abi-manifest)). Each Cardano term is explained the first time it comes up; the [Glossary](/reference/glossary/) has them
 all.
 
 Each step shows the contract in `.jsc` and, in a second tab, the same contract in Java. A Java project from
@@ -97,8 +99,8 @@ testnets, not to hold value.
    **instance id**. Because the seed can be spent only once, no one can ever mint a second token for the same
    instance.
 
-   This contract already builds (`npm run build`), with a warning you fix in step 5: it has no way to end, so its
-   deposit would be locked forever.
+   On its own, this much would build with a warning, which step 5 removes: it has no way to end, so its deposit would
+   be locked forever.
 
 2. **Add an action anyone can call.**
 
@@ -197,8 +199,8 @@ testnets, not to hold value.
    </Tabs>
 
    A view never goes on chain. It becomes a method on the client that reads the current state and computes the
-   answer locally, without a transaction. Adding it leaves the validator as it was: the build prints the same script
-   hash as before.
+   answer locally, without a transaction. Adding or removing a view leaves the validator as it was: its script hash
+   does not change.
 
 5. **Let the owner close it, and return the deposit.**
 
@@ -231,7 +233,7 @@ testnets, not to hold value.
    A `destroy` ends the instance: the thread token is burned and the UTxO is not continued. It must pay out
    **everything** the UTxO holds: in a destroy, `balance` is the whole amount, deposit included, and `pay(owner,
    balance)` sends it to the owner. Without a destroy, the deposit of every instance would stay locked forever (the
-   warning from step 1 is gone now).
+   warning from step 1).
 
 </Steps>
 
@@ -352,7 +354,8 @@ const { instance } = await counter.deploy(wallet, {});        // init: a new cou
 await instance.increment(wallet, { by: 5n });
 await instance.increment(wallet, { by: 2n });
 console.log((await instance.state()).count);                  // 7n, read from the chain
-await instance.increment(wallet, { by: 0n });                 // refused: increment must be positive
+await instance.increment(wallet, { by: 0n })                  // refused: increment must be positive
+  .catch((e) => console.log('refused', e.message));
 await instance.close(wallet);                                 // owner only; the deposit goes back to the owner
 console.log(await instance.state());                          // null: the counter is gone
 ```
@@ -442,7 +445,9 @@ After `close`, no UTxO holds the token any more: the counter is gone.
 
 ## Next steps
 
+<CardGrid>
 <LinkCard title="Vault: deposits, time and payouts" description="Payable actions, time locks and actions that pay out." href="/tutorials/vault/" />
 <LinkCard title="State and lifecycle" description="Function shapes, deposits and the instance lifecycle in full." href="/contracts/state-and-lifecycle/" />
 <LinkCard title="Testing" description="Offline tests, the attack suite, scenarios and DevKit tests." href="/contracts/testing/" />
 <LinkCard title="A counter dApp in the browser" description="The same contract, called from a page with a CIP-30 wallet." href="/tutorials/counter-dapp/" />
+</CardGrid>

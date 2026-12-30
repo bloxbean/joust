@@ -1,5 +1,5 @@
 ---
-title: Authorization
+title: Authorisation
 description: Decide who may call each method with the caller, only, M-of-N quorum, and authorized keys or withdraw-zero governor scripts.
 ---
 
@@ -299,7 +299,7 @@ public static Changed freeze(State s, boolean frozen) {
 
 The approval records are in the state API:
 
-```java title="julc-state-api/src/main/java/org/julclang/state/api/Approval.java"
+```java title="julc-state-api/src/main/java/org/julclang/state/api/Approval.java (and Approvals.java)"
 public record Approval(byte[] policy, byte[] target, BigInteger action) {}
 public record Approvals(JulcList<Approval> approvals) {}
 ```

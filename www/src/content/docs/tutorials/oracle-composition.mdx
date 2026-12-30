@@ -177,7 +177,8 @@ manifests into `contracts/app/`, as in the [vault tutorial](/tutorials/vault/#ru
 `./Oracle.jsc`, so both go in the same folder:
 
 ```sh
-B=https://raw.githubusercontent.com/bloxbean/joust/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
+V=$(npx joust version | cut -d' ' -f2)   # your project's JOUST version: fetch the files of its tag
+B=https://raw.githubusercontent.com/bloxbean/joust/v$V/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
 for f in Oracle.jsc Oracle.abi.json Kiosk.jsc Kiosk.abi.json; do curl -fsS -o contracts/app/$f $B/$f; done
 ```
 
@@ -297,11 +298,14 @@ From a clone of the JOUST repository, with JDK 25 and Yaci DevKit (`yaci-devkit 
    [`ShopTest`](https://github.com/bloxbean/joust/blob/main/examples/oracle/src/test/java/org/julclang/state/examples/oracle/ShopTest.java)
    buys at a fresh price, then tries every way to feed the shop a price it should not trust:
 
-   ```java title="examples/oracle/src/test/java/org/julclang/state/examples/oracle/ShopTest.java"
+   ```java title="examples/oracle/src/test/java/org/julclang/state/examples/oracle/ShopTest.java (excerpt)"
+   // stalePrice_rejectedOnTheJvmAndOnChain
+   h.assertRejected(buy(stale, oracleInput(oracleAddress(), oracleValue(), stale)), "stale price");
+
+   // spoofedOracles_rejected
    h.assertRejected(buy(fresh(), null), "no oracle reference input");
    // ... the oracle's token at a key address; another policy's token; two tokens of the policy;
    // a datum of another shape
-   h.assertRejected(buy(stale, oracleInput(oracleAddress(), oracleValue(), stale)), "stale price");
    ```
 
    Each is refused by the validator.
@@ -375,7 +379,7 @@ The Aiken backend is on `main` and comes with the next JOUST release; the newest
 </Aside>
 
 `Oracle.jsc` and `Kiosk.jsc` also build with the [Aiken backend](/languages/aiken-backend/) in Gradle
-(`joust { onchain = 'aiken' }`). On `main`, the npm toolchain builds `Oracle.jsc` with Aiken but stops on `Kiosk.jsc`
+(`joust { onchain = 'aiken' }`). {/* known-issue: aiken-wasm-params */} On `main`, the npm toolchain builds `Oracle.jsc` with Aiken but stops on `Kiosk.jsc`
 with an internal error (`JSC0005`): build the pair with Gradle for Aiken until that is fixed. The Java twins always
 build with JuLC.
 

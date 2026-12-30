@@ -14,8 +14,17 @@ project and compiled by the Aiken compiler, so you can read and audit the on-cha
 {/* unreleased: the Aiken backend (--onchain aiken, @julclang/joust-aiken, onchain = 'aiken') */}
 <Aside type="note" title="In the next release">
 The Aiken backend is on `main` and comes with the next JOUST release; the newest
-[release](https://github.com/bloxbean/joust/releases) does not have it yet.
+[release](https://github.com/bloxbean/joust/releases) does not have it yet. With the newest release,
+`npm create joust@latest my-app -- --onchain aiken` is refused (an unknown option), and `"onchain": "aiken"` in
+`joust.config.json` is ignored. What works today: follow the [Quick start](/start/quick-start/), which builds with
+JuLC, and read the `.jsc` side of this page; after the release, set `"onchain": "aiken"` in that project (below).
 </Aside>
+
+**What you write, and what stays Java underneath.** You write `.jsc`, not Aiken: there are no hand-written Aiken
+modules, and JOUST generates the whole Aiken project. Only the validator comes from Aiken. The transitions the
+client runs, the client itself and the description still come from the `.jsc` file's lowering to Java, and JOUST's
+differential tests run the Aiken validator against the JuLC one, with the attack suite, to hold them equal.
+[How JOUST works](/start/how-it-works/#the-validator-from-aiken-instead) shows the two lowerings.
 
 The Aiken backend is a preview, like `.jsc` itself: a later JOUST may generate a different script for the same file,
 and JOUST is an experimental, pre-release project. Use it on DevKit and testnets, not to hold value.
@@ -165,7 +174,7 @@ Generated files say where they came from and are not meant to be edited: change 
 | A failing `require` | Refused with the same message off chain, and with the same key on chain |
 | The script | Aiken's, with Aiken's hash: policy ids and addresses differ from a JuLC build |
 | Reproducibility | The same `.jsc`, JOUST version, compiler and stdlib give the same script hash, on npm and on Gradle |
-| The playground | Not available: `joust playground` refuses an Aiken project |
+| The playground | Not in npm projects: `joust playground` refuses an npm project with `"onchain": "aiken"`. A Gradle project's playground runs its Aiken contracts |
 
 JOUST tests the two backends against each other: the `.jsc` examples built with Aiken run their scenarios on both
 validators, with the attack suite, and the verdicts must be equal. The
@@ -178,8 +187,13 @@ these tests.
   `--onchain aiken`.
 - **The pinned compiler.** The backend runs Aiken v1.1.23 exactly (a build such as `v1.1.23+…` is accepted). A missing
   compiler or another version fails the build with `JSC1401`, which says how to install the right one.
-- **No playground.** The playground runs JuLC builds only; `joust test` and `joust dev` run Aiken builds. Pages and
-  workers never compile with Aiken: the build happens in Node.
+- **No playground in npm projects.** `joust playground` refuses an npm project with `"onchain": "aiken"`, and
+  `joust dev` mounts no playground for one; `joust test` and `joust dev` run Aiken builds. A Gradle project's
+  playground runs its Aiken contracts. Pages and workers never compile: `joust dev` and `vite build` serve them the
+  Aiken build, checked against its scripts.
+- **Contracts with `params` on npm.** {/* known-issue: aiken-wasm-params */} On `main`, the npm toolchain's Aiken
+  build stops with an internal error (`JSC0005`) on a contract that declares `params`: build such a contract with
+  Gradle for Aiken until that is fixed.
 - **What it builds.** Almost every `.jsc` feature. A feature the backend does not build yet, such as `std/math`'s
   `expMod` (Aiken v1.1.23 has no builtin for it), is refused with `JSC1400`, naming it; a `java:` import is refused
   with `JSC1402`. JOUST never falls back to JuLC on its own: build such a contract with `"onchain": "julc"`.
@@ -190,8 +204,8 @@ these tests.
 
 Aiken's scripts are **not** smaller than JuLC's in general. With the JuLC of the next release, JuLC's script is smaller
 on all 24 contracts of the first Aiken test set (133,818 bytes in all, against Aiken's 163,245), and cheaper on 48 of
-the 57 calls measured. Across the 66 contracts both backends build, 8 are smaller as Aiken, most of them contracts with
-BigMaps. The starter counter is 3,430 bytes under JuLC and 3,508 bytes under Aiken.
+the 57 calls measured. Across the 66 contracts both backends build, 8 are smaller as Aiken, all of them contracts built
+around BigMaps. The starter counter is 3,430 bytes under JuLC and 3,508 bytes under Aiken.
 [The measurements](https://github.com/bloxbean/joust/blob/main/docs/research/julc-0.1.0-pre24-impact.md) {/* joust-version-ok: 0.1.0-pre24-impact.md */} give every
 figure.
 

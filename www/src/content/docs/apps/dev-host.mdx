@@ -55,8 +55,8 @@ Usually not. `joust playground` builds the project, starts the host and talks to
   session. **After a rebuild, start a new session** to use it.
 - **Versions must match.** Contracts built by another JOUST version than the installed runtime are refused: rebuild
   with `joust build`.
-- **No Aiken builds.** The playground refuses an npm project that builds with Aiken (`"onchain": "aiken"`), so it
-  starts no host for one.
+- **No Aiken builds in npm projects.** The playground refuses an npm project that builds with Aiken
+  (`"onchain": "aiken"`), so it starts no host for one. A Gradle project's playground runs its Aiken contracts.
 
 </TabItem>
 <TabItem label="Gradle">

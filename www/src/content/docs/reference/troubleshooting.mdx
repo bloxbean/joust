@@ -164,8 +164,9 @@ and names the generated Aiken cannot take. Java contracts always build with JuLC
 
 ### "joust playground: this project builds its validators with Aiken ("onchain": "aiken" in joust.config.json), and the playground runs JuLC builds only ..."
 
-**Cause.** A page, a worker and the npm playground have no Aiken compiler, so they refuse an npm project built with
-Aiken. `joust dev` serves no playground for it either.
+**Cause.** The npm playground runs JuLC builds only, so it refuses an npm project built with Aiken, and `joust dev`
+mounts no playground for one. Pages and workers are not affected: they never compile, and `joust dev` and
+`vite build` serve them the Aiken build.
 
 **Fix.** Test it with `npx joust test` (offline, on the Aiken scripts) or `joust dev` on DevKit; or set
 `"onchain": "julc"` while you use the playground. A Gradle project's playground runs its Aiken contracts, after

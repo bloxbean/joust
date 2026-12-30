@@ -138,7 +138,9 @@ page and signed by a browser wallet, is the path's end-to-end check.
   page runs keyed calls one at a time and never in a composition. See
   [Keyed objects](/contracts/keyed-objects/#rules-and-limits).
 - **The Aiken backend** takes `.jsc` contracts only, and refuses `std/math`'s `expMod`, `java:` libraries and a script
-  over the size limit; pages, workers and the npm playground cannot run an Aiken project.
+  over the size limit. The npm playground refuses an Aiken project (a Gradle project's playground runs it); pages and
+  workers never compile, and `joust dev` and `vite build` serve them the Aiken build. {/* known-issue: aiken-wasm-params */} On `main`, the npm toolchain's
+  Aiken build fails on contracts with `params` (`JSC0005`); Gradle builds them.
 
 ## What is next
 

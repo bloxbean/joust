@@ -8,10 +8,10 @@ export const SIDEBAR = [
     label: 'Start here',
     items: [
       { label: 'Why JOUST', slug: 'start/why-joust' },
-      { label: 'How JOUST works', slug: 'start/how-it-works' },
       { label: 'Install JOUST', slug: 'start/install' },
       { label: 'Quick start', slug: 'start/quick-start' },
       { label: 'Your first contract', slug: 'start/first-contract' },
+      { label: 'How JOUST works', slug: 'start/how-it-works' },
       { label: 'For Aiken developers', slug: 'start/for-aiken-developers', badge: { text: 'Preview', variant: 'caution' } },
       { label: 'Using Java? JOUST for Java', link: '/java/' },
     ],
@@ -38,7 +38,7 @@ export const SIDEBAR = [
     items: [
       { label: 'State and lifecycle', slug: 'contracts/state-and-lifecycle' },
       { label: 'Ctx, funds and payouts', slug: 'contracts/ctx-and-funds' },
-      { label: 'Authorization', slug: 'contracts/authorization' },
+      { label: 'Authorisation', slug: 'contracts/authorization' },
       { label: 'Time', slug: 'contracts/time' },
       { label: 'Require and errors', slug: 'contracts/require-and-errors' },
       { label: 'Params, invariants and events', slug: 'contracts/params-invariants-events' },

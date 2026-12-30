@@ -95,6 +95,7 @@ public class Counter {
 }`;
 
 // Get started: one block per path, each as it runs (the Aiken one from the next release on).
+// unreleased: the Aiken backend (create-joust --onchain aiken); the newest release refuses --onchain.
 export const START_NPM = `npm create joust@latest my-app
 cd my-app && npm install
 npm test     # offline: build, test

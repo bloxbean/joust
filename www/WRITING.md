@@ -71,7 +71,9 @@ Three readers, and the advanced reader each of them becomes:
   Not in the newest release: the Aiken backend (`--onchain aiken`, `onchain = 'aiken'`, `@julclang/joust-aiken`);
   `joust scenario`, `joust explore`, `joust visualize`, `joust abi diff --upgrade`, `joust test --coverage`, the
   playground's transitions and coverage view and `TransitionCoverage`; the smaller JuLC scripts (sizes measured on
-  `main`); the `withoutLovelace` fix. Check `git log v<newest release>..origin/main` when in doubt.
+  `main`); the `withoutLovelace` fix; the Gradle plugin's `-Pjoust.traces`; Gradle's `joust visualize` and
+  `joust scenario`; the template's `scenarios/` folder; `@julclang/state-client`'s `blake2b256Hex` export. Known bugs on
+  `main` carry `{/* known-issue: <name> */}` beside their one-sentence note, so all of them can be removed together. Check `git log v<newest release>..origin/main` when in doubt.
 - Numbers (script sizes, budgets, fees) only from the repository (examples/README.md tables, ADRs), with the
   context they were measured in.
 
@@ -112,8 +114,9 @@ Three readers, and the advanced reader each of them becomes:
 - **The Aiken backend** is a build option for `.jsc` contracts, not a language. Turn it on with
   `npm create joust@latest my-app -- --onchain aiken` or `"onchain": "aiken"` in `joust.config.json`, or in Gradle
   with `joust { onchain = 'aiken' }`. It needs the Aiken compiler at exactly the pinned version (`@aiken-lang/aiken`
-  as a dev dependency, which `create-joust` adds, or `aiken` on PATH). Java contracts always build with JuLC. The
-  playground and pages refuse an Aiken project. It is not in a release yet (see above).
+  as a dev dependency, which `create-joust` adds, or `aiken` on PATH). Java contracts always build with JuLC. Pages
+  and workers never compile: `joust dev` and `vite build` serve them an Aiken build. The npm playground refuses an
+  Aiken project; a Gradle project's playground runs it. It is not in a release yet (see above).
 - **Yaci DevKit** is the local network: `yaci-devkit up --enable-yaci-store` (Yaci Store's Blockfrost-compatible API
   on `:8080`, admin API on `:10000`, Yaci Viewer explorer on `:5173`).
 - **Preview** (public testnet) through Blockfrost: `BLOCKFROST_PREVIEW_PROJECT_ID` (never in a page; `joust dev` and

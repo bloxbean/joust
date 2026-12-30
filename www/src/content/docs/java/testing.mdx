@@ -310,8 +310,8 @@ The JOUST build adds two switches for these tests:
 
 - **`assertAccepted` fails:** the message lists each script, `ok` or `REJECTED`, with its CPU and memory, the
   traces and the error. `require` messages appear in the traces.
-- **Which generated check failed?** Build with traces: `-Pjoust.traces` with the Gradle plugin, or the processor
-  option `-Ajoust.traces=true`. Every failing check then traces its name (larger scripts; for debugging only). For
+- **Which generated check failed?** Build with traces: the processor option `-Ajoust.traces=true`, or, from the next
+  release, `-Pjoust.traces` with the Gradle plugin (see the note below). Every failing check then traces its name (larger scripts; for debugging only). For
   example:
 
   ```groovy
@@ -324,6 +324,13 @@ The JOUST build adds two switches for these tests:
 - **The JVM accepts, the validator refuses** (or the reverse) on the same input: that is a divergence between the two
   runs. Look for `byte[]` compared with `.equals`, or arithmetic outside `BigInteger`; see
   [the Java contract subset](/languages/java/). `.jsc` rules these out by construction.
+
+{/* unreleased: the Gradle plugin's -Pjoust.traces */}
+<Aside type="note" title="In the next release">
+The Gradle plugin's `-Pjoust.traces` property is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet. Until then, pass the processor option
+yourself: `tasks.named('compileJava') { options.compilerArgs += ['-Ajoust.traces=true'] }`.
+</Aside>
 
 <Aside type="tip">
 

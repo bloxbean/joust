@@ -3,7 +3,7 @@ title: Java off-chain runtime
 description: Use generated clients from Java - configure StateRuntime, deploy and call instances, read state and views, compose several calls in one transaction, and prepare transactions for browser wallets.
 ---
 
-import { Aside, LinkCard, Steps } from '@astrojs/starlight/components';
+import { Aside, LinkCard, Steps, CardGrid } from '@astrojs/starlight/components';
 
 `julc-state-runtime` is the off-chain half of JOUST for Java applications. The processor generates a typed
 `<Name>Client` per contract; the client fills in a call and the runtime does the rest: it finds the instance's state
@@ -249,7 +249,7 @@ the runtime builds the transaction **unsigned**, for the wallet to sign:
    (the wallet's `getChangeAddress()`). It fails closed: every key method throws.
 
 2. **Prepare.** Wrap the calls in `Compose` and call `prepare()` instead of `submit()`. The payer and every caller
-   must be `WalletAccount`s; a call that needs a key held by the server (a co-signer, an authorization) is refused.
+   must be `WalletAccount`s; a call that needs a key held by the server (a co-signer, an authorisation) is refused.
 
 3. **Sign in the wallet.** Give `prepared.cbor()` to the wallet's `signTx(cbor, true)`. It returns a witness set
    holding only its signatures.
@@ -322,12 +322,21 @@ or a page worker. See [Pages](/apps/pages/).
 - `log(...)` on the builder prints each submission and each retry.
 - `onBuilt(...)` sees every transaction the runtime builds, before it is submitted or returned.
 - `-Djoust.dumpTx=<dir>` writes each submitted transaction's CBOR to `<dir>/<txHash>.cbor`.
-- A contract built with `-Pjoust.traces` (the Gradle plugin; `-Ajoust.traces=true` to the processor directly) traces
-  the name of each failing validator check (larger scripts; debugging only).
+- A contract built with `-Ajoust.traces=true` (the processor option; from the next release, the Gradle plugin's
+  `-Pjoust.traces` sets it) traces the name of each failing validator check (larger scripts; debugging only).
+
+{/* unreleased: the Gradle plugin's -Pjoust.traces */}
+<Aside type="note" title="In the next release">
+The Gradle plugin's `-Pjoust.traces` property is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet. Until then, pass the processor option
+yourself: `tasks.named('compileJava') { options.compilerArgs += ['-Ajoust.traces=true'] }`.
+</Aside>
 
 ## Next steps
 
+<CardGrid>
 <LinkCard title="Java runtime API reference" description="Every public class and method, in tables." href="/reference/java-runtime-api/" />
 <LinkCard title="Wallets" description="CIP-30 wallets, prepared transactions and what a page must verify." href="/apps/wallets/" />
 <LinkCard title="Reads and composition" description="@Reads, Compose and migration in contracts." href="/contracts/reads-and-composition/" />
 <LinkCard title="Networks and chain providers" description="DevKit, preview and Blockfrost." href="/apps/networks-and-providers/" />
+</CardGrid>

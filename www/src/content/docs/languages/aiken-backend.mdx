@@ -111,11 +111,19 @@ joust {
 
 The plugin refuses any other value. It looks for the compiler in this order: `-Pjoust.aiken=<path>`, the
 `JOUST_AIKEN` environment variable, `aiken` on `PATH`, then aikup's `~/.aiken/bin/aiken`. It reads these only under
-`onchain = 'aiken'`, so a JuLC build does not depend on them. Install the compiler with either of:
+`onchain = 'aiken'`, so a JuLC build does not depend on them. Install the compiler with aikup, which puts it where the
+plugin looks:
 
 ```sh
 aikup install v1.1.23
+```
+
+An npm install of `@aiken-lang/aiken` is not on Gradle's search path, and its `node_modules/.bin/aiken` is a launcher
+script, not the compiler. To use it, name its binary explicitly (a relative path is taken from the project's directory):
+
+```sh
 npm i -D @aiken-lang/aiken@1.1.23
+./gradlew build -Pjoust.aiken=node_modules/@aiken-lang/aiken/node_modules/.bin_real/aiken
 ```
 
 A Java `@StateContract` in the same project keeps JuLC. The build notes where it kept the Aiken project
@@ -215,6 +223,10 @@ The backend builds every `.jsc` feature, with the exceptions below:
 
 Every contract in `examples/dsl` builds with it except Guarded (a `java:` import) and StdMath (`expMod`). A governor
 written as a plain Java validator (as an `authorized` contract may name) keeps JuLC.
+
+{/* known-issue: aiken-wasm-params */}
+On `main`, the npm toolchain's Aiken build stops with an internal error (`JSC0005`) on a contract that declares
+`params`, which the Gradle build builds: build such a contract with Gradle for Aiken until that is fixed.
 
 What it refuses, each at build time and naming the cause:
 

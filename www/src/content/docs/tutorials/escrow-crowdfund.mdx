@@ -162,7 +162,8 @@ ends and everything it holds goes to the winner.
 Copy `Escrow.jsc` and `Escrow.abi.json` into `contracts/app/`, as in the [vault tutorial](/tutorials/vault/#run-it):
 
 ```sh
-B=https://raw.githubusercontent.com/bloxbean/joust/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
+V=$(npx joust version | cut -d' ' -f2)   # your project's JOUST version: fetch the files of its tag
+B=https://raw.githubusercontent.com/bloxbean/joust/v$V/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
 curl -fsS -o contracts/app/Escrow.jsc $B/Escrow.jsc
 curl -fsS -o contracts/app/Escrow.abi.json $B/Escrow.abi.json
 ```
@@ -577,5 +578,5 @@ Java twins always build with JuLC.
 <LinkCard title="Token balances in a BigMap" href="/tutorials/token-merklemap/" description="An unbounded map with a 32-byte root." />
 <LinkCard title="Multisig treasury" href="/tutorials/multisig-treasury/" description="Quorums, governor scripts, invariants, events." />
 <LinkCard title="State and lifecycle" href="/contracts/state-and-lifecycle/" description="Maps, lists and size limits in detail." />
-<LinkCard title="Authorization" href="/contracts/authorization/" description="Every way to restrict a caller." />
+<LinkCard title="Authorisation" href="/contracts/authorization/" description="Every way to restrict a caller." />
 </CardGrid>

@@ -202,6 +202,14 @@ builtins.
 | `Assets.isEmpty(v)` | Whether `v` holds nothing |
 | `Assets.covers(a, b)` | Whether `a` holds at least `b` of every entry (both non-negative) |
 
+{/* unreleased: the withoutLovelace fix */}
+<Aside type="note" title="In the next release">
+A fix to `withoutLovelace` is on `main` and comes with the next JOUST release. In the newest
+[release](https://github.com/bloxbean/joust/releases), the JVM and the `.jsc` interpreters drop the whole empty
+policy, so a value holding a token with a non-empty name under the empty policy loses that token off chain, while the
+validator keeps it. On `main` they remove only the lovelace entry, as the validator does.
+</Aside>
+
 The JVM also has `Assets.check(v, what)`, which the runtime and the harness run on every value a method returns, so a
 JVM test never passes on a value the chain would reject.
 
@@ -469,7 +477,8 @@ like the examples' `wallet(key)` in Java. Payouts go to enterprise addresses alr
 </Aside>
 
 - **A send with no datum to a script address locks its funds.** The runtime warns.
-- **Debugging a refusal:** build with traces (`npx joust build --traces`, or `-Pjoust.traces` in Gradle) so every
+- **Debugging a refusal:** build with traces (`npx joust build --traces`; in Gradle, the processor option `-Ajoust.traces=true`, or `-Pjoust.traces` from the
+  next release, as [Require and errors](/contracts/require-and-errors/) shows) so every
   failing check traces its name.
 
 Java only (the `.jsc` lowering handles these for you):

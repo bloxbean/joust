@@ -33,10 +33,10 @@ the [.jsc reference](/languages/jsc-reference/) has the full grammar.
 | [`@Action`](#action) | method | none | Lifecycle | `action name(...)` |
 | [`@Destroy`](#destroy) | method | none | Lifecycle | `destroy name(...)` |
 | [`@View`](#view) | method | none | Lifecycle | `view name(...): T = expr` |
-| [`@SignedBy`](#signedby) | method | `value` | Authorization | `only field` |
-| [`@OnlyOwner`](#onlyowner) | method | none | Authorization | `only owner` (a `Key` field named `owner`) |
-| [`@Quorum`](#quorum) | method | `keys`, `threshold` | Authorization | `quorum council quorum` (keys, then threshold; each a field or `params.f`) |
-| [`@AuthorizedBy`](#authorizedby) | method | `value` | Authorization | `authorized guardian` or `authorized params.guardian` |
+| [`@SignedBy`](#signedby) | method | `value` | Authorisation | `only field` |
+| [`@OnlyOwner`](#onlyowner) | method | none | Authorisation | `only owner` (a `Key` field named `owner`) |
+| [`@Quorum`](#quorum) | method | `keys`, `threshold` | Authorisation | `quorum council quorum` (keys, then threshold; each a field or `params.f`) |
+| [`@AuthorizedBy`](#authorizedby) | method | `value` | Authorisation | `authorized guardian` or `authorized params.guardian` |
 | [`@ValidAfter`](#validafter) | method | `value` | Time | `after unlockAt` |
 | [`@ValidBefore`](#validbefore) | method | `value` | Time | `before deadline` |
 | [`@Payable`](#payable) | method | none | Funds | `payable` |
@@ -266,7 +266,7 @@ public record Spent(State state, JulcList<Payout> payouts, JulcList<Event> event
 
 In `.jsc`: there are no result records. A method returns its next state and states its effects as statements: `pay(key, amount)`, `send(address, value)` (a datum record as a third argument), `deposit(target, value, memo)`, `mint(name, n)`, `burn(name, n)`, `accept(value)` and `emit(Event { ... })`.
 
-## Authorization
+## Authorisation
 
 ### @SignedBy
 
@@ -350,7 +350,7 @@ public static Changed freeze(State s, boolean frozen) {
 
 In `.jsc`: `action freeze(on: Bool) authorized params.guardian` (`examples/dsl/.../Treasury.jsc`). The governor script itself stays a Java (JuLC) validator.
 
-Guide: [Authorization](/contracts/authorization/). Tutorial: [Multisig treasury](/tutorials/multisig-treasury/).
+Guide: [Authorisation](/contracts/authorization/). Tutorial: [Multisig treasury](/tutorials/multisig-treasury/).
 
 ## Time
 

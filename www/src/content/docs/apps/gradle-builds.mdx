@@ -3,7 +3,7 @@ title: Gradle builds
 description: What the org.julclang.joust Gradle plugin adds, the build files joust new writes, how to set a build up by hand, and how to build against a JOUST checkout.
 ---
 
-import { Aside, FileTree, LinkCard, Tabs, TabItem } from '@astrojs/starlight/components';
+import { Aside, FileTree, LinkCard, Tabs, TabItem, CardGrid } from '@astrojs/starlight/components';
 
 A JOUST project for a Java app is an ordinary Gradle build. Its contracts can be `.jsc` (in `src/main/jsc/`) or Java
 (in `src/main/java/`), and the app that calls them is Java. The native `joust new` writes one that applies the Gradle
@@ -113,8 +113,8 @@ You rarely run `joustHostSpec` yourself: `joust playground` runs it. [The dev ho
 records and how a tool starts the host from it.
 
 In a Gradle build, the native `joust`'s `joust build`, `joust test` and `joust run` run `./gradlew build`, `test` and
-`run` (a subproject's directory selects the subproject), and `joust playground`, `visualize` and `scenario` work over
-the build; [Projects and the joust CLI](/apps/cli-and-projects/#a-gradle-project) has the details.
+`run` (a subproject's directory selects the subproject), and `joust playground` works over the build (`visualize` and
+`scenario` too, from the next release); [Projects and the joust CLI](/apps/cli-and-projects/#a-gradle-project) has the details.
 
 ## The plugin's switches
 
@@ -132,6 +132,13 @@ joust {
 | `-Pjoust.aiken=<path>` | | the Aiken compiler, under `onchain = 'aiken'` ([below](#the-aiken-backend)) |
 | `-Pjoust.traces` | off | each failing validator check traces its name, under either backend (larger scripts; debugging only) |
 | `-Pjoust.javaLibraries=experimental` | off | allows `joustLibrary` dependencies ([below](#java-libraries-for-jsc)) |
+
+{/* unreleased: the Gradle plugin's -Pjoust.traces */}
+<Aside type="note" title="In the next release">
+The Gradle plugin's `-Pjoust.traces` property is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet. Until then, pass the processor option
+yourself: `tasks.named('compileJava') { options.compilerArgs += ['-Ajoust.traces=true'] }`.
+</Aside>
 
 ### The Aiken backend
 
@@ -326,5 +333,7 @@ More in [Troubleshooting](/reference/troubleshooting/).
 
 ## Next steps
 
+<CardGrid>
 <LinkCard title="The Java off-chain runtime" description="StateRuntime options, clients, Compose and wallets." href="/apps/java-runtime/" />
 <LinkCard title="Examples" description="Every example contract, and how to run them from a JOUST checkout." href="/reference/examples/" />
+</CardGrid>

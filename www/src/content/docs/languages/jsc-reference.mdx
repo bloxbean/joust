@@ -103,7 +103,9 @@ Members may come in any order. A block's last expression is its value; a stateme
 | `assetSlots` | Native assets the state UTxO's deposit is sized for; 0 to 64 | `4` when a method moves native assets, else `0` | `int assetSlots()` |
 | `stakeSelf` | A flag, written without a value (`JSC1301`). The state's address is staked to the contract's own script, so its funds earn rewards; needs a `withdraw` and a `certify` handler (`JSC1302`) | off | `boolean stakeSelf() = true` |
 
-Values are non-negative integer literals (`ada` allowed); anything else is `JSC0402` or `JSC0403`.
+Values are non-negative integer literals (`ada` allowed). A value that is not a non-negative integer literal (a negative number
+included) is `JSC0120`, a value out of range (too large, or `assetSlots` over 64) is `JSC0402`, and an unknown option
+is `JSC0403`.
 
 ## Types and their encodings
 
@@ -172,7 +174,7 @@ View parameters are not checked: a view runs off chain on your own inputs.
 | `state { … }` | at least one field (`JSC0303`) | `public record State(...)`, components in order |
 | `init(params) [payable] { … }` | returns the first state (`JSC0410`); only `payable` (`JSC0405`); cannot pay (`JSC0404`) | `@Init public static State init(params[, Ctx ctx])` |
 | `action name(params) mods { … }` | returns the next state (`JSC0410`) | `@Action public static State name(State s__, params[, Ctx ctx])`, or a record of the state and its payouts when it pays |
-| `destroy name(params) mods { … }` | no result (`JSC0411`); must pay at least once (`JSC0409`); cannot be `payable` (`JSC0406`) | `@Destroy public static JulcList<Payout> name(State s__, params, Ctx ctx)` |
+| `destroy name(params) mods { … }` | no result (`JSC0411`); cannot be `payable` (`JSC0406`). An ordinary destroy moves value out at least once, with `pay`, `send`, `mint`, `burn` or `deposit` (`JSC0409`). A migrating destroy (`migrates to f`) is the exception: it has no effects at all (`JSC1332`), and needs `only`, `quorum` or `authorized` (`JSC1333`) | `@Destroy public static JulcList<Payout> name(State s__, params, Ctx ctx)` |
 | `view name(params): T = expr` | no transaction built-ins (`JSC0415`), no `pay` | `@View public static T name(State s__, params)` |
 | `fn name(params): T = expr` | pure: no state, no built-ins, no `pay` | a `static` method of the contract class |
 | `params { … }` | once (`JSC0431`), at least one field (`JSC0432`); read as `params.f` in methods, views and invariants, never in a `fn` (`JSC0433`) | `@Params public record Config(...)` |
@@ -252,7 +254,7 @@ cannot be one already taken, live or retired. A keyed type's methods are an owne
 - **The key is fixed** for the object's life (`JSC1248`): an action returns `{ ...state, … }` without it, or with it
   unchanged. To change a key, retire or remove the object and insert another.
 - **`signed`**: the key is a 28-byte key hash that signs the insert, so nobody can take someone else's key. Without it,
-  an initializer that does not take the key from `caller` warns (`JSC9011`: anyone may take a free key first).
+  an initialiser that does not take the key from `caller` warns (`JSC9011`: anyone may take a free key first).
 - **Exits.** `retire` keeps the node, retired, with its key for good: the owner leaves with all but the deposit, and needs
   no neighbour, so this is the escape hatch every keyed type has (`JSC1245`). An owned destroy without `retire` removes
   the node and frees its key; it needs its predecessor, which anyone can delay, so it is never the escape hatch.

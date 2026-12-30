@@ -140,7 +140,7 @@ Users lock intents, an owner may cancel theirs, and anyone batches the rest:
 <Tabs syncKey="client">
 <TabItem label="JavaScript">
 
-```js title="js/joust-runtime/test/examples.test.js (Pool)"
+```js title="js/joust-runtime/test/examples.test.js (Pool, adapted)"
 const p = pool.at((await pool.deploy(admin, { price: 10n * ADA, step: ADA })).instance);
 const d0 = (await p.intent(u0, 'donate', {}, { lovelace: 5n * ADA })).intent;
 const d1 = (await p.intent(u1, 'donate', {}, { lovelace: 6n * ADA })).intent;
@@ -161,7 +161,7 @@ them on `pool.contract.at(id)`, as above.
 </TabItem>
 <TabItem label="Java">
 
-```java title="examples/pool/src/test/java/org/julclang/state/examples/pool/PoolDevnetTest.java"
+```java title="examples/pool/src/test/java/org/julclang/state/examples/pool/PoolDevnetTest.java (adapted)"
 var pool = PoolClient.deploy(runtime, admin, ada(10), ada(1));
 Instant later = Instant.now().plus(Duration.ofMinutes(30));
 
@@ -176,7 +176,7 @@ var result = pool.batch(batcher, 8);            // anyone can batch
 System.out.println(result.applied().size() + " applied, skipped " + result.skipped());
 ```
 
-`pool.pendingIntents()` lists what is waiting; `pool.intent(id)` reconnects to one. An `IntentHandle` has
+The test locks six intents concurrently; this adaptation shows three of them, one after another. `pool.pendingIntents()` lists what is waiting; `pool.intent(id)` reconnects to one. An `IntentHandle` has
 `isPending()`, `data()` and `cancel(owner)`.
 
 </TabItem>
@@ -251,7 +251,7 @@ The batcher pays the fee and signs nothing on the owners' behalf. There is no ba
   - BigMap (MerkleMap) state (`JSC0419`);
   - native assets: `funds`, sends, mints (`JSC0424`);
   - keyed types in the same contract;
-  - in the batched action itself: params or reads (`JSC0437`), `quorum` or `authorized` (`JSC0417`), events
+  - in the batched action itself: params (`JSC0437`) or reads (`JSC0443`), `quorum` or `authorized` (`JSC0417`), events
     (`JSC0425`), `receives` and `admits`;
   - invariants (`JSC0436`), and a quorum over state fields anywhere in the contract (`JSC0440`), because the states
     a batch passes through are not checked. A quorum over params may be combined with batched actions.

@@ -323,7 +323,8 @@ const { instance, txHash } = await vault.deploy(wallet, { unlockAt }, { lovelace
 const id = instance.id;                          // hex thread-token name
 
 const again = vault.at(id);                      // reconnect later, from anywhere
-const { state, lovelace } = await again.read();  // null once destroyed
+const current = await again.read();              // null once destroyed
+if (current) console.log(current.state, current.lovelace);
 ```
 
 </TabItem>
@@ -526,7 +527,7 @@ The checks for the transaction facts, payouts, authorisation and time are on the
 
 <CardGrid>
 <LinkCard title="Ctx, funds and payouts" href="/contracts/ctx-and-funds/" description="Receive lovelace, pay it out, and close an instance." />
-<LinkCard title="Authorization" href="/contracts/authorization/" description="Decide who may call each method." />
+<LinkCard title="Authorisation" href="/contracts/authorization/" description="Decide who may call each method." />
 <LinkCard title="Vault tutorial" href="/tutorials/vault/" description="A contract that holds funds, end to end." />
 <LinkCard title="BigMaps (MerkleMaps)" href="/contracts/merklemaps/" description="Maps with any number of entries." />
 </CardGrid>

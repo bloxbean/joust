@@ -26,14 +26,18 @@ preview: a later JOUST may compile the same file to a different script hash, and
 
 ## Prerequisites
 
-- **Node 22 or newer.** It is all you need until you run on a chain. The engines need Wasm exception references, which
-  the runtime switches on itself on Node 22.
+- **Node 22 or newer.** It is all you need until you run on a chain. The npm path is tested on Linux and macOS;
+  Windows is not tested yet.
 - **Yaci DevKit**, from the [Run it on DevKit](#run-it-on-devkit) step on: a private Cardano network on your machine,
   so nothing costs real money. Install it once with `npm install -g @bloxbean/yaci-devkit`, then start it in a
   terminal of its own with `yaci-devkit up --enable-yaci-store` and leave it running.
 
 [Install JOUST](/start/install/) covers both. The JOUST npm packages come from npmjs.org: `npm create joust@latest`
 installs what it needs, at versions that follow JOUST's [releases](https://github.com/bloxbean/joust/releases).
+
+What to expect: the first `npm install` fetches about 240 packages, about 160 MB in `node_modules` (most of it the
+toolchain and runtime engines), in about half a minute with an empty npm cache. After that a build takes a few
+seconds, and `npm test` a few more.
 
 ## Create and test it, offline
 
@@ -42,7 +46,7 @@ installs what it needs, at versions that follow JOUST's [releases](https://githu
 1. **Create the project.**
 
    <Tabs>
-   <TabItem label="npm">
+   <TabItem label="npm create">
 
    ```sh
    npm create joust@latest my-app
@@ -66,27 +70,8 @@ installs what it needs, at versions that follow JOUST's [releases](https://githu
 
    `create-joust` writes a `Counter` contract in `.jsc` (`contracts/app/Counter.jsc`), an offline test and a Node script
    that calls the contract (`index.js`), and names the package after the folder. It refuses a folder that is not
-   empty. Three options change what it writes (after `--`, as `npm create` passes them on):
-
-   | Option | Values |
-   |---|---|
-   | `--template` | `node` (the default): `index.js`; `web`: a browser page instead ([below](#a-browser-page)) |
-   | `--lang` | `jsc` (the default) or `java`: the same counter in Java, `contracts/app/Counter.java` |
-   | `--onchain` | `julc` (the default): JuLC compiles the validator; `aiken`: the validator is generated in Aiken, for `.jsc` contracts only |
-
-   ```sh
-   npm create joust@latest my-app -- --lang java      # the contract in Java, built in Node: still no JDK
-   ```
-
-   {/* unreleased: the Aiken backend (create-joust --onchain) */}
-   <Aside type="note" title="In the next release">
-   The Aiken backend (`--onchain aiken`) is on `main` and comes with the next JOUST release; the newest
-   [release](https://github.com/bloxbean/joust/releases) does not have it yet.
-   </Aside>
-
-   `npm create joust@latest my-app -- --onchain aiken` makes the same project with its validator generated in Aiken
-   and compiled by a pinned Aiken compiler. Its build, its offline test and its DevKit run work as on this page; the
-   playground refuses it. See [For Aiken developers](/start/for-aiken-developers/).
+   empty. Its options (a page instead of a script, the contract in Java, the Aiken backend) are
+   [below](#other-kinds-of-project).
 
 2. **Read the contract.** This is `contracts/app/Counter.jsc`, without its comments:
 
@@ -300,7 +285,8 @@ const counter = new Counter(rt.options('app.Counter'));
 const { instance } = await counter.deploy(wallet, {});        // init: a new counter, owned by this wallet
 await instance.increment(wallet, { by: 5n });                 // anyone may call it
 console.log((await instance.state()).count);                  // read from the chain
-await instance.increment(wallet, { by: 0n });                 // throws: increment must be positive
+await instance.increment(wallet, { by: 0n })                  // refused: increment must be positive
+  .catch((e) => console.log('refused', e.message));
 await instance.close(wallet);                                 // owner only; the deposit goes back to the owner
 ```
 
@@ -314,8 +300,33 @@ The same calls as a test, on DevKit, after `npm run build` and `npm run deploy`:
 node --test 'test/devkit/*.test.js'
 ```
 
+## Other kinds of project
+
+Three options of `npm create joust` change what it writes (after `--`, as `npm create` passes them on):
+
+| Option | Values |
+|---|---|
+| `--template` | `node` (the default): `index.js`; `web`: a browser page instead ([below](#a-browser-page)) |
+| `--lang` | `jsc` (the default) or `java`: the same counter in Java, `contracts/app/Counter.java` |
+| `--onchain` | `julc` (the default): JuLC compiles the validator; `aiken`: the validator is generated in Aiken, for `.jsc` contracts only |
+
+```sh
+npm create joust@latest my-app -- --lang java      # the contract in Java, built in Node: still no JDK
+```
+
+{/* unreleased: the Aiken backend (create-joust --onchain) */}
+<Aside type="note" title="In the next release">
+The Aiken backend (`--onchain aiken`) is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet, and refuses `--onchain`.
+</Aside>
+
+`npm create joust@latest my-app -- --onchain aiken` makes the same project with its validator generated in Aiken
+and compiled by a pinned Aiken compiler. Its build, its offline test and its DevKit run work as on this page; the
+npm playground refuses it. See [For Aiken developers](/start/for-aiken-developers/).
+
 ## The project
 
+{/* unreleased: the template's scenarios/ folder */}
 <FileTree>
 
 - contracts/
@@ -323,6 +334,8 @@ node --test 'test/devkit/*.test.js'
     - Counter.jsc the contract (Counter.java with --lang java)
     - Counter.abi.json its ABI manifest (.jsc only)
 - index.js the app: deploys a counter and calls it
+- scenarios/
+  - counter.json a playground scenario, replayed by `joust scenario` (next release)
 - test/
   - counter.test.js the offline test
   - devkit/
@@ -335,12 +348,16 @@ node --test 'test/devkit/*.test.js'
     - Counter.json the description
     - Counter.plutus the compiled validator (CBOR hex)
     - contracts.json what the runtime engine needs
+    - validators.json the plain JuLC validators (governors) in contracts/, if any
     - deployments.devkit.json what joust deploy published
     - joust.lock.json the versions that built it
 - joust.config.json contracts, output and networks
 - package.json
 
 </FileTree>
+
+`scenarios/` is in the template on `main` and comes with the next JOUST release, with `joust scenario`; a project made
+with the newest [release](https://github.com/bloxbean/joust/releases) has no such folder.
 
 `joust build` lowers each `.jsc` contract to a Java contract and compiles that ([.jsc](/languages/jsc/)); the
 generated Java is in `build/joust/generated/`, for you to read. A Java contract under `contracts/` is compiled the same
@@ -373,6 +390,7 @@ npm install
   - index.html the Counter page
   - main.js the page's code: wallet, review dialog, calls
   - engine.worker.js the runtime engine, in a Web Worker
+- scenarios/ a playground scenario (next release)
 - test/
   - counter.test.js the offline test
   - devkit/ the DevKit test

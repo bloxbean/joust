@@ -119,7 +119,7 @@ Compare `byte[]` with `ByteStringLib.equals`, never `==` or `.equals`.
 </TabItem>
 </Tabs>
 
-For checks that only compare the caller with a state field, the modifiers on [Authorization](/contracts/authorization/)
+For checks that only compare the caller with a state field, the modifiers on [Authorisation](/contracts/authorization/)
 (`only owner`, `@OnlyOwner`) are shorter and are checked before your code runs.
 
 ## Taking lovelace in: `payable`
@@ -220,7 +220,7 @@ pays nothing, and a negative one fails the call. `pay` is a statement, allowed i
 ```
 
 A method that can reach a `pay` in any branch must say who may call it: `only <key field>`, or `open` if anyone may.
-Otherwise it does not compile (`JSC0408`). See [Authorization](/contracts/authorization/).
+Otherwise it does not compile (`JSC0408`). See [Authorisation](/contracts/authorization/).
 
 </TabItem>
 <TabItem label="Java">
@@ -317,7 +317,9 @@ UTxO including the deposit:
   }
 ```
 
-A destroy that never pays does not compile (`JSC0409`), and one that never reads `balance` warns (`JSC9001`).
+A destroy that moves no value out (no `pay`, `send`, `mint`, `burn` or `deposit`) does not compile (`JSC0409`), and
+one that never reads `balance` warns (`JSC9001`). A migrating destroy is the exception: it has no effects
+([Upgrades](/contracts/upgrades/)).
 
 </TabItem>
 <TabItem label="Java">
@@ -424,7 +426,7 @@ That is covered in [Deposits](/contracts/deposits/).
 ## Next steps
 
 <CardGrid>
-<LinkCard title="Authorization" href="/contracts/authorization/" description="Signers, quorums and governor scripts." />
+<LinkCard title="Authorisation" href="/contracts/authorization/" description="Signers, quorums and governor scripts." />
 <LinkCard title="Time" href="/contracts/time/" description="Deadlines with validity intervals." />
 <LinkCard title="Vault tutorial" href="/tutorials/vault/" description="Payable deposits, a time-locked withdraw and close." />
 <LinkCard title="Native assets, mints and sends" href="/contracts/assets-mints-sends/" description="Funds, accept, send and mint." />

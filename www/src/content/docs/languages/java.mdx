@@ -3,7 +3,7 @@ title: The Java contract subset
 description: The Java subset JOUST contracts are written in - types, numbers, byte[] equality, records and sealed interfaces, loops, maps, library code - and the checks that enforce it.
 ---
 
-import { Aside, LinkCard } from '@astrojs/starlight/components';
+import { Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
 This page is for contracts written in Java ([JOUST for Java](/java/)). JOUST's default contract language is
 [`.jsc`](/languages/jsc/), which lowers to this subset for you and needs no JDK; a Java contract and a `.jsc` contract
@@ -252,7 +252,9 @@ These pass the compile-time checks and still diverge; avoid them:
 
 ## Next steps
 
+<CardGrid>
 <LinkCard title="Require and errors" description="How rules fail on the JVM and on chain." href="/contracts/require-and-errors/" />
 <LinkCard title="State and lifecycle" description="Method shapes and what each annotation generates." href="/contracts/state-and-lifecycle/" />
 <LinkCard title="Testing with StateHarness" description="Catch disagreements the compilers cannot." href="/java/testing/" />
 <LinkCard title="The .jsc language" description="JOUST's default language, which lowers to this subset for you." href="/languages/jsc/" />
+</CardGrid>

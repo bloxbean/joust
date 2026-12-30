@@ -125,8 +125,8 @@ right after the state, and `@Reads` parameters right after it.
 - **The source is pinned in params.** Params are applied to the script at deploy, so the trusted contract and
   instance are fixed then. A state field could be changed by an action; a param cannot. See
   [Params, invariants and events](/contracts/params-invariants-events/).
-- **Where reads are allowed:** in an action or a destroy (`JSC0443`); not in a creation, a move, an `admits` action
-  or a batched action (`JSC0437`).
+- **Where reads are allowed:** in an action or a destroy. Not in a creation, an owned method, a view, a `fn` or a
+  batched action (`JSC0443`), a move (`JSC1205`) or an `admits` action (`JSC1212`).
 - **Not yet:** reading a contract that keeps BigMap (MerkleMap) state (`JSC0451`): a reference input has no proof
   path for map reads.
 - **`.jsc` reads `.jsc`.** A `.jsc` contract can `import contract` only another `.jsc` contract (`JSC0741`), and not

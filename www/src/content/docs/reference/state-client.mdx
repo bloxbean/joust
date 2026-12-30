@@ -27,7 +27,7 @@ Functions that once took cardano-serialization-lib (`CSL`) as their first argume
 
 | Export | Signature | Description |
 |---|---|---|
-| `JoustContract` | `new JoustContract({ description, deployment, service, chain, onReview?, limits?, requirePlan?, retryStore? })` | a contract: builds calls from its description, verifies, reviews, signs, submits. The constructor refuses a description and a deployment that are not one build (`deploymentProblems`, below) |
+| `JoustContract` | `new JoustContract({ description, deployment, service, chain, onReview?, limits?, requirePlan?, retryStore? })` | a contract: builds calls from its description, verifies, reviews, signs, submits. The constructor runs `deploymentProblems` (below): it refuses a malformed Aiken entry, and an Aiken description without params whose deployment's policy is not its `scriptHash`. It checks nothing for a JuLC description or a contract with params |
 | `JoustInstance` | `contract.at(id)` | one instance of a contract |
 | `JoustObject` | `instance.object(id)` | one owned object of an instance |
 | `JoustKeyedList` | `instance.keyed(type)` | one keyed type's list in an instance |
@@ -120,9 +120,16 @@ Guide: [Keyed objects in JavaScript](/apps/keyed-objects-js/).
 | `ogmiosProvider` | `ogmiosProvider(url, { fetchImpl? })` | a chain provider over Ogmios v6 (JSON-RPC over HTTP); also `rpc(method, params)` |
 | `ogmiosParams` | `ogmiosParams(params, epoch)` | Ogmios' protocol parameters as Blockfrost's object |
 | `plutusScriptHash` | `plutusScriptHash(cborHex, version = 3)` | a Plutus script's hash from its CBOR and language |
-| `blake2b256Hex` | `blake2b256Hex(hex)` | blake2b-256 of the bytes, as hex (the program manifest's script digest) |
+| `blake2b256Hex` | `blake2b256Hex(hex)` | blake2b-256 of the bytes, as hex (the program manifest's script digest). Next release; `index.d.ts` does not declare it yet |
 | `chainOf` | `chainOf(provider)` | the chain view the verifier reads |
 | `blockfrostChain` | `blockfrostChain(baseUrl, { projectId?, fetchImpl? })` | `chainOf(blockfrostProvider(...))` |
+
+{/* unreleased: the blake2b256Hex export */}
+<Aside type="note" title="In the next release">
+The `blake2b256Hex` export is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not export it. On `main`, `index.d.ts` does not declare it
+yet, so TypeScript reports it as missing.
+</Aside>
 
 The provider interface is in [Networks and chain providers](/apps/networks-and-providers/#chain-providers).
 
@@ -204,9 +211,12 @@ Plans and helpers the verifiers use:
 ### Builds and on-chain backends
 
 A description built with the Aiken backend carries `x-joust.onchain = { backend: "aiken", scriptHash }`, the hash of
-its unapplied script. These checks pair a description with the script or deployment it is used with, so a page never
-verifies or signs against a description from another build. `JoustContract` and `verifyPrepared` run
-`deploymentProblems` first.
+its unapplied script. These checks pair a description with the script or deployment it is used with. `JoustContract` and
+`verifyPrepared` run `deploymentProblems` first, and its scope is narrow: it refuses a malformed Aiken entry, and an
+Aiken description without params whose deployment's policy is not its `scriptHash`. For a JuLC description, and for a
+contract with params (whose policy is the applied script's hash, which the description does not give), it finds no
+problem, so it does not prove that a description and a deployment come from one build. Keep a page's description and
+deployment from the same build output.
 
 {/* unreleased: onchainOf, checkScriptPairing, deploymentProblems (aiken backend) */}
 <Aside type="note" title="In the next release">

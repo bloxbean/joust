@@ -3,7 +3,7 @@ title: "Quick start: Java & Gradle"
 description: Create a JOUST project with joust new, check its JOUST version, then build, test and run its Counter contract (Java or .jsc) on Yaci DevKit.
 ---
 
-import { Aside, FileTree, LinkCard, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+import { Aside, FileTree, LinkCard, Steps, Tabs, TabItem, CardGrid } from '@astrojs/starlight/components';
 
 This page takes you from the native `joust` command to a contract running on a local Cardano network, with JDK 25 and
 Gradle. You create a project with `joust new`, build and test it, and run it on Yaci DevKit. Then you look at each
@@ -502,7 +502,9 @@ More in [Troubleshooting](/reference/troubleshooting/).
 
 ## Next steps
 
+<CardGrid>
 <LinkCard title="Your first contract" description="Every line of the counter, and how a call becomes a transaction." href="/start/first-contract/" />
 <LinkCard title="Java off-chain runtime" description="StateRuntime options, clients, Compose and wallets." href="/apps/java-runtime/" />
 <LinkCard title="Testing with StateHarness" description="JVM tests, the harness, the attack suite and DevKit tests." href="/java/testing/" />
 <LinkCard title="Vault tutorial" description="Deposits, time locks and payouts." href="/tutorials/vault/" />
+</CardGrid>
