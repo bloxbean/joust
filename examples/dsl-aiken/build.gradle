@@ -277,6 +277,8 @@ tasks.named('test', Test) {
     if (findProperty('aikenMutantFilter')) systemProperty 'joust.aiken.mutantFilter', findProperty('aikenMutantFilter').toString()
     // Debugging only (-PaikenInventory=<file>): writes the mutant inventory (kind, id, file, contracts) and runs none.
     if (findProperty('aikenInventory')) systemProperty 'joust.aiken.inventory', findProperty('aikenInventory').toString()
+    // The four-way legs' child JVMs (AikenLegRun.JVMS: half the cores, at most 8, unless set): -PaikenLegJvms=<n>.
+    if (findProperty('aikenLegJvms')) systemProperty 'joust.aiken.leg.jvms', findProperty('aikenLegJvms').toString()
     testLogging { showStandardStreams = true }
 }
 

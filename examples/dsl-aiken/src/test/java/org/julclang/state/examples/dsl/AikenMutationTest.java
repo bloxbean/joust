@@ -568,6 +568,7 @@ class AikenMutationTest {
         Map<String, String> baselineSilent = !IDENTITY ? Map.of()
                 : build(cc, new Mutant(Kind.SUPPORT, "baseline", "lib/joust/instance.ak", null, List.copyOf(all), null, Map.of()), "silent");
         if (IDENTITY) for (String c : all) System.out.println(unmutatedLine(c, baselineScripts, baselineSilent));
+        long t0 = System.nanoTime();
         var pool = Executors.newFixedThreadPool(PARALLEL);
         var results = new ArrayList<Future<Object[]>>();   // {by (or null), broken notes, order notes}, or a build failure
         PrintStream out = System.out;
@@ -634,7 +635,12 @@ class AikenMutationTest {
                 rows.add(r);
                 if (r[0] != STILLBORN && r[0] != IDENTICAL && r[3] != null) batch.add((String) r[3]);
             }
+            long t1 = System.nanoTime();
             Map<String, Object[]> legResults = batch.isEmpty() ? Map.of() : AikenLegRun.run(batch, broken);
+            long t2 = System.nanoTime();
+            // Timing only (not parsed by check-aiken-parity.py): where a mutation run's wall-clock time goes.
+            System.err.printf("[aiken timing] builds and in-process scenarios: %d s (%d threads); four-way legs: %d s (%d JVMs, %d mutants)%n",
+                    (t1 - t0) / 1_000_000_000L, PARALLEL, (t2 - t1) / 1_000_000_000L, Math.min(AikenLegRun.JVMS, Math.max(1, batch.size())), batch.size());
             if (!batch.isEmpty()) {
                 var line = new StringBuilder("[aiken mutants] four-way scenarios (toolchain), unmutated: ");
                 AikenLegRun.BASELINE.forEach((c, t) -> line.append(c).append(' ').append(t[0]).append(" tests/").append(t[1]).append(" evaluations; "));
@@ -710,6 +716,7 @@ class AikenMutationTest {
             // Boundary kills (#226 F21: "a check redundant on every arm needs a boundary vector"): a support-library mutant
             // no scenario kills is run against the support library's own unit tests; one failing is a kill, reported apart.
             var boundaryKilled = new java.util.HashSet<String>();
+            long t3 = System.nanoTime();
             var supportSurvivors = mutants.stream().filter(m -> m.kind() == Kind.SUPPORT && survivors.contains(m.id())).toList();
             if (!supportSurvivors.isEmpty()) {
                 var baselineCheck = unitTests(cc, Map.of(), null);
@@ -799,6 +806,7 @@ class AikenMutationTest {
                     + " contexts skipped in the mutant runs (C338: no rule-8 base; never a broken run)");
             MUTANT_UNTRANSLATED.forEach(s -> System.out.println("[aiken mutants]   untranslated " + s));
             broken.forEach(s -> System.out.println("[aiken mutants]   BROKEN RUN: " + s));
+            System.err.printf("[aiken timing] after the four-way legs: %d s%n", (System.nanoTime() - t3) / 1_000_000_000L);
             assertEquals(List.of(), stillborn, "every mutant compiles");
             assertEquals(List.of(), broken, "mutant runs that failed without a verdict difference, or evaluated nothing");
             assertEquals(List.of(), unexplained, "surviving mutants (no scenario refuses what the mutant accepts)");

@@ -29,7 +29,7 @@ final class AikenLegRun {
     static final java.util.concurrent.atomic.AtomicLong DEADLINE = new java.util.concurrent.atomic.AtomicLong(
             System.nanoTime() + TimeUnit.MINUTES.toNanos(AikenMutationTest.TEST_MINUTES - 5));
 
-    static final int JVMS = Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors() / 2));
+    static final int JVMS = Integer.getInteger("joust.aiken.leg.jvms", Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors() / 2)));
     /** Per contract: its four-way tests and the evaluations of their unmutated run (the first JVM's baseline). */
     static final Map<String, int[]> BASELINE = new TreeMap<>();
 
