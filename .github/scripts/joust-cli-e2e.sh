@@ -8,7 +8,8 @@
 # js/joust/engine and js/state-client's dependencies installed (as the engines job does); network access to the npm
 # registry (step 4 uses the published create-joust@$CREATE_JOUST_VERSION).
 #   3. joust new -t gradle (java, jsc) with --joust-repository; ./gradlew build; the resolved JOUST jars are the staged
-#      ones; the two descriptions are equal (I7, I8);
+#      ones; the two descriptions are equal (I7, I8); .jsc is the default; with JOUST_AIKEN (the pinned compiler; required
+#      under JOUST_REQUIRE_AIKEN), joust new --onchain aiken builds its validator with Aiken (ADR-0026);
 #   4. npm isolation (I12) from a hostile working directory and a hostile TMPDIR ancestor, with three controls;
 #   5. an npm project from this commit's create-joust: the native joust build delegates (root and subdirectory, I2) and
 #      gives the Gradle description (I8); informational commands run nothing (I4); unsupported commands explain (I11).
@@ -80,6 +81,22 @@ GRADLE_DESC="$W/g-java/build/classes/java/main/META-INF/joust/app.Counter.json"
 cmp "$GRADLE_DESC" "$W/g-jsc/build/classes/java/main/META-INF/joust/app.Counter.json" \
   || fail "the java and jsc Gradle projects give different descriptions"
 echo "java and jsc: the same description"
+"$B" new "$W/g-default" --joust-repository "file://$STAGING" > /dev/null
+test -f "$W/g-default/src/main/jsc/app/Counter.jsc" || fail "joust new without -l did not write a .jsc contract"
+echo "joust new: .jsc by default"
+if [[ -n "${JOUST_AIKEN:-}" ]]; then
+  "$B" new "$W/g-aiken" --onchain aiken --joust-repository "file://$STAGING"
+  grep -q "onchain = 'aiken'" "$W/g-aiken/build.gradle" || fail "g-aiken: no joust { onchain = 'aiken' }"
+  (cd "$W/g-aiken" && "$B" build --no-daemon --stacktrace)   # the plugin finds the compiler through JOUST_AIKEN
+  test -f "$W/g-aiken/build/test-results/test/TEST-app.CounterTest.xml" || fail "g-aiken: no test results"
+  grep -q '"backend": "aiken"' "$W/g-aiken/build/classes/java/main/META-INF/joust/onchain/app.Counter.json" \
+    || fail "g-aiken: the validator was not built by Aiken"
+  echo "joust new --onchain aiken: built with $("$JOUST_AIKEN" --version)"
+elif [[ -n "${JOUST_REQUIRE_AIKEN:-}" ]]; then
+  fail "JOUST_REQUIRE_AIKEN: no JOUST_AIKEN, so joust new --onchain aiken was not built"
+else
+  echo "joust new --onchain aiken: not built (no JOUST_AIKEN)"
+fi
 unset GRADLE_USER_HOME
 
 step "4. npm isolation, hostile working directory and TMPDIR ancestor (create-joust@$CREATE_JOUST_VERSION)"

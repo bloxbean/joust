@@ -28,7 +28,7 @@ public final class JoustMain {
     static final Map<String, String> COMMANDS = new java.util.LinkedHashMap<>();
 
     static {
-        COMMANDS.put("new", "new <dir> [-t gradle|node|web] [-l java|jsc] [-p <package>]   create a project");
+        COMMANDS.put("new", "new <dir> [-t gradle|node|web] [-l jsc|java] [--onchain julc|aiken] [-p <package>]   create a project (.jsc by default)");
         COMMANDS.put("build", "build [--verify]   npm: compile contracts/ into build/joust/ · Gradle: ./gradlew build (and tests)");
         COMMANDS.put("verify", "verify [--property <id>]... [--backend z3] [--assurance high] [--expected <file>]   source-model preview (JDK 25 and Z3)");
         COMMANDS.put("test", "test        Gradle: ./gradlew test · npm: test [--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>]");
@@ -112,7 +112,7 @@ public final class JoustMain {
             }
             return 0;
         }
-        out.println("joust " + versions.cli() + " (native): JOUST projects, Java or npm");
+        out.println("joust " + versions.cli() + " (native): JOUST projects, Gradle or npm");
         out.println();
         out.println("Usage: joust <command> [args]");
         out.println();
@@ -165,7 +165,8 @@ public final class JoustMain {
             return 1;
         }
         String shown = sys.cwd().relativize(target).toString();
-        sys.out().println("Created " + target + " (Gradle, " + Scaffold.lang(r) + ", JOUST " + versions.cli() + ")");
+        sys.out().println("Created " + target + " (Gradle, " + Scaffold.lang(r)
+                + (Scaffold.onchain(r).equals("aiken") ? ", Aiken" : "") + ", JOUST " + versions.cli() + ")");
         sys.out().println();
         sys.out().println("  cd " + (shown.isEmpty() ? "." : shown));
         sys.out().println("  ./gradlew build     # the validator, the client, the description; and the tests");
@@ -173,6 +174,10 @@ public final class JoustMain {
         if (Scaffold.lang(r).equals("jsc")) {
             sys.out().println();
             sys.out().println("Note: " + Scaffold.LANGUAGE_PREVIEW + ".");
+        }
+        if (Scaffold.onchain(r).equals("aiken")) {
+            sys.out().println();
+            sys.out().println("Note: " + Scaffold.AIKEN_GRADLE + ".");
         }
         javaCheck();
         return 0;

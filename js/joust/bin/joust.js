@@ -63,16 +63,16 @@ function newCommand(rest) {
     const i = rest.findIndex((a) => a === short || a === long);
     return i >= 0 ? rest[i + 1] : undefined;
   };
-  const dir = rest.find((a, i) => !a.startsWith('-') && !['-t', '--template', '-l', '--lang', '-p', '--package']
+  const dir = rest.find((a, i) => !a.startsWith('-') && !['-t', '--template', '-l', '--lang', '--onchain', '-p', '--package']
     .includes(rest[i - 1])) ?? 'joust-app';
   const template = opt('-t', '--template');
   if (template === 'gradle' || opt('-p', '--package') !== undefined) {
-    console.error('joust new: Gradle (Java) projects come from the native joust (brew install bloxbean/tap/joust, or the'
+    console.error('joust new: Gradle projects come from the native joust (brew install bloxbean/tap/joust, or the'
       + ' release archive at https://github.com/bloxbean/joust/releases): joust new ' + dir);
     return 2;
   }
-  const flags = [template && `--template ${template}`, opt('-l', '--lang') && `--lang ${opt('-l', '--lang')}`]
-    .filter(Boolean).join(' ');
+  const flags = [template && `--template ${template}`, opt('-l', '--lang') && `--lang ${opt('-l', '--lang')}`,
+    opt('--onchain', '--onchain') && `--onchain ${opt('--onchain', '--onchain')}`].filter(Boolean).join(' ');
   console.error(`joust new: the npm joust creates nothing itself. Run:\n\n  npm create joust ${dir}${flags ? ` -- ${flags}` : ''}\n`);
   return 2;
 }

@@ -41,18 +41,20 @@ class ScaffoldTest {
     }
 
     @Test
-    void gradleJavaByDefault() throws IOException {
+    void gradleJscByDefault() throws IOException {
         FakeSys s = sys();
         assertThat(run(s, RELEASE, "new", "My App")).isZero();
         Path d = tmp.resolve("My App");
+        // .jsc first, as npm create joust (the tests and the DevKit demo stay Java: the generated client is Java).
         assertThat(tree(d)).containsExactly(".gitignore", "README.md", "build.gradle", "gradle.properties",
                 "gradle/wrapper/gradle-wrapper.jar", "gradle/wrapper/gradle-wrapper.properties",
-                "gradlew", "settings.gradle", "src/main/java/app/Counter.java", "src/main/java/app/CounterMain.java",
-                "src/main/java/app/Devnet.java", "src/test/java/app/CounterTest.java");
+                "gradlew", "settings.gradle", "src/main/java/app/CounterMain.java", "src/main/java/app/Devnet.java",
+                "src/main/jsc/app/Counter.abi.json", "src/main/jsc/app/Counter.jsc", "src/test/java/app/CounterTest.java");
+        assertThat(Files.readString(d.resolve("src/main/jsc/app/Counter.jsc"))).startsWith("jsc 1\npackage app\n");
         String build = Files.readString(d.resolve("build.gradle"));
         assertThat(build).contains("id 'org.julclang.joust' version '0.1.0-pre1-rc8'")
                 .contains("mainClass = 'app.CounterMain'").contains(Scaffold.RELEASES).doesNotContain(Scaffold.SNAPSHOTS)
-                .doesNotContain("@@");
+                .doesNotContain("@@").doesNotContain("onchain");   // JuLC: the plugin's default backend
         String settings = Files.readString(d.resolve("settings.gradle"));
         assertThat(settings).contains("rootProject.name = 'My-App'").contains("exclusiveContent")
                 .contains("includeGroupByRegex 'org\\\\.julclang(\\\\..*)?'").doesNotContain("gradlePluginPortal")
@@ -64,7 +66,75 @@ class ScaffoldTest {
         for (String f : tree(d)) {
             if (!f.endsWith(".jar")) assertThat(Files.readString(d.resolve(f))).as(f).doesNotContain("@@");
         }
-        assertThat(s.outText()).contains("./gradlew build").doesNotContain("Note:");   // JDK 25 found (FakeSys)
+        assertThat(s.outText()).contains("(Gradle, jsc, JOUST 0.1.0-pre1-rc8)").contains("./gradlew build")
+                .contains("Note: .jsc is a language preview")
+                .doesNotContain("needs JDK 25").doesNotContain("Aiken");   // JDK 25 found (FakeSys)
+        assertThat(Files.readString(d.resolve("README.md"))).contains("src/main/jsc/app/Counter.jsc")
+                .contains("a language preview").doesNotContain("Aiken");
+    }
+
+    @Test
+    void gradleJavaWhenAsked() throws IOException {
+        for (String flag : List.of("-l", "--lang")) {
+            FakeSys s = sys();
+            assertThat(run(s, RELEASE, "new", "j" + flag, flag, "java")).isZero();
+            Path d = tmp.resolve("j" + flag);
+            assertThat(tree(d)).containsExactly(".gitignore", "README.md", "build.gradle", "gradle.properties",
+                    "gradle/wrapper/gradle-wrapper.jar", "gradle/wrapper/gradle-wrapper.properties",
+                    "gradlew", "settings.gradle", "src/main/java/app/Counter.java", "src/main/java/app/CounterMain.java",
+                    "src/main/java/app/Devnet.java", "src/test/java/app/CounterTest.java");
+            assertThat(Files.readString(d.resolve("build.gradle"))).doesNotContain("onchain");
+            assertThat(Files.readString(d.resolve("README.md"))).contains("src/main/java/app/Counter.java")
+                    .doesNotContain("language preview").doesNotContain("@@");
+            assertThat(s.outText()).contains("(Gradle, java, JOUST").doesNotContain("Note:");
+        }
+    }
+
+    @Test
+    void gradleAiken() throws IOException {
+        FakeSys s = sys();
+        assertThat(run(s, RELEASE, "new", "ak", "--onchain", "aiken", "-p", "org.example")).isZero();
+        Path d = tmp.resolve("ak");
+        assertThat(tree(d)).contains("src/main/jsc/org/example/Counter.jsc", "src/main/jsc/org/example/Counter.abi.json")
+                .doesNotContain("src/main/java/org/example/Counter.java");
+        // ADR-0026 D1: the plugin's switch (JoustExtension.getOnchain), as AikenConsumerTest's consumer writes it.
+        String build = Files.readString(d.resolve("build.gradle"));
+        assertThat(build).contains("\njoust {\n    onchain = 'aiken'").doesNotContain("@@");
+        assertThat(build.indexOf("joust {")).isGreaterThan(build.indexOf("plugins {"));
+        assertThat(Files.readString(d.resolve("README.md"))).contains("The validator is built with Aiken")
+                .contains("Aiken v" + Scaffold.AIKEN_VERSION).contains("aikup install v" + Scaffold.AIKEN_VERSION)
+                .contains("JSC1401").contains("a language preview").doesNotContain("@@");
+        assertThat(s.outText()).contains("(Gradle, jsc, Aiken, JOUST").contains("Note: .jsc is a language preview")
+                .contains("Note: the validator is built with Aiken").contains("Aiken v" + Scaffold.AIKEN_VERSION);
+        // -l jsc said explicitly, and julc said explicitly: the same as the defaults.
+        assertThat(run(sys(), RELEASE, "new", "ak2", "-l", "jsc", "--onchain", "aiken", "-p", "org.example")).isZero();
+        assertThat(Files.readString(tmp.resolve("ak2/build.gradle"))).isEqualTo(build);
+        assertThat(run(sys(), RELEASE, "new", "jl", "--onchain", "julc")).isZero();
+        assertThat(run(sys(), RELEASE, "new", "df")).isZero();
+        assertThat(Files.readString(tmp.resolve("jl/build.gradle"))).isEqualTo(Files.readString(tmp.resolve("df/build.gradle")));
+    }
+
+    @Test
+    void aikenWithJavaIsRefused() throws IOException {
+        Path bin = tools();
+        for (String t : List.of("gradle", "node", "web")) {
+            FakeSys s = sys();
+            s.env.put("PATH", bin.toString());
+            assertThat(run(s, RELEASE, "new", "a", "-t", t, "-l", "java", "--onchain", "aiken")).as(t).isEqualTo(JoustMain.USAGE);
+            assertThat(s.errText()).isEqualTo("joust new: --onchain aiken builds .jsc contracts only: use -l jsc\n");
+            assertThat(s.runs).isEmpty();
+        }
+        assertThat(tmp.resolve("a")).doesNotExist();
+    }
+
+    /** The pin the CLI names is the backend's (AikenPins) and create-joust's: one version across them. */
+    @Test
+    void theAikenPinIsTheBackendsAndCreateJousts() throws IOException {
+        String pins = Files.readString(Path.of(System.getProperty("joust.aikenPins")));
+        assertThat(pins).contains("COMPILER_VERSION = \"v" + Scaffold.AIKEN_VERSION + "\";")
+                .contains("COMPILER_NPM = \"@aiken-lang/aiken@" + Scaffold.AIKEN_VERSION + "\";");
+        assertThat(Files.readString(Path.of(System.getProperty("joust.createJoust.scaffold"))))
+                .contains("export const AIKEN_VERSION = '" + Scaffold.AIKEN_VERSION + "';");
     }
 
     @Test
@@ -121,7 +191,9 @@ class ScaffoldTest {
                 new String[]{"new", "a", "-t", "node", "--create-joust", "create-joust@latest"},
                 new String[]{"new", "a", "-t", "node", "--create-joust", "relative.tgz"},
                 new String[]{"new", "a", "--create-joust", "create-joust@1.0.0"},
-                new String[]{"new", "a", "--nope"})) {
+                new String[]{"new", "a", "--nope"}, new String[]{"new", "a", "--onchain", "plutarch"},
+                new String[]{"new", "a", "--onchain", "AIKEN"}, new String[]{"new", "a", "-l", "java", "--onchain", "aiken"},
+                new String[]{"new", "a", "-t", "web", "-l", "java", "--onchain", "aiken"})) {
             FakeSys s = sys();
             assertThat(run(s, RELEASE, args)).as(String.join(" ", args)).isEqualTo(JoustMain.USAGE);
             assertThat(s.runs).isEmpty();
@@ -217,8 +289,8 @@ class ScaffoldTest {
         FakeSys.Run create = s.runs.get(1);
         assertThat(create.command().get(0)).isEqualTo(bin.resolve("node").toString());
         assertThat(create.command().get(1)).endsWith(private_.getFileName() + "/x/package/bin/create-joust.js");
-        assertThat(create.command().subList(2, 7)).containsExactly(s.cwd.resolve("web-app").toString(),
-                "--template", "web", "--lang", "jsc");
+        assertThat(create.command().subList(2, create.command().size())).containsExactly(s.cwd.resolve("web-app").toString(),
+                "--template", "web", "--lang", "jsc");   // no --onchain for julc: an older create-joust has none
         assertThat(create.dir()).isEqualTo(private_);
         assertThat(private_).doesNotExist();                              // removed afterwards
     }
@@ -258,6 +330,27 @@ class ScaffoldTest {
         assertThat(t.runs).hasSize(1);                                    // a local tarball: no npm at all
         assertThat(t.runs.get(0).command().get(0)).isEqualTo(bin.resolve("node").toString());
         assertThat(t.runs.get(0).command()).contains("--lang", "java");
+    }
+
+    @Test
+    void npmTemplatesPassOnchainAikenToCreateJoust() throws IOException {
+        Path bin = tools();
+        Path tgzFile = Files.write(tmp.resolve("create-joust-1.tgz"), tgz(goodPackage()));
+        for (String t : List.of("node", "web")) {
+            for (List<String> lang : List.of(List.<String>of(), List.of("-l", "jsc"))) {
+                FakeSys s = sys();
+                s.env.put("PATH", bin.toString());
+                List<String> args = new ArrayList<>(List.of("new", t + "-ak" + lang.size(), "-t", t, "--onchain", "aiken",
+                        "--create-joust", tgzFile.toString()));
+                args.addAll(lang);
+                assertThat(run(s, SNAPSHOT, args.toArray(String[]::new))).as(args.toString()).isZero();
+                assertThat(s.runs).hasSize(1);
+                List<String> cmd = s.runs.get(0).command();
+                assertThat(cmd.subList(2, cmd.size())).containsExactly(tmp.resolve(t + "-ak" + lang.size()).toString(),
+                        "--template", t, "--lang", "jsc", "--onchain", "aiken");
+                assertThat(s.outText()).doesNotContain("Gradle");   // create-joust says what it wrote
+            }
+        }
     }
 
     @Test

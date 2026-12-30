@@ -160,8 +160,9 @@ jobs:
           B="$PWD/julc-state-cli/build/native/nativeCompile/joust"
           test "$("$B" --version)" == "joust ${VERSION} (native)"
           cd "$RUNNER_TEMP"
-          "$B" new g-java
-          "$B" new g-jsc -l jsc -p org.example.counter
+          "$B" new g-java -l java
+          "$B" new g-jsc -p org.example.counter
+          test -f g-jsc/src/main/jsc/org/example/counter/Counter.jsc   # .jsc is the default
           grep -q "id 'org.julclang.joust' version '${VERSION}'" g-java/build.gradle
           test -f g-java/src/main/java/app/Counter.java
           test -f g-jsc/src/main/jsc/org/example/counter/Counter.jsc
@@ -813,7 +814,7 @@ jobs:
           cd "$RUNNER_TEMP"
           unzip -q "cli/joust-${VERSION}-linux-x86_64.zip"
           B="$RUNNER_TEMP/joust-${VERSION}-linux-x86_64/joust"
-          "$B" new g-java
+          "$B" new g-java -l java
           "$B" new g-jsc -l jsc
           for p in g-java g-jsc; do
             for attempt in 1 2 3; do

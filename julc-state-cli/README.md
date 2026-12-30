@@ -1,16 +1,28 @@
 # joust (native)
 
-The native JOUST command line (ADR-0017). One command for a new JOUST project, Java or npm:
+The native JOUST command line (ADR-0017). One command for a new JOUST project, Gradle or npm:
 
 ```sh
-joust new my-app                    # a Java/Gradle project: Counter.java, its tests, a DevKit demo
-joust new my-app -l jsc             # the same with a .jsc contract
-joust new my-app -t node            # what `npm create joust` writes (needs Node.js 22+)
+joust new my-app                    # a Gradle project: Counter.jsc, its tests and a DevKit demo (in Java)
+joust new my-app -l java            # the same with the contract in Java (Counter.java)
+joust new my-app --onchain aiken    # the .jsc validator built by the pinned Aiken compiler (needs Aiken v1.1.23)
+joust new my-app -t node            # what `npm create joust` writes (needs Node.js 22+); -t web for a page
 cd my-app && joust build            # in a Gradle project: ./gradlew build; in an npm project: the project's own joust
 ```
 
+| Option | Values | Default |
+|---|---|---|
+| `-t`, `--template` | `gradle`: a Gradle project (JDK 25); `node`: a Node script; `web`: a browser page (both through `create-joust`) | `gradle` |
+| `-l`, `--lang` | `jsc`: the contract in JOUST's `.jsc` language, a preview (with its ABI manifest `Counter.abi.json`); `java`: the contract in Java | `jsc` |
+| `--onchain` | `julc`: the validator compiled by JuLC; `aiken`: generated as Aiken and compiled by the pinned compiler (ADR-0026; `.jsc` only, so `-l java` with it is refused) | `julc` |
+| `-p`, `--package` | the Java package of a Gradle project | `app` |
+
 Gradle projects need **JDK 25**. They apply the JOUST Gradle plugin, `org.julclang.joust`, which adds the JOUST and
-JuLC processors, the on-chain sources, `.jsc` support and the test settings at one version.
+JuLC processors, the on-chain sources, `.jsc` support and the test settings at one version. With `--onchain aiken`,
+`build.gradle` gets `joust { onchain = 'aiken' }`, and the build needs Aiken v1.1.23 (`aikup install v1.1.23`), found
+through `-Pjoust.aiken=<path>`, `JOUST_AIKEN`, `aiken` on `PATH`, then `~/.aiken/bin/aiken`; without it the build fails
+(JSC1401). The npm templates with `--onchain aiken` get what `npm create joust -- --onchain aiken` writes: `"onchain":
+"aiken"` in `joust.config.json` and the pinned `@aiken-lang/aiken` with `@julclang/joust-aiken` as dev dependencies.
 
 ## One `joust`
 

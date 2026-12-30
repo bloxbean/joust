@@ -1371,8 +1371,15 @@ jobs:
           ./gradlew publishAllPublicationsToStagingRepository -PskipSigning
           -PstagingRepository="$RUNNER_TEMP/staging" --stacktrace
 
+      # The pinned compiler (AikenPins.COMPILER_NPM), for joust new --onchain aiken's project: sets AIKEN_BIN.
+      - name: Install Aiken v1.1.23
+        run: .github/ci/install-aiken.sh
+
       - name: Run joust end to end
+        env:
+          JOUST_REQUIRE_AIKEN: '1'
         run: >-
+          JOUST_AIKEN="$AIKEN_BIN"
           bash .github/scripts/joust-cli-e2e.sh julc-state-cli/build/native/nativeCompile/joust
           "$RUNNER_TEMP/staging" "$RUNNER_TEMP/e2e"
 

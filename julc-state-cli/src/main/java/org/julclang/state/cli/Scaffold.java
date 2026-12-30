@@ -25,7 +25,18 @@ import java.util.stream.Stream;
 final class Scaffold {
 
     static final List<String> TEMPLATES = List.of("gradle", "node", "web");
-    static final List<String> LANGS = List.of("java", "jsc");
+    static final List<String> LANGS = List.of("jsc", "java");
+    /** ADR-0026 D1, D11: the on-chain backend; aiken builds .jsc contracts only (as create-joust's --onchain). */
+    static final List<String> ONCHAINS = List.of("julc", "aiken");
+    /**
+     * The Aiken compiler the backend pins (ADR-0026 D5): AikenPins.COMPILER_VERSION without its 'v', and create-joust's
+     * AIKEN_VERSION (ScaffoldTest checks both). The CLI only names it; the plugin and create-joust enforce it.
+     */
+    static final String AIKEN_VERSION = "1.1.23";
+    /** What `joust new --onchain aiken` says once the project is written (as create-joust does). */
+    static final String AIKEN_GRADLE = "the validator is built with Aiken: the build needs the pinned compiler, Aiken v"
+            + AIKEN_VERSION + " (aikup install v" + AIKEN_VERSION + "),"
+            + " found through -Pjoust.aiken=<path>, JOUST_AIKEN, aiken on PATH, then ~/.aiken/bin/aiken (README.md)";
 
     /** What `joust new -l jsc` says once the project is written (review r2 F4). */
     static final String LANGUAGE_PREVIEW = ".jsc is a language preview: the same file may compile to a different script hash in a later"
@@ -46,7 +57,8 @@ final class Scaffold {
     static final Pattern EXACT_VERSION = Pattern.compile("create-joust@" + Locator.VERSION.pattern());
 
     /** What the user asked for, before any check. */
-    record Request(String dir, String template, String lang, String pkg, String createJoust, String joustRepository) {
+    record Request(String dir, String template, String lang, String onchain, String pkg, String createJoust,
+                   String joustRepository) {
     }
 
     static final class Refused extends Exception {
@@ -70,7 +82,14 @@ final class Scaffold {
         if (!TEMPLATES.contains(template(r))) {
             throw new Refused("unknown template '" + r.template() + "' (choose " + String.join(", ", TEMPLATES) + ")");
         }
-        if (!LANGS.contains(lang(r))) throw new Refused("unknown language '" + r.lang() + "' (choose java or jsc)");
+        if (!LANGS.contains(lang(r))) throw new Refused("unknown language '" + r.lang() + "' (choose jsc or java)");
+        if (!ONCHAINS.contains(onchain(r))) {
+            throw new Refused("unknown on-chain backend '" + r.onchain() + "' (choose julc or aiken)");
+        }
+        // ADR-0026 D1: the Aiken backend builds .jsc contracts only (a Java contract keeps JuLC's validator).
+        if (onchain(r).equals("aiken") && !lang(r).equals("jsc")) {
+            throw new Refused("--onchain aiken builds .jsc contracts only: use -l jsc");
+        }
         boolean gradle = template(r).equals("gradle");
         if (!gradle && r.pkg() != null) {
             throw new Refused("-p/--package is for -t gradle only (the npm templates use the package 'app')");
@@ -99,8 +118,13 @@ final class Scaffold {
         return r.template() == null ? "gradle" : r.template();
     }
 
+    /** .jsc for every template (as create-joust); -l java for a Java contract. */
     static String lang(Request r) {
-        return r.lang() == null ? (template(r).equals("gradle") ? "java" : "jsc") : r.lang();
+        return r.lang() == null ? "jsc" : r.lang();
+    }
+
+    static String onchain(Request r) {
+        return r.onchain() == null ? "julc" : r.onchain();
     }
 
     static String pkg(Request r) {
@@ -136,6 +160,7 @@ final class Scaffold {
         String pkg = pkg(r);
         String path = pkg.replace('.', '/');
         boolean jsc = lang(r).equals("jsc");
+        boolean aiken = onchain(r).equals("aiken");
         String contract = (jsc ? "src/main/jsc/" : "src/main/java/") + path + "/Counter." + (jsc ? "jsc" : "java");
         Map<String, String> vars = new LinkedHashMap<>();
         vars.put("name", groovy(projectName(target)));
@@ -146,14 +171,23 @@ final class Scaffold {
         vars.put("pluginRepositories", pluginRepositories(r));
         vars.put("repositories", repositories(r));
         // ADR-0018 D14: .jsc, as a preview, with its ABI manifest beside it (a first build fails without one: JSC0003).
-        vars.put("jscNote", jsc ? "\n**The contract is written in `.jsc`, a language preview** (ADR-0018). The language and the compiler's"
+        String jscNote = jsc ? "\n**The contract is written in `.jsc`, a language preview** (ADR-0018). The language and the compiler's"
                 + "\noutput may change before it leaves preview, so the same `Counter.jsc` may compile to a different script hash in a later"
                 + "\nJOUST (milestone M1e changed once the hash of every `.jsc` script with a generated check). Use it on DevKit and"
                 + "\ntestnets, and don't deploy it to hold value; a deployed preview contract is rebuilt with the JOUST version it was"
                 + "\nbuilt with (this project's plugin version). `Counter.abi.json` beside it records how the state and the calls are"
                 + "\nencoded on chain: the build fails when the encoding changes (JSC0002), until you accept the change with"
                 + "\n`./gradlew acceptJscAbi` and commit the new manifest."
-                + "\nThe Java the build generates from it is in `build/generated/sources/jsc`.\n" : "");;
+                + "\nThe Java the build generates from it is in `build/generated/sources/jsc`.\n" : "";
+        // ADR-0026 D1, D5: the Aiken backend, and the pinned compiler the build needs.
+        String aikenNote = aiken ? "\n**The validator is built with Aiken** (`joust { onchain = 'aiken' }` in `build.gradle`, ADR-0026). The"
+                + "\nbuild generates the contract's Aiken validator and compiles it with the pinned compiler, **Aiken v" + AIKEN_VERSION + "**:"
+                + "\ninstall it with `aikup install v" + AIKEN_VERSION + "` (https://aiken-lang.org/installation-instructions). The build"
+                + "\nlooks for it through `-Pjoust.aiken=<path>`, then `JOUST_AIKEN`, then `aiken` on `PATH`, then aikup's"
+                + "\n`~/.aiken/bin/aiken`, and fails (JSC1401) without it or with another version. The Aiken project it compiled is"
+                + "\nkept in `build/aiken/` for audit. Remove the `joust { }` block to build the validator with JuLC.\n" : "";
+        vars.put("jscNote", jscNote + aikenNote);
+        vars.put("onchain", aiken ? "\njoust {\n    onchain = 'aiken'    // ADR-0026: the .jsc validator built by the pinned Aiken compiler (README.md)\n}\n" : "");
 
         Map<String, byte[]> files = new LinkedHashMap<>();
         files.put("settings.gradle", text("settings.gradle", vars));
@@ -308,8 +342,12 @@ final class Scaffold {
     }
 
     /** D3 step 5: the extracted initializer, run by the {@code node} the CLI resolved (never via PATH or a shebang). */
-    static List<String> createJoustCommand(Path node, Path bin, Path target, String template, String lang) {
-        return List.of(node.toString(), bin.toString(), target.toString(), "--template", template, "--lang", lang);
+    static List<String> createJoustCommand(Path node, Path bin, Path target, String template, String lang, String onchain) {
+        List<String> cmd = new ArrayList<>(List.of(node.toString(), bin.toString(), target.toString(), "--template", template,
+                "--lang", lang));
+        // Only when asked: a create-joust from before ADR-0026 (--create-joust) has no --onchain and refuses unknown options.
+        if (!onchain.equals("julc")) cmd.addAll(List.of("--onchain", onchain));
+        return cmd;
     }
 
     /** The environment of every program the CLI starts: the user's, with {@code PATH} reduced to absolute entries. */
@@ -354,7 +392,7 @@ final class Scaffold {
             }
             Path pkg = Tarball.extract(tgz, tmp.resolve("x")).resolve("package");
             Path bin = Tarball.bin(pkg, "create-joust");
-            return sys.run(createJoustCommand(node, bin, target, template(r), lang(r)), tmp, childEnv(sys.env()));
+            return sys.run(createJoustCommand(node, bin, target, template(r), lang(r), onchain(r)), tmp, childEnv(sys.env()));
         } catch (Tarball.Bad e) {
             throw new Refused(e.getMessage());
         } finally {

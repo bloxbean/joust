@@ -13,3 +13,4 @@ repositories {
 application {
     mainClass = '@@package@@.CounterMain'    // ./gradlew run: the counter on Yaci DevKit
 }
+@@onchain@@

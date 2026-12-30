@@ -141,6 +141,9 @@ test('new runs nothing and says what does', () => {
   assert.equal(r.status, 2);
   assert.match(r.stderr, /npm create joust my-app -- --template node --lang java/);
   assert.ok(!existsSync(join(dir, 'my-app')));
+  r = run(dir, ['new', '--onchain', 'aiken', 'ak-app', '-t', 'web']);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /npm create joust ak-app -- --template web --onchain aiken\n/);
   r = run(dir, ['new', 'g', '-t', 'gradle']);
   assert.match(r.stderr, /native joust .*brew install bloxbean\/tap\/joust/);
 });
