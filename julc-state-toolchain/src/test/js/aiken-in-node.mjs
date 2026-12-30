@@ -290,6 +290,12 @@ for (const { label, synced, classes: gradle, count } of modules) {
   }
   const before = failures;
   if (a.result.contracts.length !== expected) fail(`${label}: ${a.result.contracts.length} contracts built, ${expected} .jsc contracts`);
+  // #286 review F9: the returned contracts are Gradle's, by name, duplicates kept (npm consumes this array, not the resources).
+  const returnedNames = a.result.contracts.map((c) => `${c.packageName}.${c.name}`).sort();
+  const gradleNames = readdirSync(join(gradle, 'META-INF', 'joust', 'onchain')).filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -5)).sort();
+  if (JSON.stringify(returnedNames) !== JSON.stringify(gradleNames)) {
+    fail(`${label}: the returned contracts ${JSON.stringify(returnedNames)} are not Gradle's ${JSON.stringify(gradleNames)}`);
+  }
   // The hand-off files and build records: the same set as Gradle's, byte for byte.
   const written = filesUnder(gradle).filter((p) => p.startsWith('META-INF/plutus/') || p.startsWith('META-INF/joust/onchain/'));
   const handed = Object.keys(a.resources).sort();

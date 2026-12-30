@@ -1337,10 +1337,11 @@ final class AikenEmitter {
      * The params fields {@code b} (a method's body, or a block in it; null for none) reads: every {@link Ir.ParamsRef}
      * in it, through every statement, sub-expression and nested block. An explicit walk over the IR's sealed types, never
      * reflection: the Node-only Aiken engine (a GraalVM Web Image) has no record metadata for the IR, so a reflective walk
-     * fails there on every contract with params (JSC0005). Exhaustive (E6): a node added to the IR does not compile here
-     * until it is walked.
+     * fails there on every contract with params (JSC0005, #286). A new node kind does not compile here until it is walked
+     * (the switches are exhaustive, E6); a new expression-, block- or list-bearing component of an existing node compiles,
+     * and {@code AikenParamsFieldsTest} fails until it is walked (a params field read only there would lose its entry decode).
      */
-    private static void paramsFields(Ir.Block b, Set<String> into) {
+    static void paramsFields(Ir.Block b, Set<String> into) {
         if (b == null) return;
         for (Ir.Stmt s : b.stmts()) paramsFields(s, into);
         paramsFields(b.result(), into);

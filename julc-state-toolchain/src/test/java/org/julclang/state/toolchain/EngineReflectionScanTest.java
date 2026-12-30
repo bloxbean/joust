@@ -6,22 +6,37 @@ import java.io.File;
 import java.io.InputStream;
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.ClassModel;
+import java.lang.classfile.CodeElement;
 import java.lang.classfile.FieldModel;
 import java.lang.classfile.MethodModel;
 import java.lang.classfile.constantpool.ClassEntry;
+import java.lang.classfile.constantpool.ConstantDynamicEntry;
+import java.lang.classfile.constantpool.InvokeDynamicEntry;
 import java.lang.classfile.constantpool.MemberRefEntry;
 import java.lang.classfile.constantpool.MethodTypeEntry;
 import java.lang.classfile.constantpool.NameAndTypeEntry;
 import java.lang.classfile.constantpool.PoolEntry;
+import java.lang.classfile.instruction.ConstantInstruction;
+import java.lang.classfile.instruction.FieldInstruction;
+import java.lang.classfile.instruction.InvokeDynamicInstruction;
+import java.lang.classfile.instruction.InvokeInstruction;
+import java.lang.classfile.instruction.NewMultiArrayInstruction;
+import java.lang.classfile.instruction.NewObjectInstruction;
+import java.lang.classfile.instruction.NewReferenceArrayInstruction;
+import java.lang.classfile.instruction.TypeCheckInstruction;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.Predicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -33,8 +48,10 @@ import static org.junit.jupiter.api.Assertions.*;
  * directories (the ones {@code checkWasmUnreachable} checks: julc-state-processor, -dsl, -aiken, -runtime, -api, and this
  * module's main, wasm and wasmAiken outputs, {@code joust.engine.classDirs}) and fails on any reflective use: a member of
  * a {@code java.lang.reflect} type, a reflective member of {@code java.lang.Class} or {@code MethodHandles.Lookup}, or a
- * {@code java.lang.reflect} type in any class entry, descriptor or member reference, by owner and name (never by text).
- * The only exceptions are named below, each with its exact findings.
+ * {@code java.lang.reflect} type in any class entry, descriptor or member reference, by owner and name (never by text);
+ * {@code Class.arrayType} and {@code getSigners} (registration-checked in GraalVM's DynamicHub) and dynamic class loading
+ * ({@code ClassLoader.loadClass} and the like) too. The only exceptions are named below: one method of one class, with its
+ * exact calls, and the runtime's client classes, which the engines provably do not refer to.
  */
 class EngineReflectionScanTest {
 
@@ -44,16 +61,36 @@ class EngineReflectionScanTest {
             "getDeclaredMethod", "getDeclaredConstructors", "getDeclaredConstructor", "getPermittedSubclasses", "getClasses",
             "getDeclaredClasses", "getEnclosingMethod", "getEnclosingConstructor", "getEnumConstants", "getNestMembers", "getAnnotation",
             "getAnnotations", "getDeclaredAnnotation", "getDeclaredAnnotations", "getAnnotationsByType", "getDeclaredAnnotationsByType",
-            "isAnnotationPresent");
+            "isAnnotationPresent", "arrayType", "getSigners");
+    /** A class loader's members that load or define a class by name (any owner whose simple name ends in ClassLoader). */
+    static final Set<String> CLASS_LOADING = Set.of("loadClass", "findClass", "defineClass", "findLoadedClass", "findSystemClass",
+            "findBootstrapClassOrNull");
     static final String REFLECT = "java/lang/reflect/";
+
+    /** Whether a member reference is reflective (or loads a class dynamically): by owner and name, or a reflective descriptor. */
+    static boolean reflectiveMember(String owner, String name, String type) {
+        String simple = owner.substring(Math.max(owner.lastIndexOf('/'), owner.lastIndexOf('$')) + 1);
+        return owner.startsWith(REFLECT) || owner.startsWith("[L" + REFLECT)
+                || owner.equals("java/lang/Class") && CLASS_REFLECTIVE.contains(name)
+                || owner.equals("java/lang/invoke/MethodHandles$Lookup") && (name.startsWith("find") || name.startsWith("unreflect") || name.startsWith("define"))
+                || simple.endsWith("ClassLoader") && CLASS_LOADING.contains(name)
+                || type.contains("L" + REFLECT);
+    }
+
+    /**
+     * A class's permitted reflection (#286 review F6): its constant pool's findings exactly ({@link #reflectiveUses}), and
+     * per method the reflective instructions exactly, duplicates kept ({@link #instructionUses}); every other method none.
+     */
+    record Permit(Set<String> pool, Map<String, List<String>> methods) {}
 
     /**
      * The State IR's classification (AikenValidatorGenerator.classify, ADR-0026 D3a) walks the processor's IR records by
-     * reflection, in the Aiken engine too: those records are registered in the image's metadata, which
-     * {@code AikenEngineTest.theAikenImageRegistersEveryClassifiedRecord} keeps complete. Exactly these uses, no more.
+     * reflection in {@code walk(Object, String)}, in the Aiken engine too: those records are registered in the image's
+     * metadata, which {@code AikenEngineTest.theAikenImageRegistersEveryClassifiedRecord} keeps complete. Exactly these
+     * uses, in that method only, each once.
      */
-    static final Map<String, Set<String>> PERMITTED = Map.of(
-            "org/julclang/state/processor/gen/AikenValidatorGenerator", Set.of(
+    static final Map<String, Permit> PERMITTED = Map.of(
+            "org/julclang/state/processor/gen/AikenValidatorGenerator", new Permit(Set.of(
                     "java/lang/Class.getRecordComponents()[Ljava/lang/reflect/RecordComponent;",
                     "java/lang/reflect/RecordComponent.getName()Ljava/lang/String;",
                     "java/lang/reflect/RecordComponent.getAccessor()Ljava/lang/reflect/Method;",
@@ -63,7 +100,16 @@ class EngineReflectionScanTest {
                     "class java/lang/reflect/RecordComponent",
                     "class [Ljava/lang/reflect/RecordComponent;",
                     "class java/lang/reflect/Method",
-                    "class java/lang/reflect/InvocationTargetException"));
+                    "class java/lang/reflect/InvocationTargetException"),
+                    // walk's own calls, in order: the components, each one's name (the rule, the unclassified error, the
+                    // refusal's message), its accessor and the accessor's call.
+                    Map.of("walk(Ljava/lang/Object;Ljava/lang/String;)V", List.of(
+                            "java/lang/Class.getRecordComponents()[Ljava/lang/reflect/RecordComponent;",
+                            "java/lang/reflect/RecordComponent.getName()Ljava/lang/String;",
+                            "java/lang/reflect/RecordComponent.getName()Ljava/lang/String;",
+                            "java/lang/reflect/RecordComponent.getAccessor()Ljava/lang/reflect/Method;",
+                            "java/lang/reflect/Method.invoke(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;",
+                            "java/lang/reflect/RecordComponent.getName()Ljava/lang/String;"))));
 
     /**
      * The runtime's client-side classes (the engines take julc-state-runtime for PlutusBytes alone): they reflect over
@@ -81,7 +127,7 @@ class EngineReflectionScanTest {
             "org/julclang/state/toolchain/wasm/JoustToolchainWasm", "org/julclang/state/toolchain/wasm/JoustToolchainAikenWasm",
             "org/julclang/state/toolchain/AikenEngine", "org/julclang/state/toolchain/Toolchain", "org/julclang/state/processor/AikenContracts",
             "org/julclang/state/processor/gen/AikenValidatorGenerator", "org/julclang/state/aiken/AikenPins",
-            "org/julclang/state/runtime/PlutusBytes");
+            "org/julclang/state/runtime/PlutusBytes", "org/julclang/state/api/Ctx");
 
     /** The reflective uses of one class file, sorted; empty when it has none. */
     static Set<String> reflectiveUses(byte[] classFile) {
@@ -93,12 +139,7 @@ class EngineReflectionScanTest {
                     String owner = m.owner().asInternalName();
                     String name = m.name().stringValue();
                     String type = m.type().stringValue();
-                    if (owner.startsWith(REFLECT) || owner.startsWith("[L" + REFLECT)
-                            || owner.equals("java/lang/Class") && CLASS_REFLECTIVE.contains(name)
-                            || owner.equals("java/lang/invoke/MethodHandles$Lookup") && (name.startsWith("find") || name.startsWith("unreflect"))
-                            || type.contains("L" + REFLECT)) {
-                        out.add(owner + "." + name + type);
-                    }
+                    if (reflectiveMember(owner, name, type)) out.add(owner + "." + name + type);
                 }
                 case ClassEntry c -> {
                     if (c.asInternalName().contains(REFLECT)) out.add("class " + c.asInternalName());
@@ -122,13 +163,128 @@ class EngineReflectionScanTest {
         return out;
     }
 
-    /** The class names a class file refers to (its class entries, array element types included). */
-    static Set<String> referencedClasses(byte[] classFile) {
-        var out = new TreeSet<String>();
-        for (PoolEntry e : ClassFile.of().parse(classFile).constantPool()) {
-            if (e instanceof ClassEntry c) out.add(c.asInternalName().replaceAll("^\\[+L|;$", ""));
+    /**
+     * Per method ({@code name + descriptor}), the reflective instructions of its code, in order, duplicates kept: calls and
+     * field accesses by {@link #reflectiveMember}, and casts, instanceof, allocations, constants and invokedynamic naming a
+     * {@code java.lang.reflect} type. Methods without any are absent.
+     */
+    static Map<String, List<String>> instructionUses(byte[] classFile) {
+        var out = new TreeMap<String, List<String>>();
+        for (MethodModel m : ClassFile.of().parse(classFile).methods()) {
+            var uses = new ArrayList<String>();
+            m.code().ifPresent(code -> {
+                for (CodeElement el : code) {
+                    switch (el) {
+                        case InvokeInstruction i -> {
+                            String owner = i.owner().asInternalName(), name = i.name().stringValue(), type = i.type().stringValue();
+                            if (reflectiveMember(owner, name, type)) uses.add(owner + "." + name + type);
+                        }
+                        case FieldInstruction f -> {
+                            String owner = f.owner().asInternalName(), type = f.type().stringValue();
+                            if (owner.startsWith(REFLECT) || type.contains("L" + REFLECT)) uses.add("field " + owner + "." + f.name().stringValue() + " " + type);
+                        }
+                        case TypeCheckInstruction t -> {
+                            if (t.type().asInternalName().contains(REFLECT)) uses.add(t.opcode() + " " + t.type().asInternalName());
+                        }
+                        case NewObjectInstruction n -> {
+                            if (n.className().asInternalName().contains(REFLECT)) uses.add("new " + n.className().asInternalName());
+                        }
+                        case NewReferenceArrayInstruction n -> {
+                            if (n.componentType().asInternalName().contains(REFLECT)) uses.add("anewarray " + n.componentType().asInternalName());
+                        }
+                        case NewMultiArrayInstruction n -> {
+                            if (n.arrayType().asInternalName().contains(REFLECT)) uses.add("multianewarray " + n.arrayType().asInternalName());
+                        }
+                        case InvokeDynamicInstruction d -> {
+                            if (d.typeSymbol().descriptorString().contains("L" + REFLECT)) uses.add("indy " + d.name().stringValue() + d.typeSymbol().descriptorString());
+                        }
+                        case ConstantInstruction c -> {
+                            if (c.constantValue() instanceof java.lang.constant.ClassDesc d && d.descriptorString().contains("L" + REFLECT)) {
+                                uses.add("ldc " + d.descriptorString());
+                            }
+                        }
+                        default -> { }
+                    }
+                }
+            });
+            if (!uses.isEmpty()) out.put(m.methodName().stringValue() + m.methodType().stringValue(), uses);
         }
         return out;
+    }
+
+    /** What a permitted class does beyond its {@link Permit}, exactly: empty when it matches. */
+    static List<String> permitProblems(String name, byte[] classFile, Permit permit) {
+        var problems = new ArrayList<String>();
+        Set<String> pool = reflectiveUses(classFile);
+        if (!pool.equals(permit.pool())) {
+            var extra = new TreeSet<>(pool);
+            extra.removeAll(permit.pool());
+            var gone = new TreeSet<>(permit.pool());
+            gone.removeAll(pool);
+            problems.add(name + ": its reflective constants are not the permitted ones (more: " + extra + ", no longer: " + gone + ")");
+        }
+        Map<String, List<String>> methods = instructionUses(classFile);
+        var all = new TreeSet<>(methods.keySet());
+        all.addAll(permit.methods().keySet());
+        for (String m : all) {
+            List<String> got = methods.getOrDefault(m, List.of()), want = permit.methods().getOrDefault(m, List.of());
+            if (!got.equals(want)) problems.add(name + "." + m + ": reflects by " + got + ", permitted " + want);
+        }
+        return problems;
+    }
+
+    private static final Pattern DESCRIPTOR_CLASS = Pattern.compile("L([^;<>]+);");
+
+    private static void descriptorClasses(String descriptor, Set<String> into) {
+        Matcher m = DESCRIPTOR_CLASS.matcher(descriptor);
+        while (m.find()) into.add(m.group(1));
+    }
+
+    /**
+     * The class names a class file refers to: its class entries (array element types included) and every type in a
+     * descriptor (fields, methods, member references, name-and-type, method-type and dynamic-call entries), so a type named
+     * only in a descriptor counts (#286 review F7).
+     */
+    static Set<String> referencedClasses(byte[] classFile) {
+        ClassModel cm = ClassFile.of().parse(classFile);
+        var out = new TreeSet<String>();
+        for (PoolEntry e : cm.constantPool()) {
+            switch (e) {
+                case ClassEntry c -> {
+                    String n = c.asInternalName();
+                    if (n.startsWith("[")) descriptorClasses(n, out);
+                    else out.add(n);
+                }
+                case MemberRefEntry m -> descriptorClasses(m.type().stringValue(), out);
+                case NameAndTypeEntry n -> descriptorClasses(n.type().stringValue(), out);
+                case MethodTypeEntry t -> descriptorClasses(t.descriptor().stringValue(), out);
+                case InvokeDynamicEntry d -> descriptorClasses(d.type().stringValue(), out);
+                case ConstantDynamicEntry d -> descriptorClasses(d.type().stringValue(), out);
+                default -> { }
+            }
+        }
+        for (FieldModel f : cm.fields()) descriptorClasses(f.fieldType().stringValue(), out);
+        for (MethodModel m : cm.methods()) descriptorClasses(m.methodType().stringValue(), out);
+        return out;
+    }
+
+    /** The classes of {@code classes} in {@code scope} that {@code roots} reach, following {@link #referencedClasses}. */
+    static Set<String> reached(Map<String, byte[]> classes, Collection<String> roots, Predicate<String> scope) {
+        var reached = new TreeSet<String>();
+        var todo = new ArrayDeque<String>();
+        for (String root : roots) {
+            for (String r : referencedClasses(classes.get(root))) {
+                if (scope.test(r) && reached.add(r)) todo.add(r);
+            }
+        }
+        while (!todo.isEmpty()) {
+            byte[] b = classes.get(todo.pop());
+            if (b == null) continue;
+            for (String r : referencedClasses(b)) {
+                if (scope.test(r) && reached.add(r)) todo.add(r);
+            }
+        }
+        return reached;
     }
 
     /** Every class file of the engines' class directories, by internal name. */
@@ -171,6 +327,13 @@ class EngineReflectionScanTest {
         // getFields, whose only other trace is a [Ljava/lang/reflect/Field; descriptor (review F1 on #286).
         Set<String> fields = reflectiveUses(fixture(ReflectionScanFixtures.FieldCount.class));
         assertTrue(fields.contains("java/lang/Class.getFields()[Ljava/lang/reflect/Field;"), fields.toString());
+        // #286 review F5: arrayType and getSigners (registration-checked in the image), and loading a class by name.
+        Set<String> misc = reflectiveUses(fixture(ReflectionScanFixtures.ArrayAndLoading.class));
+        for (String u : List.of("java/lang/Class.arrayType()Ljava/lang/Class;", "java/lang/Class.getSigners()[Ljava/lang/Object;",
+                "java/lang/ClassLoader.loadClass(Ljava/lang/String;)Ljava/lang/Class;")) {
+            assertTrue(misc.contains(u), u + " in " + misc);
+        }
+        assertEquals(3, instructionUses(fixture(ReflectionScanFixtures.ArrayAndLoading.class)).values().stream().mapToInt(List::size).sum());
         // The same names on another owner are no reflection.
         assertEquals(Set.of(), reflectiveUses(fixture(ReflectionScanFixtures.SameNames.class)));
         assertEquals(Set.of(), reflectiveUses(fixture(ReflectionScanFixtures.SameNames.Lookalike.class)));
@@ -191,12 +354,10 @@ class EngineReflectionScanTest {
             String name = e.getKey();
             Set<String> uses = reflectiveUses(e.getValue());
             if (uses.isEmpty() || RUNTIME_ONLY.contains(outer(name))) continue;
-            Set<String> allowed = PERMITTED.get(name);
-            if (allowed != null) {
+            Permit permit = PERMITTED.get(name);
+            if (permit != null) {
                 permittedSeen.add(name);
-                var extra = new TreeSet<>(uses);
-                extra.removeAll(allowed);
-                if (!extra.isEmpty()) problems.add(name + ": " + extra + " (beyond its permitted uses)");
+                problems.addAll(permitProblems(name, e.getValue(), permit));
                 continue;
             }
             problems.add(name + ": " + uses);
@@ -211,6 +372,52 @@ class EngineReflectionScanTest {
         }
     }
 
+    /** #286 review F6: a permit is one method's exact calls; a second use elsewhere, or another count, is refused. */
+    @Test
+    void aPermit_coversOneMethodsExactCalls() throws Exception {
+        byte[] b = fixture(ReflectionScanFixtures.PermittedTwice.class);
+        String call = "java/lang/Class.getRecordComponents()[Ljava/lang/reflect/RecordComponent;";
+        Set<String> pool = reflectiveUses(b);
+        String walk = "walk(Ljava/lang/Object;Ljava/lang/String;)I";
+        String other = "other(Ljava/lang/Object;)I";
+        assertEquals(Map.of(walk, List.of(call), other, List.of(call)), instructionUses(b));
+        // Both methods permitted: clean. Only walk: the other method's use is refused, though the constants are the same.
+        assertEquals(List.of(), permitProblems("PermittedTwice", b, new Permit(pool, Map.of(walk, List.of(call), other, List.of(call)))));
+        List<String> onlyWalk = permitProblems("PermittedTwice", b, new Permit(pool, Map.of(walk, List.of(call))));
+        assertEquals(1, onlyWalk.size(), onlyWalk.toString());
+        assertTrue(onlyWalk.get(0).contains(other), onlyWalk.toString());
+        // Another count in the permitted method, and a constant the permit no longer names, are refused too.
+        assertFalse(permitProblems("PermittedTwice", b, new Permit(pool, Map.of(walk, List.of(call, call), other, List.of(call)))).isEmpty());
+        var fewer = new TreeSet<>(pool);
+        fewer.remove(call);
+        assertFalse(permitProblems("PermittedTwice", b, new Permit(fewer, Map.of(walk, List.of(call), other, List.of(call)))).isEmpty());
+        var more = new TreeSet<>(pool);
+        more.add("class java/lang/reflect/Field");
+        assertFalse(permitProblems("PermittedTwice", b, new Permit(more, Map.of(walk, List.of(call), other, List.of(call)))).isEmpty());
+    }
+
+    /** #286 review F7: a type named only in a descriptor is a reference, directly and through another class. */
+    @Test
+    void references_includeDescriptorOnlyTypes() throws Exception {
+        String target = "org/julclang/state/toolchain/DescriptorTarget";
+        String direct = "org/julclang/state/toolchain/DescriptorDirect";
+        String transitive = "org/julclang/state/toolchain/DescriptorTransitive";
+        var classes = Map.of(target, fixture(DescriptorTarget.class), direct, fixture(DescriptorDirect.class), transitive,
+                fixture(DescriptorTransitive.class));
+        // The fixtures are descriptor-only: no class entry names the target in DescriptorDirect, nor DescriptorDirect in
+        // DescriptorTransitive.
+        for (var pair : List.of(List.of(direct, target), List.of(transitive, direct))) {
+            boolean classEntry = false;
+            for (PoolEntry e : ClassFile.of().parse(classes.get(pair.get(0))).constantPool()) {
+                if (e instanceof ClassEntry c && c.asInternalName().equals(pair.get(1))) classEntry = true;
+            }
+            assertFalse(classEntry, pair + ": the fixture has a class entry");
+        }
+        assertTrue(referencedClasses(classes.get(direct)).contains(target));
+        // (DescriptorTransitive names itself: its own class entry.)
+        assertEquals(Set.of(transitive, direct, target), reached(classes, List.of(transitive), n -> n.startsWith("org/julclang/state/toolchain/Descriptor")));
+    }
+
     /**
      * {@link #RUNTIME_ONLY}'s justification: from every class of the engines' directories outside the runtime, following
      * class references through the runtime's own classes, none of those classes is reached.
@@ -218,21 +425,7 @@ class EngineReflectionScanTest {
     @Test
     void theRuntimesReflectiveClasses_areNotReferencedByTheEngines() throws Exception {
         Map<String, byte[]> classes = engineClasses();
-        var reached = new TreeSet<String>();
-        var todo = new ArrayDeque<String>();
-        for (var e : classes.entrySet()) {
-            if (e.getKey().startsWith(RUNTIME)) continue;
-            for (String r : referencedClasses(e.getValue())) {
-                if (r.startsWith(RUNTIME) && reached.add(r)) todo.add(r);
-            }
-        }
-        while (!todo.isEmpty()) {
-            byte[] b = classes.get(todo.pop());
-            if (b == null) continue;
-            for (String r : referencedClasses(b)) {
-                if (r.startsWith(RUNTIME) && reached.add(r)) todo.add(r);
-            }
-        }
+        Set<String> reached = reached(classes, classes.keySet().stream().filter(n -> !n.startsWith(RUNTIME)).toList(), n -> n.startsWith(RUNTIME));
         assertTrue(reached.contains("org/julclang/state/runtime/PlutusBytes"), "the engines refer to PlutusBytes: " + reached);
         var bad = reached.stream().filter(r -> RUNTIME_ONLY.contains(outer(r))).toList();
         assertEquals(List.of(), bad, "runtime classes the engines reach (reached: " + reached + ")");
