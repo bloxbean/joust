@@ -1,6 +1,6 @@
 ---
 title: Architecture decisions
-description: Every JOUST architecture decision record (ADR-0001 to ADR-0023), with its status, the decision in one paragraph and the guide that covers it.
+description: Every JOUST architecture decision record (ADR-0001 to ADR-0026), with its status, the decision in one paragraph and the guide that covers it.
 ---
 
 import { Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
@@ -42,12 +42,14 @@ revision resolved every finding. The resolution is recorded in the ADR itself.
 | [0015](#adr-0015-option-n-npm-toolchain-and-runtime-on-wasm) | Option N: npm toolchain and runtime on Wasm | Accepted (r5); M0 to M4 implemented; the npm packages published by the release pipeline (M5) | [The joust CLI and projects](/apps/cli-and-projects/) |
 | [0016](#adr-0016-keyed-objects) | Keyed objects: one UTxO per key, in a sorted on-chain list | Accepted (r8); M1 to M3 implemented (PR #37); M4 a follow-up | [Keyed objects](/contracts/keyed-objects/) |
 | [0017](#adr-0017-one-joust-new-for-java-and-npm) | One `joust new` for Java and npm: a native `joust` CLI and a JOUST Gradle plugin | Proposed (r5, approved by review); implemented (PR #55) | [The native `joust`](/reference/joust-cli/#the-native-joust) |
-| [0018](#adr-0018-the-jsc-language-an-immutable-contract-language) | The `.jsc` language: an immutable contract language for JavaScript developers | Proposed (r29); M0–M4 exited, M5 (the language server, ADR-0021) built (#130) | [.jsc](/languages/jsc/) |
+| [0018](#adr-0018-the-jsc-language-an-immutable-contract-language) | The `.jsc` language: an immutable contract language, the default for new projects | Proposed (r30); M0–M4 exited, M5 (the language server, ADR-0021) built (#130); "recommended" waits for a security review | [.jsc](/languages/jsc/) |
 | [0019](#adr-0019-programmable-tokens-cip-113) | Programmable tokens (CIP-113): issuers, holders, contracts paid in them | Proposed (r5) | – |
 | [0020](#adr-0020-uplc-transition-programs-off-chain-a-spike) | UPLC transition programs as the off-chain meaning: a spike and its report | Proposed (r12); the spike's "adopt now" items implemented in the engine | [Program manifests](/apps/cli-and-projects/#program-manifests) |
 | [0021](#adr-0021-a-language-server-and-vs-code-extension-for-jsc) | A language server and VS Code extension for `.jsc` | Proposed (r11, with r7a and r7b); M5a–M5e built (#130); the release publishes the extension as `julc.vscode-joust` (D11) | [Editors](/languages/editors/) |
-| [0022](#adr-0022-a-dev-host-for-ides) | A dev host: the project's own JOUST, driven by an IDE over stdio | Proposed (r7) | – |
-| [0023](#adr-0023-the-dev-host-serves-params-contracts-and-governor-calls) | The dev host serves `@Params` contracts and `@AuthorizedBy` calls (ADR-0022 Q7) | Proposed (r4) | – |
+| [0022](#adr-0022-a-dev-host-for-ides) | A dev host: the project's own JOUST, driven by an IDE over stdio | Proposed (r8); protocol 1 and both hosts implemented (#145–#176) | [The dev host](/apps/dev-host/) |
+| [0023](#adr-0023-the-dev-host-serves-params-contracts-and-governor-calls) | The dev host serves `@Params` contracts and `@AuthorizedBy` calls (ADR-0022 Q7) | Proposed (r22); design only | – |
+| [0024](#adr-0024-a-dev-playground) | A dev playground: one generated UI over the dev host, offline and on DevKit | Accepted (r3); M1–M4 implemented (#174, #178, #179, #180) | [The playground](/apps/playground/) |
+| [0026](#adr-0026-an-optional-aiken-on-chain-backend-for-jsc) | An optional Aiken on-chain backend for `.jsc` contracts | Proposed (r37); M1–M4 implemented on `main`, in the next release | [On-chain backends](/languages/aiken-backend/) |
 
 ## The base
 
@@ -346,7 +348,8 @@ Merkle maps, and every feature of the Java contract model. It calls the JuLC sta
 typed `std/*` library, and imports JuLC `@OnchainLibrary` code with exact Java signatures and one body on both sides.
 Equality, time, inputs and audiences are made sound by rule: generated structural equality, a dataflow rule that
 keeps time out of control flow, deep checks on every input, and an explicit audience for every paying method. It still lowers to a
-Java `@StateContract`, so nothing new is trusted on chain; an independent reference interpreter checks the lowering.
+Java `@StateContract`, so with the default JuLC backend nothing new is trusted on chain; an independent reference
+interpreter checks the lowering. ADR-0026 adds an optional Aiken backend for the validator.
 The first language, `.jsc` v1 (ADR-0005), and its migration were removed in r26.
 
 Covered in: [.jsc](/languages/jsc/), [.jsc reference](/languages/jsc-reference/), [Editors](/languages/editors/).
@@ -386,7 +389,9 @@ Covered in: [Editors](/languages/editors/).
 
 ### ADR-0022: A dev host for IDEs
 
-[`0022-dev-host.md`](https://github.com/bloxbean/joust/blob/main/docs/adr/0022-dev-host.md) · Proposed (r7)
+[`0022-dev-host.md`](https://github.com/bloxbean/joust/blob/main/docs/adr/0022-dev-host.md) · Proposed (r8); its
+header still says "design only", but protocol 1, the JVM and Node hosts and the conformance kit are implemented
+(#145–#176)
 
 An IDE (IntelliAda first) deploys and calls contracts through the project's own JOUST, run as a separate process
 that it drives with JSON-RPC over stdio, so a script is always the one the project's JuLC compiles. The host holds no
@@ -395,15 +400,48 @@ from the node the IDE is bound to, and time is the IDE's `now`. It returns unsig
 bound, that the IDE checks against its own anchors before signing (D13). A JVM host serves Gradle projects and a
 Node host npm projects, behind one protocol and one conformance kit.
 
+Covered in: [The dev host](/apps/dev-host/).
+
 ### ADR-0023: The dev host serves params contracts and governor calls
 
-[`0023-dev-host-params-and-governors.md`](https://github.com/bloxbean/joust/blob/main/docs/adr/0023-dev-host-params-and-governors.md) · Proposed (r4)
+[`0023-dev-host-params-and-governors.md`](https://github.com/bloxbean/joust/blob/main/docs/adr/0023-dev-host-params-and-governors.md) · Proposed (r22); design only
 
 Amends ADR-0022 (its Q7). The dev host serves `@Params` contracts and `@AuthorizedBy` instance actions, with a key or a
 Plutus governor as the credential. Params travel with every request, and the IDE applies them to the script from its
 own snapshot, so it anchors on a hash it computed itself. A governor call names the governor, its params and its
 signers. The IDE checks the single zero withdrawal from that governor, and an `Approvals` redeemer naming exactly this
 policy, instance and action.
+
+### ADR-0024: A dev playground
+
+[`0024-dev-playground.md`](https://github.com/bloxbean/joust/blob/main/docs/adr/0024-dev-playground.md)
+· Accepted (r3, by the maintainer on 2026-11-25); M1–M4 implemented (#174, #178, #179, #180)
+
+One generated browser UI for every contract of a project, Java or `.jsc`, npm or Gradle, built from the contracts'
+descriptions over the dev host. `joust playground` is offline by default: an in-memory ledger, test identities and a
+form per call, with nothing attached to a network; `--mode devkit` runs the same page on Yaci DevKit, and `joust dev`
+mounts it there. Every prepared transaction is checked by the page against its own anchors before an identity signs
+it, as a wallet's page would. A session can be saved as a scenario and replayed offline in CI (`joust scenario`), and
+the transitions view and coverage report show which of a contract's transitions a session or a test suite reached.
+
+Covered in: [The playground](/apps/playground/), [the joust CLI](/reference/joust-cli/#scenario-tests).
+
+### ADR-0026: An optional Aiken on-chain backend for .jsc
+
+[`0026-aiken-onchain-backend.md`](https://github.com/bloxbean/joust/blob/main/docs/adr/0026-aiken-onchain-backend.md)
+· Proposed (r37); M1–M4 implemented on `main`, in the next release
+
+A build may compile a `.jsc` contract's validator with Aiken instead of JuLC (`"onchain": "aiken"`,
+`joust { onchain = 'aiken' }`); Java contracts always build with JuLC. The motive is reach: Aiken has the largest
+contract-developer community on Cardano, and a validator in readable Aiken is one its developers can audit. One `.jsc`
+source keeps the same client, description, transition programs and transactions: only the validator script changes.
+The JuLC validator is the specification of the Aiken one, check by check, and the Aiken validator runs as a new leg of
+every differential and attack test, with equal verdicts required and no unexplained mutant. Builds are pinned and
+hermetic (one Aiken compiler version, a vendored stdlib, a JOUST support library), and what is not ported is refused
+through allow-lists (`JSC1400`–`JSC1405`). The Aiken scripts are not smaller: under the JuLC that the next release
+brings, JuLC's script is the smaller one for 58 of the 66 contracts both build.
+
+Covered in: [On-chain backends: JuLC and Aiken](/languages/aiken-backend/), [Examples: dsl-aiken](/reference/examples/#dsl-aiken-dsl-aiken-m3-dsl-aiken-m4).
 
 ## Research behind the ADRs
 

@@ -3,20 +3,81 @@ title: "Bank: owned objects"
 description: Run a bank where each customer's account is its own UTxO, so customers act in parallel, with shared settings read by reference and an escape hatch.
 ---
 
-import { Steps, Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
+import { Tabs, TabItem, Steps, Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
-In this tutorial you run `examples/bank`: a bank with shared settings (an admin, a paused flag, a withdrawal limit)
-and one account per customer. Each account is an [owned object](/contracts/owned-objects/), its own UTxO, so two
-customers can deposit and withdraw in the same block without queueing behind each other. You will see the shared
-settings read without being spent, and an account closed while the bank is paused.
+In this tutorial you run a bank with shared settings (an admin, a paused flag, a withdrawal limit) and one account
+per customer. Each account is an [owned object](/contracts/owned-objects/), its own UTxO, so two customers can
+deposit and withdraw in the same block without queueing behind each other. You will see the shared settings read
+without being spent, and an account closed while the bank is paused. The contract is
+[`Bank.jsc`](https://github.com/bloxbean/joust/blob/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Bank.jsc);
+its Java twin is [`examples/bank`](https://github.com/bloxbean/joust/tree/main/examples/bank).
 
 <Aside type="caution" title="Experimental, pre-release">
-JOUST is experimental and pre-release (not for production). The tutorial runs in a JOUST checkout with JDK 25; for your own project, start
-from `joust new` ([Quick start: Java & Gradle](/start/quick-start-java/)).
-You also need Yaci DevKit: `yaci-devkit up --enable-yaci-store`.
+
+JOUST is experimental and pre-release: use it on DevKit and testnets, never to hold value. `.jsc` is a preview: the
+same file may compile to a different script hash in a later JOUST, and an independent security review of how `.jsc`
+compiles to the validator is pending.
+
 </Aside>
 
 ## The contract
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Bank.jsc"
+contract Bank(maxDatumBytes = 160) {
+  state { admin: Key, paused: Bool, withdrawLimit: Int }
+
+  owned Account { owner: Key, saved: Int }
+
+  init(withdrawLimit: Int) {
+    return { admin: caller, paused: false, withdrawLimit }
+  }
+
+  action setPaused(pause: Bool) only admin {
+    return { ...state, paused: pause }
+  }
+
+  action setLimit(limit: Int) only admin {
+    require(limit > 0, "limit must be positive")
+    return { ...state, withdrawLimit: limit }
+  }
+
+  // Opens an account for the caller, with a first deposit.
+  owned init Account.open(bank: shared) payable {
+    require(!bank.paused, "the bank is paused")
+    return { owner: caller, saved: received }
+  }
+
+  owned action Account.deposit() payable only owner {
+    require(received > 0, "deposit must be positive")
+    return { ...state, saved: saved + received }
+  }
+
+  // Takes money out, within the bank's limit, unless the bank is paused.
+  owned action Account.withdraw(bank: shared, amount: Int) only owner {
+    require(!bank.paused, "the bank is paused")
+    require(amount > 0 && amount <= bank.withdrawLimit, "amount outside the withdrawal limit")
+    require(amount <= saved, "insufficient balance")
+    pay(owner, amount)
+    return { ...state, saved: saved - amount }
+  }
+
+  // The owner closes the account and takes everything (works even when the bank is paused).
+  owned destroy Account.close() only owner {
+    pay(owner, balance)
+  }
+
+  view paused(): Bool = paused
+}
+```
+
+The account's amount is `saved`: in `.jsc`, `balance` is a built-in (what the UTxO holds), so the Java twin's field
+name `balance` is not available.
+
+</TabItem>
+<TabItem label="Java">
 
 ```java title="examples/bank/src/main/java/org/julclang/state/examples/bank/Bank.java"
 @StateContract(maxDatumBytes = 160)
@@ -76,14 +137,83 @@ public class Bank {
 }
 ```
 
-- `State` is the instance: one UTxO, changed only by the admin's `@Action`s.
-- `Account` is `@Owned`: every `open` creates a new UTxO holding an `Account`, with a 29-byte token starting `0x4F`.
-- `@Shared State bank` gives `open` and `withdraw` the bank's settings through a reference input. They read it; they
-  never spend it.
-- `close` takes no `@Shared` parameter. That makes it the *escape hatch*: it needs nothing from the bank, so it works
-  whatever the bank's state. The processor requires one for every owned type.
+In Java the owned type is an `@Owned` record, its calls are `@OwnedInit`, `@OwnedAction` and `@OwnedDestroy`, and a
+shared read is a `@Shared State` parameter.
+
+</TabItem>
+</Tabs>
+
+- The `state` is the instance: one UTxO, changed only by the admin's actions.
+- `Account` is an owned type: every `open` creates a new UTxO holding an `Account`, with a 29-byte token starting
+  `0x4F`. An owned call's `only owner` names the account's field.
+- `bank: shared` gives `open` and `withdraw` the bank's settings through a reference input (an input the transaction
+  reads but does not spend). They read it; they never spend it.
+- `close` takes no shared parameter. That makes it the *escape hatch*: it needs nothing from the bank, so it works
+  whatever the bank's state. The compiler requires one for every owned type: an owned destroy with no shared
+  parameter and no deadline (`JSC1209`).
 
 ## Run it
+
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+In a project from the [Quick start](/start/quick-start/) (no DevKit needed), copy the contract and its ABI manifest
+into `contracts/app/`, as in the [vault tutorial](/tutorials/vault/#run-it):
+
+```sh
+B=https://raw.githubusercontent.com/bloxbean/joust/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
+curl -fsS -o contracts/app/Bank.jsc $B/Bank.jsc
+curl -fsS -o contracts/app/Bank.abi.json $B/Bank.abi.json
+```
+
+Save this test as `test/bank.test.js`, then run `npx joust test`:
+
+```js title="test/bank.test.js"
+// Bank, offline: one account per customer, each its own UTxO; accounts read the bank's state through a reference input.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { offline } from '@julclang/joust/test';
+import { Bank } from '../build/joust/Bank.js';
+
+const contracts = JSON.parse(readFileSync(new URL('../build/joust/contracts.json', import.meta.url), 'utf8'));
+const ADA = 1_000_000n;
+
+test('a bank: accounts in parallel, a limit, a pause, and the escape hatch', { timeout: 300_000 }, async () => {
+  const net = await offline({ contracts });
+  const [admin, ann, ben] = [await net.wallet(100), await net.wallet(100), await net.wallet(100)];
+  const bank = new Bank(await net.options('org.julclang.state.examples.dsl.Bank', admin));
+  const { instance: b } = await bank.deploy(admin, { withdrawLimit: 50n * ADA });
+
+  const { object: annAccount } = await b.open(ann, {}, { lovelace: 20n * ADA });
+  const { object: benAccount } = await b.open(ben, {}, { lovelace: 10n * ADA });
+  await annAccount.deposit(ann, {}, { lovelace: 5n * ADA });
+  assert.equal((await annAccount.read()).value.saved, 25n * ADA);
+  await assert.rejects(annAccount.withdraw(ben, { amount: ADA }));                  // only the account's owner
+  await annAccount.withdraw(ann, { amount: 3n * ADA });
+  assert.equal((await annAccount.read()).value.saved, 22n * ADA);
+  assert.equal((await b.objects()).length, 2);
+
+  await b.setPaused(admin, { pause: true });
+  await assert.rejects(benAccount.withdraw(ben, { amount: ADA }), /the bank is paused/);
+  await benAccount.close(ben);                                                      // closing works even when paused
+  assert.equal(await benAccount.read(), null);
+  assert.deepEqual(net.ledger.acceptedAttacks(), []);
+});
+```
+
+- `b.open(...)` returns the new account as `object`, a typed handle whose methods are the account's owned calls.
+  `b.account(id)` gives the same handle for an id you stored.
+- `read()` returns `{ ref, type, value, lovelace }`: `value` is the decoded `Account`.
+- `b.objects()` lists every owned object of the instance on chain, each with its id, type, decoded value and
+  lovelace.
+- The paused withdraw is refused with the contract's message before anything is built; the close still works,
+  because it reads nothing from the bank.
+
+</TabItem>
+<TabItem label="Gradle">
+
+From a clone of the JOUST repository, with JDK 25 and Yaci DevKit (`yaci-devkit up --enable-yaci-store`):
 
 <Steps>
 
@@ -123,8 +253,7 @@ public class Bank {
    account's id (29 bytes, so 58 hex characters starting `4f`) and a balance of `20000000` lovelace. Then it closes the
    account, and Ann gets everything back, the account's deposit included.
 
-   *What this taught:* `bank.open` returns a typed handle (`AccountObject`) whose methods are the `@OwnedAction`s and
-   `@OwnedDestroy`s.
+   *What this taught:* `bank.open` returns a typed handle (`AccountObject`) whose methods are the owned calls.
 
 3. **Two customers at once.** The DevKit test runs two customers from separate threads:
 
@@ -153,7 +282,7 @@ public class Bank {
 
 4. **Pause the bank, then close anyway.** The same test continues:
 
-   ```java
+   ```java title="examples/bank/src/test/java/org/julclang/state/examples/bank/BankDevnetTest.java"
    assertThrows(RequireException.class, () -> annAcct.withdraw(ben, ADA), "not the owner");
    assertThrows(RequireException.class, () -> annAcct.withdraw(ann, ADA.multiply(BigInteger.valueOf(21))), "over limit");
 
@@ -170,26 +299,24 @@ public class Bank {
 
 </Steps>
 
-## From a page
+The [`dapp` example](https://github.com/bloxbean/joust/blob/main/examples/dapp/README.md) puts the Java bank in a
+browser page, with the same generated JavaScript client (`./gradlew :examples:dapp:run`, then
+`http://localhost:8095`): open an account, deposit, withdraw and close, with every transaction checked by the page
+before the wallet signs.
 
-The `dapp` example puts the bank in a browser page, using a typed client generated from the contract's description.
-Follow [its README](https://github.com/bloxbean/joust/blob/main/examples/dapp/README.md) to run it
-(`./gradlew :examples:dapp:run`, then `http://localhost:8095`). Open an account, deposit, withdraw and close; every
-transaction is checked by the page before the wallet signs. The calls are short:
+</TabItem>
+</Tabs>
 
-```js title="examples/dapp/frontend/src/main.js (adapted)"
-const inst = bank.at(bankId);
-await inst.open(wallet, {}, { lovelace: 30_000_000n });               // @OwnedInit @Payable
+## With the Aiken backend
 
-const accounts = (await inst.objects()).filter((o) => o.value.owner === myKeyHash);
-const acct = inst.account(accounts[0].id);                           // a handle per owned type
-await acct.deposit(wallet, {}, { lovelace: 5_000_000n });
-await acct.withdraw(wallet, { amount: 10_000_000n });
-await acct.close(wallet);
-```
+{/* unreleased: the Aiken backend */}
+<Aside type="note" title="In the next release">
+The Aiken backend is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet.
+</Aside>
 
-`inst.objects()` lists every owned object of the instance on chain, each with its id, type, decoded value and
-lovelace.
+`Bank.jsc` also builds with the [Aiken backend](/languages/aiken-backend/) (`"onchain": "aiken"` in
+`joust.config.json`), and the offline test above passes unchanged with it. The Java twin always builds with JuLC.
 
 ## What you built
 
@@ -199,9 +326,11 @@ lovelace.
 
 ## Going further
 
-- **Several owned types and moves.** `examples/guild` has heroes and items, and moves a hero to another guild with
-  `@Into` and `@Admits`; see [Owned objects](/contracts/owned-objects/#moving-an-object-to-another-instance).
-- **Maps inside objects.** `Armory` in the same example gives each player a vault with a MerkleMap inventory.
+- **Several owned types and moves.** `Guild.jsc` in `examples/dsl` (Java twin `examples/guild`) has heroes and items,
+  and moves a hero to another guild; see
+  [Owned objects](/contracts/owned-objects/#moving-an-object-to-another-instance).
+- **Maps inside objects.** `Armory.jsc` (Java twin `Armory` in `examples/guild`) gives each player a vault with a
+  BigMap inventory.
 - **Objects holding tokens.** The [DEX tutorial](/tutorials/dex-assets/) ends with a marketplace whose listings hold
   their NFT.
 
@@ -210,6 +339,6 @@ lovelace.
 <CardGrid>
   <LinkCard title="Owned objects" href="/contracts/owned-objects/" description="Every rule, the datum layout, moves and maps in objects." />
   <LinkCard title="Pool: batched intents" href="/tutorials/pool-batched-intents/" description="When the shared state itself is hot." />
-  <LinkCard title="JavaScript clients" href="/apps/javascript-clients/" description="Generated clients and the page verifier." />
-  <LinkCard title="Testing" href="/contracts/testing/" description="The harness and the attack suite." />
+  <LinkCard title="Calling contracts from TypeScript" href="/apps/javascript-clients/" description="Generated clients and the page verifier." />
+  <LinkCard title="Testing" href="/contracts/testing/" description="Offline tests, the attack suite and DevKit tests." />
 </CardGrid>

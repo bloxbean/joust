@@ -10,10 +10,23 @@ that covers it in depth.
 
 ## A–C
 
+### ABI manifest
+
+The committed file `<Name>.abi.json` beside a `.jsc` contract, fixing how its datum and redeemers are encoded. A
+change to the encoding strands instances already deployed, so the build refuses a missing or changed manifest until
+you accept it (`joust build --accept-abi`) and commit it. See [the ABI manifest](/languages/jsc/#the-abi-manifest).
+
 ### ADA, lovelace and tADA
 
 ADA is Cardano's currency. **Lovelace** is its smallest unit: 1 ADA = 1,000,000 lovelace. Contract code counts in
-lovelace (`BigInteger`). **tADA** is test ADA on a test network (preview, Yaci DevKit), with no value.
+lovelace (`Int` in `.jsc`, `BigInteger` in Java). **tADA** is test ADA on a test network (preview, Yaci DevKit), with no value.
+
+### Aiken
+
+A functional language for Cardano validators, with its own compiler (aiken-lang.org). JOUST's optional
+[Aiken backend](#on-chain-backend) generates a `.jsc` contract's validator as an Aiken project and compiles it with the
+pinned Aiken compiler. JOUST also uses Aiken's Merkle Patricia Forestry format for [MerkleMaps](#mpf-merkle-patricia-forestry).
+See [On-chain backends: JuLC and Aiken](/languages/aiken-backend/).
 
 ### Anchor
 
@@ -24,13 +37,19 @@ head at least). The insert spends it and relinks it to the new key. See [Keyed o
 
 `Attacks` in `julc-state-testkit`: for every transaction a test accepts, it applies every applicable mutation (a
 replaced datum, a lovelace skimmed, a required signer missing, two thread tokens minted, ...) and requires the validator to reject each
-one (ADR-0001 D16). See [Testing](/contracts/testing/).
+one. See [Testing](/contracts/testing/).
 
 ### Batcher
 
-Anyone who collects pending [intents](#intent) and applies them to an instance in one transaction (ADR-0004). The
+Anyone who collects pending [intents](#intent) and applies them to an instance in one transaction. The
 batcher is permissionless: the validator checks each intent's effect, so the batcher cannot cheat. See
 [Batched intents](/contracts/batched-intents/).
+
+### BigMap
+
+The `.jsc` name of a [MerkleMap](#merklemap): `BigMap<K, Int>` or `BigMap<K, Bytes>`, an unbounded map held on chain
+as a 32-byte root, read and written with `get`, `has`, `m[k]`, `set` and `delete`. An inline `Map<K, V>` instead lives whole in the datum. See
+[MerkleMaps](/contracts/merklemaps/).
 
 ### Blockfrost
 
@@ -41,7 +60,7 @@ with a project id from `BLOCKFROST_PREVIEW_PROJECT_ID`) or Yaci Store's compatib
 ### ByAction
 
 The mint redeemer a contract uses to mint or burn its own user tokens (LP tokens, NFTs) during an action. It names the
-input being spent (`by`), so the mint is valid only together with that call (ADR-0007). See
+input being spent (`by`), so the mint is valid only together with that call. See
 [Native assets, mints and sends](/contracts/assets-mints-sends/).
 
 ### CCL (cardano-client-lib)
@@ -69,7 +88,7 @@ the page verifier checks it. See [Fees and script size](/contracts/fees-and-size
 
 ### Compose
 
-The runtime's way to put several contracts' calls into one transaction (ADR-0011), for example a purchase that reads
+The runtime's way to put several contracts' calls into one transaction, for example a purchase that reads
 an oracle and a post to that oracle. `Compose.prepare()` builds the transaction for a wallet to sign. See
 [Reads and composition](/contracts/reads-and-composition/).
 
@@ -95,7 +114,7 @@ writes them to `deployments.<network>.json`; they are not part of the descriptio
 ### Deposit
 
 A payment from one contract call into another JOUST instance, taken in by a `@Receives` action in the same composed
-transaction (ADR-0011 D3). See [Deposits](/contracts/deposits/).
+transaction. See [Deposits](/contracts/deposits/).
 
 ### Description
 
@@ -119,13 +138,13 @@ instance they come from, and claims sends in a shared output registry, so no out
 
 The JOUST runtime compiled to WebAssembly (GraalVM [Web Image](#web-image)), shipped in `@julclang/joust-runtime`. It
 prepares transactions in Node or in a page's worker, as a pure function of a call request and a chain snapshot: all
-I/O stays in JavaScript (ADR-0015 D5). A second engine, the toolchain, compiles contracts in Node for `joust build`.
+I/O stays in JavaScript. A second engine, the toolchain, compiles contracts in Node for `joust build`.
 See [@julclang/joust-runtime](/reference/joust-runtime/).
 
 ### Governor
 
 A plain JuLC validator, used as a withdraw-zero script, whose approval an `@AuthorizedBy` method requires. A call it
-approves withdraws zero from its stake credential with an `Approvals` redeemer naming exactly that call (ADR-0009 D3).
+approves withdraws zero from its stake credential with an `Approvals` redeemer naming exactly that call.
 See [Authorization](/contracts/authorization/).
 
 ### Harness
@@ -136,7 +155,7 @@ runtime's, without a network, and reports the budget. See [Testing](/contracts/t
 ### Holding
 
 The datum of an [owned object](#owned-object): the owning instance's id and the owned record. With several owned types
-each has its own `Holding_<Type>` (ADR-0012). See [Owned objects](/contracts/owned-objects/).
+each has its own `Holding_<Type>`. See [Owned objects](/contracts/owned-objects/).
 
 ### Inline datum
 
@@ -159,29 +178,32 @@ a deadline. Its token is 29 bytes starting `0x49`. A [batcher](#batcher) applies
 
 ### .jsc
 
-JOUST's compact contract language, lowered to a Java `@StateContract` at build time (ADR-0005). See
-[.jsc](/languages/jsc/).
+JOUST's contract language and the default for new projects (a preview: compiled hashes may still change, and a
+security review of its compilation is pending). A `.jsc` file starts with the header `jsc 1`; the build checks it and
+lowers it to a Java `@StateContract`, which then compiles as a Java contract does. See [.jsc](/languages/jsc/).
 
 ### JuLC
 
-The Java to UPLC compiler JOUST builds on (julc.dev). It compiles the generated validator, and the transition programs,
-from a subset of Java. See [Java](/languages/java/).
+The Java to UPLC compiler JOUST builds on (julc.dev). It compiles the transition programs and, as the default
+[on-chain backend](#on-chain-backend), the generated validator, from a subset of Java (a `.jsc` contract is lowered to
+that subset first). See [Java](/languages/java/).
 
 ### Keyed object
 
 An [owned object](#owned-object) with a key (`@Owned(key = "...")`): at most one per key and instance, each its own
-UTxO with a 29-byte token starting `0x4B`, kept in a sorted on-chain list whose neighbours prove uniqueness (ADR-0016).
+UTxO with a 29-byte token starting `0x4B`, kept in a sorted on-chain list whose neighbours prove uniqueness.
 See [Keyed objects](/contracts/keyed-objects/).
 
 ### MapVerifier
 
 The shared withdraw-zero script (`julc-state-verifier`) that checks every [MerkleMap](#merklemap) claim in a
-transaction: each read and write proven against the old root, leading to the new root (ADR-0002 D9). Published and
+transaction: each read and write proven against the old root, leading to the new root. Published and
 registered once per network. See [MerkleMaps](/contracts/merklemaps/).
 
 ### MerkleMap
 
-A state component holding an unbounded key-value map as a 32-byte [root](#root). Calls carry proofs of the keys they
+A state component holding an unbounded key-value map as a 32-byte [root](#root) (`MerkleMap` in Java, [`BigMap`](#bigmap)
+in `.jsc`). Calls carry proofs of the keys they
 read and write. See [MerkleMaps](/contracts/merklemaps/).
 
 ### Min-ADA
@@ -211,15 +233,22 @@ non-membership proofs. See [MerkleMaps](/contracts/merklemaps/).
 A JSON interface to a Cardano node. `@julclang/state-client` has an Ogmios chain provider beside the Blockfrost one.
 See [Networks and chain providers](/apps/networks-and-providers/).
 
+### On-chain backend
+
+What compiles a contract's validator: **JuLC**, the default, or **Aiken**, an option for `.jsc` contracts
+(`"onchain": "aiken"` in `joust.config.json`, `joust { onchain = 'aiken' }` in Gradle). The backend changes only the
+script: the client, the description's calls and the transactions are the same. Java contracts always build with JuLC.
+See [On-chain backends: JuLC and Aiken](/languages/aiken-backend/).
+
 ### Output verifier
 
 The shared withdraw-zero script that checks the output-claim registry: each `Send` claims one output, so no output
-counts for two obligations (ADR-0007 D5). See [Native assets, mints and sends](/contracts/assets-mints-sends/).
+counts for two obligations. See [Native assets, mints and sends](/contracts/assets-mints-sends/).
 
 ### Owned object
 
 A per-user UTxO beside an instance (`@Owned` record), with its own 29-byte token starting `0x4F`. Users act on their
-own objects in parallel, reading the shared state by reference (ADR-0003, ADR-0012). See
+own objects in parallel, reading the shared state by reference. See
 [Owned objects](/contracts/owned-objects/).
 
 ## P–S
@@ -278,7 +307,7 @@ See [MerkleMaps](/contracts/merklemaps/).
 ### Script purpose
 
 Why a script runs: spending a UTxO, minting, withdrawing rewards, certifying, voting or proposing. JOUST methods use
-spend and mint; `@Withdraw`, `@Certify`, `@Votes` and `@Propose` handle the others (ADR-0010). See
+spend and mint; `@Withdraw`, `@Certify`, `@Votes` and `@Propose` handle the others. See
 [Staking and governance](/contracts/staking-and-governance/).
 
 ### Seed
@@ -288,8 +317,8 @@ or intent id is a hash of it. See [State and lifecycle](/contracts/state-and-lif
 
 ### Send
 
-`Send(to, value, datum)`: an output a call sends to any address, key or script, with any datum and native assets
-(ADR-0007). See [Native assets, mints and sends](/contracts/assets-mints-sends/).
+`Send(to, value, datum)` in Java, `send(to, value, datum)` in `.jsc`: an output a call sends to any address, key or
+script, with any datum and native assets. See [Native assets, mints and sends](/contracts/assets-mints-sends/).
 
 ### SRI (Subresource Integrity)
 
@@ -319,7 +348,7 @@ the instance. See [Security model](/contracts/security-model/).
 ### Transition program
 
 A contract method compiled on its own to UPLC, which the engine runs (in JuLC's VM) to compute the next state where
-the contract's Java classes do not exist (ADR-0015 D3). See [@julclang/joust-runtime](/reference/joust-runtime/).
+the contract's Java classes do not exist. See [@julclang/joust-runtime](/reference/joust-runtime/).
 
 ### TTL and validity interval
 
@@ -351,7 +380,7 @@ A `@View` method: reads the state off chain, with no transaction. See [State and
 ### WalletAccount
 
 An address-only account for the Java runtime: it has no keys, so the transaction is prepared (`Compose.prepare()`) for
-a wallet to sign (ADR-0013). See [Wallets](/apps/wallets/).
+a wallet to sign. See [Wallets](/apps/wallets/).
 
 ### Web Image
 

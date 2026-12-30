@@ -5,5 +5,5 @@ export const SITE = {
   name: 'JOUST',
   tagline: 'State Contract Simplified',
   description:
-    'JOUST: write Cardano smart contracts in Java as state plus actions. The same method runs on chain and off; JOUST generates the validator and a typed client on cardano-client-lib. Also .jsc, and JavaScript (experimental).',
+    'JOUST: Cardano smart contracts as state and actions, in .jsc or Java. It generates the validator (JuLC or Aiken) and typed TypeScript and Java clients.',
 };

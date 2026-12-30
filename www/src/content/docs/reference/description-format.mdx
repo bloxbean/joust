@@ -5,20 +5,35 @@ description: The JSON description JOUST writes for every contract (CIP-57 plus x
 
 import { Aside, LinkCard, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
 
-Every `@StateContract` (and every `.jsc` contract) gets a **description**: one JSON document that tells a client
+Every `.jsc` contract (and every Java `@StateContract`) gets a **description**: one JSON document that tells a client
 everything it needs to encode calls, decode state and verify a prepared transaction, without the Java classes. The
 JavaScript client, the typed clients `joust-gen` writes, the runtime engine, the prepare service and the JVM's
 described dispatcher all read it.
 
 The description is a [CIP-57](/reference/glossary/#cip-57) blueprint (`preamble`, `validators`, `definitions`) with
 one extra key, `x-joust`, that describes the contract's model: its creations, actions, views, owned types, policies,
-intents and purposes. This page documents every key, as `DescriptionWriter` writes it
+intents, purposes and, for an Aiken build, its on-chain backend. This page documents every key, as `DescriptionWriter` writes it
 ([`julc-state-processor/.../gen/DescriptionWriter.java`](https://github.com/bloxbean/joust/blob/main/julc-state-processor/src/main/java/org/julclang/state/processor/gen/DescriptionWriter.java)).
 
 ## Where it is written
 
-<Tabs syncKey="lang">
-<TabItem label="Java">
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+`joust build` (from `@julclang/joust`) compiles `contracts/**/*.jsc` and `*.java` into `build/joust/`:
+
+| File | What it holds |
+|---|---|
+| `<Contract>.json` | The description (CIP-57 plus `x-joust` version 2) |
+| `<Contract>.plutus` | The compiled validator, CBOR hex |
+| `<Contract>.js`, `<Contract>.d.ts` | The typed client (`joust-gen`), with the description inlined |
+| `contracts.json` | What the runtime loads: `[{ description, script, transitions, manifest, built }]`; `built` is `{ joust, engine, julc }`, plus `onchain` (the Aiken build record) for a contract built with Aiken |
+| `joust.lock.json` | The versions that built it, including `descriptionVersion: 2`, and each contract's script hash |
+
+A `.jsc` contract is lowered to a Java `@StateContract` first, so it gets the same description as a Java contract.
+
+</TabItem>
+<TabItem label="Gradle">
 
 The annotation processor writes the description as a class-output resource:
 
@@ -27,26 +42,11 @@ META-INF/joust/<package>.<Contract>.json
 ```
 
 In a Gradle module it lands in `build/classes/java/main/META-INF/joust/` and ships inside the jar. For example,
-`examples/counter` produces `META-INF/joust/org.julclang.state.examples.counter.Counter.json`.
-
-</TabItem>
-<TabItem label=".jsc">
-
-A `.jsc` contract is lowered to a Java `@StateContract` first, so it gets the same description from the processor
-(Gradle) or from the toolchain (npm). `examples/dsl` writes descriptions for `Jar`, `Points` and `Guards`.
-
-</TabItem>
-<TabItem label="JavaScript">
-
-`joust build` (from `@julclang/joust`) compiles `contracts/**/*.java` and `*.jsc` into `build/joust/`:
-
-| File | What it holds |
-|---|---|
-| `<Contract>.json` | The description (CIP-57 plus `x-joust` version 2) |
-| `<Contract>.plutus` | The compiled validator, CBOR hex |
-| `<Contract>.js`, `<Contract>.d.ts` | The typed client (`joust-gen`), with the description inlined |
-| `contracts.json` | What the runtime loads: `[{ description, script, transitions, manifest, built: { joust } }]` |
-| `joust.lock.json` | The versions that built it, including `descriptionVersion: 2` |
+`examples/counter` produces `META-INF/joust/org.julclang.state.examples.counter.Counter.json`. The plugin's
+`generateJsc` task lowers each `.jsc` file to Java first, so `.jsc` contracts get theirs the same way (`examples/dsl`
+writes one for each of its contracts). A contract built with the Aiken backend also gets a build record,
+`META-INF/joust/onchain/<package>.<Contract>.json` (the compiler, the standard library, the trace level and the script
+hash).
 
 </TabItem>
 </Tabs>
@@ -64,7 +64,7 @@ the same on every network.
 
 This is the description of `examples/counter`'s `Counter`, a state of `count` and `owner` with an `increment` anyone
 may call, a `reset` and a `close` for the owner, and a `count` view. The file has about 430 lines; the parts below are
-taken from it unchanged, with repeated entries left out.
+taken from it unchanged, with repeated entries left out and the preamble's description shortened.
 
 ```java title="examples/counter/src/main/java/org/julclang/state/examples/counter/Counter.java"
 @StateContract(maxDatumBytes = 128)
@@ -86,7 +86,7 @@ and the `Calls` redeemer.
 {
   "preamble": {
     "title": "org.julclang.state.examples.counter.Counter",
-    "description": "JOUST contract Counter (ADR-0013 D3)",
+    "description": "JOUST contract Counter (…)",
     "version": "0.0.0",
     "plutusVersion": "v3",
     "compiler": { "name": "joust" }
@@ -192,7 +192,7 @@ The types: every record, sealed interface and generated redeemer, keyed by its f
 
 | Key | What it is |
 |---|---|
-| `preamble` | CIP-57's preamble: `title` (`<package>.<Contract>`), `description` (`"JOUST contract <Name> (ADR-0013 D3)"`), `version` (`"0.0.0"`), `plutusVersion` (`"v3"`), `compiler` (`{ "name": "joust" }`) |
+| `preamble` | CIP-57's preamble: `title` (`<package>.<Contract>`), `description` (`"JOUST contract <Name>"` followed by a fixed reference to the design record), `version` (`"0.0.0"`), `plutusVersion` (`"v3"`), `compiler` (`{ "name": "joust" }`) |
 | `validators` | The generated validator's two purposes (below). No compiled code: the script is a separate output (`<Contract>.plutus`, or JuLC's `META-INF/plutus/` blueprint) |
 | `x-joust` | The contract's model (below) |
 | `definitions` | Every schema the document refers to, keyed by fully qualified Java name |
@@ -202,10 +202,11 @@ The types: every record, sealed interface and generated redeemer, keyed by its f
 | Entry | Present | Datum | Redeemer |
 |---|---|---|---|
 | `<Validator>.mint` | Always | None | `<package>.<Validator>.Lifecycle` |
-| `<Validator>.spend` | When the contract has any spend call | The state; with `@Owned` types, a `Datum` schema whose `anyOf` is the state followed by each owned type's `Holding` | `<package>.<Validator>.Calls` |
+| `<Validator>.spend` | When the contract has any spend call | The state; with owned types, a `Datum` schema whose `anyOf` is the state followed by each plain owned type's `Holding`, then each keyed type's `Head_T`, `Keyed_T` and `Retired_T` | `<package>.<Validator>.Calls` |
 
-The spend validator tells the state and an owned object's `Holding` apart by token kind (32-byte instance tokens,
-29-byte `0x4F` object tokens), so the datum's `anyOf` is not tagged further.
+The spend validator tells the state, an owned object's `Holding` and a keyed list's datums apart by token kind
+(32-byte instance tokens, 29-byte `0x4F` object tokens, 29-byte `0x4B` keyed tokens), so the datum's `anyOf` is not
+tagged further.
 
 ### definitions
 
@@ -215,9 +216,10 @@ redeemers the processor generates:
 
 | Key | Present | Constructors |
 |---|---|---|
-| `<package>.<Validator>.Calls` | When there are spend calls | One per action and destroy, then one per owned action and owned destroy, in the generated validator's `permits` order. With `@Batched` actions, three more: `Batch(validFrom, validTo)`, `InBatch`, `CancelIntent` |
-| `<package>.<Validator>.Lifecycle` | Always | `CreateInstance(seed, ...)` at 0, `BurnInstance` at 1, then one per `@OwnedInit` (`seed`, `instance`, ...), `CreateIntent(seed, intent)` with `@Batched`, `ByAction(by)` when the contract mints, `Adopt(seed, ...)` with `@Migrate` |
-| `<package>.<Validator>.<Holding>` | Per `@Owned` type | `Holding(instance, value)`: the owning instance id and the owned record. With one owned type the name is `Holding`; with several, `Holding_<Type>` (ADR-0012), each at its own tag |
+| `<package>.<Validator>.Calls` | When there are spend calls | One per action and destroy, then one per owned action and owned destroy, in the generated validator's `permits` order. With `@Batched` actions, three more: `Batch(validFrom, validTo)`, `InBatch`, `CancelIntent`. With keyed types, `Link` after them |
+| `<package>.<Validator>.Lifecycle` | Always | `CreateInstance(seed, ...)` at 0, `BurnInstance` at 1, then one per owned init (`seed`, `instance`, ...; a keyed insert takes `instance`, `anchor`, ...), `Remove_<Type>(anchor, removed)` per keyed type that has removals, `CreateIntent(seed, intent)` with `@Batched`, `ByAction(by)` when the contract mints, `Adopt(seed, ...)` with `@Migrate` |
+| `<package>.<Validator>.<Holding>` | Per plain owned type | `Holding(instance, value)`: the owning instance id and the owned record. With one owned type the name is `Holding`; with several, `Holding_<Type>`, each at its own tag |
+| `<package>.<Validator>.Head_<Type>`, `Keyed_<Type>`, `Retired_<Type>` | Per keyed type | A list's head `(instance, next, linkedAt)`, a node `(instance, next, linkedAt, value)` and a retired node `(instance, next, linkedAt, key)` |
 | `<package>.<Validator>.Intent` | With `@Batched` | `Intent(instance, owner, refund, deadline, received, call)` |
 | `<package>.<Validator>.IntentCall` | With `@Batched` | One per batched action, its arguments as fields |
 | `<package>.<Validator>.IntentRefund` | With `@Batched` | `IntentRefund(intent)`: the tag on an intent's refund output |
@@ -228,8 +230,10 @@ A `$ref` is `#/definitions/<key>`, with `~` written `~0` and `/` written `~1` (J
 
 Each `Calls` and `Lifecycle` constructor lays out its fields as the validator generator does:
 
-1. `seed` (a `TxOutRef`), for creations: the input whose spending makes the token name unique;
-2. `instance` (bytes), for an `@OwnedInit`: the instance that will own the object;
+1. `seed` (a `TxOutRef`), for creations: the input whose spending makes the token name unique (a keyed insert has
+   none);
+2. `instance` (bytes), for an owned init: the instance that will own the object; a keyed insert then takes `anchor`
+   (a `TxOutRef`), the list entry it links after;
 3. `into` (bytes), for an `@Into` move: the destination instance;
 4. the method's own arguments, in declaration order;
 5. `ctx` (`Ctx`), when the method takes `Ctx`;
@@ -267,19 +271,21 @@ the right arity (`isBool` and `isOptional` in `js/state-client/src/data.js`).
 
 | Key | Type | Meaning |
 |---|---|---|
-| `version` | number | The description format: `2` (ADR-0015 D4). Version 2 adds the call `recipe`s and keeps every version 1 field |
+| `version` | number | The description format: `2`. Version 2 adds the call `recipe`s, so a runtime without the contract's classes can build every call, and keeps every version 1 field |
 | `contract` | string | The contract's simple name (`Counter`) |
 | `package` | string | Its Java package |
 | `validator` | string | The generated validator's simple name (`CounterValidator`) |
+| `onchain` | object | `{ "backend": "aiken", "scriptHash": "<56 hex>" }`: the contract was built with the Aiken backend, and `scriptHash` is the hash of its script before parameters. Only in an Aiken build ([below](#onchain)); a JuLC description has no `onchain` |
 | `client` | string | The generated Java client's simple name (`CounterClient`) |
 | `state` | `$ref` | The state record |
 | `params` | `$ref` | The `@Params` record. Only when the contract has one |
 | `stakeSelf` | boolean | `@StateContract(stakeSelf = true)`: state UTxOs are staked to the contract's own script |
 | `minAda` | number | Lovelace kept in each state UTxO (`@StateContract(minAda)`) |
 | `maxDatumBytes` | number | The largest state datum the contract accepts (`@StateContract(maxDatumBytes)`) |
+| `maxValidityMs` | string | The widest validity window a call that reads `Ctx` may have, as a decimal string (`@StateContract(maxValidityMs)`). Only when it is not the default, one hour (`3600000`) |
 | `assetAware` | boolean | Whether the contract handles native assets (`Funds`, sends, mints) |
-| `owned` | array | The `@Owned` types (below) |
-| `keyed` | array | The keyed types (below). Only in contracts with keyed types (ADR-0016) |
+| `owned` | array | The plain `@Owned` types (below); keyed types are under `keyed` |
+| `keyed` | array | The keyed types (below). Only in contracts with keyed types |
 | `creations` | array | `@Init`, `@OwnedInit` and `@Migrate` methods (below) |
 | `actions` | array | `@Action`, `@Destroy`, `@OwnedAction` and `@OwnedDestroy` methods, in `Calls` order (below) |
 | `views` | array | `@View` methods (below) |
@@ -288,9 +294,39 @@ the right arity (`isBool` and `isOptional` in `js/state-client/src/data.js`).
 | `tokens` | object | How token names are derived (below) |
 | `encoding` | object | The JSON conventions (below) |
 
+### onchain
+
+{/* unreleased: aiken backend */}
+<Aside type="note" title="In the next release">
+The Aiken backend is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet.
+</Aside>
+
+A `.jsc` contract built with the [Aiken backend](/languages/aiken-backend/) has a script that JuLC did not compile, so
+its description names the build that made it:
+
+```json
+"onchain": { "backend": "aiken", "scriptHash": "<the hash of the unapplied script, 56 lowercase hex digits>" }
+```
+
+The processor writes the entry with a placeholder in place of the hash, and the Aiken build replaces it with the
+compiled script's hash, so a description that still carries the placeholder names no script. A description and a
+script are one build only when the hashes match, and every reader that pairs them checks it before it serves, runs
+or signs anything:
+
+- `@julclang/state-client`: `onchainOf(description)` reads and checks the entry (`null` for JuLC);
+  `checkScriptPairing(description, unappliedHash)` throws when a script is not the description's;
+  `deploymentProblems(description, deployment)` lists a deployment whose policy is not `scriptHash` (for a contract
+  without `@Params`, whose policy is that hash). `JoustContract` and `verifyPrepared` refuse a mismatch before anything
+  is verified.
+- `julc-state-runtime`: `ScriptPairing` does the same for the JVM's described dispatcher, the prepare service and the
+  dev host, and `StateContractHandle` checks a generated client's pinned hash.
+
+An entry that names no backend, an unknown backend, or a missing or malformed hash is refused, never read as JuLC.
+
 ### owned
 
-One entry per `@Owned` record:
+One entry per plain `@Owned` record:
 
 | Key | Meaning |
 |---|---|
@@ -303,7 +339,7 @@ One entry per `@Owned` record:
 
 ### keyed
 
-One entry per keyed type ([Keyed objects](/contracts/keyed-objects/); ADR-0016 D11):
+One entry per keyed type ([Keyed objects](/contracts/keyed-objects/)):
 
 | Key | Meaning |
 |---|---|
@@ -313,7 +349,7 @@ One entry per keyed type ([Keyed objects](/contracts/keyed-objects/); ADR-0016 D
 | `typeId` | The type id that, with the instance and the key, makes a node's token name |
 | `head`, `node`, `retired` | The list datums (`Head_T`, `Keyed_T`, `Retired_T`) |
 | `headTag`, `nodeTag`, `retiredTag` | Their constructor tags |
-| `link`, `remove` | The `Link` spend redeemer and the `Remove_T` burn redeemer |
+| `link`, `remove` | The `Link` spend redeemer and the `Remove_T` burn redeemer, each `{ purpose, constructor, index }`; `remove` is `null` when the type has no removals |
 | `inserts`, `actions`, `removes`, `retires` | The type's keyed calls, by name |
 
 A keyed call's `kind` is `keyedInit` (in `creations`), or `keyedAction`, `keyedRemove` or `keyedRetire` (in `actions`),
@@ -325,13 +361,14 @@ and it carries `keyed`, the type's simple name. `tokens.keyed` describes the tok
 | Key | Meaning |
 |---|---|
 | `name` | The method's name |
-| `kind` | `init`, `ownedInit` or `migrate` |
-| `redeemer` | `{ purpose: "mint", constructor, index }`: `CreateInstance` for `init`, `Adopt` for `migrate`, the owned variant for `ownedInit` |
+| `kind` | `init`, `ownedInit`, `keyedInit` or `migrate` |
+| `redeemer` | `{ purpose: "mint", constructor, index }`: `CreateInstance` for `init`, `Adopt` for `migrate`, the owned variant for `ownedInit` and `keyedInit` |
 | `args` | The arguments the caller supplies: `[{ name, type, schema }]` (`type` is the Java type's name). The state, params, reads, `Ctx` and `Funds` are not arguments |
 | `ctx` | Whether the method takes `Ctx` |
 | `payable` | `@Payable`: the call pays lovelace in |
 | `takesAssets` | Whether the call pays native assets in (`assetsIn`) |
-| `owned` | For `ownedInit`: the owned type's definition key |
+| `owned` | For an owned init: the owned type's definition key |
+| `keyed` | For `keyedInit`: the keyed type's simple name |
 | `needsService` | See [needsService](#needsservice) |
 | `recipe` | The call recipe (below) |
 
@@ -340,10 +377,10 @@ and it carries `keyed`, the type's simple name. `tokens.keyed` describes the tok
 | Key | Meaning |
 |---|---|
 | `name` | The method's name |
-| `kind` | `action`, `destroy`, `ownedAction` or `ownedDestroy` |
+| `kind` | `action`, `destroy`, `ownedAction` or `ownedDestroy`; for a keyed type, `keyedAction`, `keyedRemove` or `keyedRetire` |
 | `redeemer` | `{ purpose: "spend", constructor, index }`: its `Calls` constructor |
 | `fields` | The redeemer's field names, in order |
-| `args`, `ctx`, `payable`, `takesAssets`, `owned` | As for creations |
+| `args`, `ctx`, `payable`, `takesAssets`, `owned`, `keyed` | As for creations |
 | `policies` | What the validator checks besides the method (below) |
 | `returns` | What the method's result carries (below) |
 | `needsService` | See [needsService](#needsservice) |
@@ -369,14 +406,14 @@ and it carries `keyed`, the type's simple name. `tokens.keyed` describes the tok
 
 ### The call recipe
 
-`recipe` is version 2's addition (ADR-0015 D4): everything the generated Java client's `Call.Builder` encodes, as
+`recipe` is version 2's addition: everything the generated Java client's `Call.Builder` encodes, as
 data, so a runtime with no contract classes can build the call.
 
 | Key | Meaning |
 |---|---|
 | `transition` | The method the call runs (by name: its transition program, or the JVM method) |
-| `redeemerFields` | The redeemer's fields in order: `seed`, `instance`, argument names, `ctx`, ... |
-| `burn` | For a destroy: the mint redeemer that burns the token (`{ "constructor": "BurnInstance", "index": 1 }`) |
+| `redeemerFields` | The redeemer's fields in order: `seed` (or `instance`, `anchor` for a keyed insert), `instance`, argument names, `ctx`, ... |
+| `burn` | For a destroy: the mint redeemer that burns the token (`{ "constructor": "BurnInstance", "index": 1 }`, or `Remove_T` for a keyed removal; a keyed retire burns nothing and has no `burn`) |
 | `target` | The record the call acts on: the state, or the owned value |
 | `shared` | Whether the transition also takes the `@Shared` state |
 | `signers`, `validAfter`, `validBefore` | `[{ field, index }]`: the target's fields that hold the signer keys and time bounds, with their component index |
@@ -392,11 +429,11 @@ data, so a runtime with no contract classes can build the call.
 |---|---|
 | `name` | The method's name |
 | `returns` | The result's schema |
-| `args` | Every parameter after the state: `[{ name, schema }]` |
+| `args` | Every parameter after the state, except the `@Params` record (the deployment's, never a caller's): `[{ name, schema }]` |
 
 ### intents
 
-Present when the contract has `@Batched` actions (ADR-0004): users lock intents, and a batcher applies them.
+Present when the contract has `@Batched` actions: users lock intents, and a batcher applies them.
 
 | Key | Meaning |
 |---|---|
@@ -409,7 +446,7 @@ Present when the contract has `@Batched` actions (ADR-0004): users lock intents,
 
 ### purposes
 
-Present when the contract has script-purpose handlers (ADR-0010). One entry per handler:
+Present when the contract has script-purpose handlers. One entry per handler:
 
 | Key | Meaning |
 |---|---|
@@ -432,8 +469,9 @@ How the token names a client must derive are made (`seed` is the input the creat
 | `instance` | `blake2b_256(seed txId ++ I2OSP(seed index, 2))`, 32 bytes |
 | `object` | `0x4f ++ blake2b_224(seed txId ++ I2OSP(seed index, 2))`, 29 bytes |
 | `intent` | `0x49 ++ blake2b_224(seed txId ++ I2OSP(seed index, 2))`, 29 bytes |
+| `keyed` | `0x4b ++ blake2b_224(instance ++ typeId ++ key)`, 29 bytes; a list head's key is empty. Only in contracts with keyed types |
 
-`@julclang/state-client` implements them as `instanceIdOf`, `objectIdOf` and `intentIdOf`.
+`@julclang/state-client` implements them as `instanceIdOf`, `objectIdOf`, `intentIdOf` and `keyIdOf`.
 
 ### encoding
 
@@ -463,9 +501,9 @@ a move, it makes or receives deposits, it sends or mints, or it takes `@Params`.
 sends, mints or params.
 
 <Aside>
-ADR-0013 left calls with `needsService` out of generated clients, since a page could neither prepare nor verify them.
-Since ADR-0015 M4 the runtime engine prepares them (in a page's worker or a service) and the page verifier covers
-each of them, so `joust-gen` generates every call. The flag remains in the description as information.
+Generated clients once left calls with `needsService` out, since a page could neither prepare nor verify them. The
+runtime engine now prepares them (in a page's worker or a service) and the page verifier covers each of them, so
+`joust-gen` generates every call. The flag remains in the description as information.
 </Aside>
 
 ## Who reads it
@@ -474,10 +512,10 @@ each of them, so `joust-gen` generates every call. The flag remains in the descr
 |---|---|
 | `@julclang/state-client`: `codec(description)` | Turns JSON values into Plutus data and back, by schema |
 | `@julclang/state-client`: `verifyPrepared`, `verifyComposed`, `verifyIntent`, `verifyPurpose` | The [page verifier](/reference/glossary/#page-verifier): checks a prepared transaction makes exactly the described call before the wallet signs |
-| `@julclang/state-client`: `JoustContract` | Runs calls described by `x-joust` against a prepare service |
+| `@julclang/state-client`: `JoustContract` | Runs calls described by `x-joust` against a prepare service; refuses a deployment that is not the description's build (`x-joust.onchain`) |
 | `joust-gen` (`@julclang/state-client`) | Writes `<Contract>.js` and `<Contract>.d.ts`, with the description inlined so the page pins it: `joust-gen <description.json>... --out <dir> [--import <module>]` |
 | `@julclang/joust-runtime` | Loads `contracts.json` into the runtime engine. Refuses any description whose `x-joust.version` is not 2, and a build by an incompatible toolchain. The engine refuses programs whose manifest does not match the description (its hash and each program's `transitionArgs`), and checks every program's inputs against the description's schemas |
-| `julc-state-runtime` (`described` package) | `SchemaCodec` and `DescribedContract`: the description-driven dispatcher the engine and the service share. Refuses a description before version 2 |
+| `julc-state-runtime` (`described` package) | `SchemaCodec` and `DescribedContract`: the description-driven dispatcher the engine and the service share. Refuses a description before version 2, and (through `ScriptPairing`) a script that is not an Aiken description's build |
 | `julc-state-server` | Serves `GET /api/description?contract=...`; decodes `/api/prepare` arguments by the JSON conventions |
 | `julc-state-testkit` | `Descriptions.assertMatches(Contract.class, ContractValidator.class)` checks a description against the generated validator: constructor order, indices and fields, the state, the owned values and the `Holding` tags |
 

@@ -1,6 +1,6 @@
 ---
 title: How JOUST works
-description: The architecture end to end - the annotation processor, the generated validator and client, the runtime, an instance's life as UTxOs, storage strategies and the npm path.
+description: The architecture end to end - from a .jsc file to the generated validator (JuLC or Aiken), client and description, the runtime, an instance's life as UTxOs, and storage strategies.
 ---
 
 import { Aside, LinkCard, Steps } from '@astrojs/starlight/components';
@@ -11,78 +11,102 @@ you write anything larger than a counter; the guides under "Writing contracts" b
 
 ## The pieces
 
-![What JOUST generates from one contract: a validator, a Java client and a description](../../../assets/diagrams/joust-overview.svg)
+![What JOUST generates from one contract: a validator, a client and a description](../../../assets/diagrams/joust-overview.svg)
 
 In detail, inside the build:
 
 ```text
-            Counter.java  (or Counter.jsc, lowered to Java first)
-                 |
-                 v
-   javac + JOUST processor (julc-state-processor)
+   Counter.jsc  (+ Counter.abi.json, its ABI manifest)           Counter.java (a contract written in Java)
+        |                                                              |
+        v                                                              |
+   julc-state-dsl: parse, check, lower                                 |
+        -> Counter.java       a Java contract, generated               |
+        -> Counter.jscmap.json, Counter.ir.json                        |
+        |                                                              |
+        +------------------------------+-------------------------------+
+                                       |
+                                       v
+   JOUST processor (julc-state-processor), run by javac
        SubsetLint         - rejects code whose JVM and on-chain meanings differ
        ContractReader     - checks the contract's shape, builds the State IR
-       ValidatorGenerator -> CounterValidator.java   (a JuLC @MultiValidator)
-       ClientGenerator    -> CounterClient.java      (typed client on julc-state-runtime)
-       DescriptionWriter  -> META-INF/joust/<package>.Counter.json
-                 |
-                 v
-   JuLC annotation processor (julc-annotation-processor)
-       compiles CounterValidator, Counter and the julc-state-api sources to UPLC
-                 -> META-INF/plutus/CounterValidator.plutus.json
+       ValidatorGenerator -> CounterValidator.java   (a JuLC multi-validator)
+       ClientGenerator    -> CounterClient.java      (the Java client)
+       DescriptionWriter  -> the description, <package>.Counter.json
+                          -> the transition programs (each method, compiled for the runtime engine)
+                                       |
+                                       v
+   JuLC: compiles CounterValidator, Counter and the julc-state-api sources to UPLC
+       -> the validator script
 ```
+
+The **ABI manifest** (`Counter.abi.json`, beside the `.jsc` file) records how the state and the calls are encoded on
+chain. A build fails when the contract no longer compiles to it, so an encoding change cannot strand deployed
+instances by accident; you accept a change you intend (`npx joust build --accept-abi`) and commit the new manifest.
+
+The same pipeline runs on both build paths:
+
+- **npm** (`joust build`, from `@julclang/joust`): all of it runs inside the **toolchain engine**, JOUST's own build
+  compiled to WebAssembly, in Node. No JDK. It writes into `build/joust/`: the compiled validators, the descriptions,
+  the transition programs (`contracts.json`), and a typed JavaScript client per contract (`Counter.js`, with its
+  TypeScript types in `Counter.d.ts`). The Java lowered from a `.jsc` file is in `build/joust/generated/`.
+- **Gradle** (the `org.julclang.joust` plugin): the same steps run in javac, as annotation processors, and the outputs
+  land on the class path. [JOUST for Java](/java/#how-the-java-build-works) describes the two processing rounds.
+
+### The validator from Aiken instead
+
+{/* unreleased: the Aiken backend */}
+<Aside type="note" title="In the next release">
+The Aiken backend is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet.
+</Aside>
+
+A `.jsc` contract can have its validator built by [Aiken](https://aiken-lang.org) instead of JuLC
+(`"onchain": "aiken"` in `joust.config.json`, or `joust { onchain = 'aiken' }` in Gradle). The `.jsc` file is then
+lowered twice, from the same checked program:
+
+1. **To Java, as above.** The processor still generates the client, the description and the transition programs from
+   it, so the off-chain side is the same contract as under JuLC: the same client, the same datum and redeemer
+   encodings, the same transactions.
+2. **To Aiken, for the validator only.** `julc-state-dsl` writes the contract's types and functions as Aiken modules,
+   the processor writes the validator (`validators/<package>/<contract>/script.ak`) with the same checks as the JuLC
+   validator, through JOUST's Aiken support library (`lib/joust/`), and the pinned Aiken compiler compiles the
+   project.
+
+Only the script, and what follows from its hash (the policy id and the address), differs. The generated Aiken project
+is kept for audit. Java contracts always build with JuLC. See [For Aiken developers](/start/for-aiken-developers/) and
+[On-chain backends](/languages/aiken-backend/).
+
+### The modules
 
 | Module | Role |
 |---|---|
 | `julc-state-api` | What contracts use: the annotations, `Ctx`, `Payout`/`Payouts`, `Require`, `Clock`, `SortedMaps`, `MerkleMaps`, `Funds`, `Send`. JuLC-compilable and JVM-runnable: its sources are shipped to JuLC as library sources |
+| `julc-state-dsl` | The `.jsc` lexer, parser, checker and lowering (to Java, and to Aiken modules for the Aiken backend) |
 | `julc-state-processor` | The annotation processor: `ContractReader` (shape rules), the State IR, the generators, `SubsetLint` |
-| `julc-state-runtime` | The off-chain runtime the generated clients drive: locate, run, build, check, submit, confirm, retry |
+| `julc-state-toolchain` | The build without Gradle (javac, the processor and JuLC in one process), compiled to the toolchain engine |
+| `julc-state-runtime` | The off-chain runtime the generated clients drive: locate, run, build, check, submit, confirm, retry. Compiled to the runtime engine for Node and pages |
 | `julc-state-testkit` | `StateHarness` (evaluates the compiled validator) and `Attacks` (the attack suite) |
-| `julc-state-verifier` | Shared withdraw-zero scripts: the MerkleMap verifier and the output verifier |
-| `julc-state-proof` | Checks JSC and Java source properties with Z3 and replays witnesses |
-| `julc-state-dsl` | The `.jsc` lexer, parser, checker and lowering to Java |
+| `julc-state-verifier` | Shared withdraw-zero scripts: the BigMap (MerkleMap) verifier and the output verifier |
+| `julc-state-aiken` | The Aiken backend's build side: the Aiken support library, the vendored Aiken stdlib, the pinned compiler runner and the hand-off of the script |
 | `julc-state-serve` | Calls generated clients and converts their arguments and results to JSON |
 | `julc-state-host` | Prepares unsigned transactions for IDE clients over stdio |
-| `julc-state-server` | The prepare service: generated clients over HTTP, for JavaScript pages |
-| `julc-state-aiken` | The optional Aiken backend's build side (ADR-0026): the Aiken support library, the vendored Aiken stdlib, the pinned compiler runner and the script hand-off in JuLC's `.plutus.json` schema |
+| `julc-state-server` | The prepare service: generated Java clients over HTTP, for JavaScript pages |
 
-## Build time: two annotation-processing rounds
-
-<Steps>
-
-1. **Round 1: JOUST.** javac runs `JoustProcessor` on every class annotated `@StateContract`.
-   - `SubsetLint` checks the class first (syntactic pass now, typed pass once javac has attributed it). It rejects
-     `int`, `long` and other fixed-width numbers, narrowing calls such as `intValue()`, and other constructs that
-     would run differently on the JVM and on chain. See [Java](/languages/java/).
-   - `ContractReader` checks the contract's shape (exactly one `@Init`, `public static` methods, `Ctx` last, field
-     names that `@OnlyOwner` or `@ValidAfter` point at, reserved names) and reports each problem as a compiler
-     error on the offending element.
-   - It builds the **State IR** (`org.julclang.state.processor.ir`: `ContractIR`, `TransitionIR`, `ViewIR`,
-     `ParamIR`), which records the storage, execution and transaction-level strategy of the contract.
-   - The generators write `<Name>Validator.java`, `<Name>Client.java` and the description into the contract's
-     package.
-
-2. **Round 2: JuLC.** JuLC's annotation processor finds the generated `@MultiValidator` and compiles it to UPLC,
-   together with everything it calls: your contract class (JuLC treats `@StateContract` as an alias of its
-   `@OnchainLibrary`, so the class is an on-chain library) and the `julc-state-api` sources it finds on the
-   annotation processor path. The compiled script lands in `META-INF/plutus/<Name>Validator.plutus.json`, where
-   the runtime and the testkit load it.
-
-</Steps>
-
-Code is generated from string templates, so every construct emitted is one JuLC is known to accept.
+The npm packages wrap these: `@julclang/joust` (the `joust` command and the toolchain engine),
+`@julclang/joust-runtime` (the runtime engine), `@julclang/state-client` (the page verifier and wallet flow), and
+`create-joust` (the project template).
 
 ## The generated validator
 
-One script per contract type, many instances. `<Name>Validator` is a JuLC multi-validator with a **MINT** and a
-**SPEND** entry point, so its policy id, its script hash and its address credential are the same 28 bytes. Every
-instance of the contract lives at that one address.
+One script per contract type, many instances. The validator has a **mint** and a **spend** entry point, so its policy
+id, its script hash and its address credential are the same 28 bytes. Every instance of the contract lives at that one
+address.
 
 An instance is identified by its **thread token**: a native token minted under the contract's own policy, exactly
 once, whose name is `blake2b_256(seedTxId ++ I2OSP(seedIndex, 2))` for a seed UTxO the deployer spends. That
 32-byte name is the **instance id**. Because the seed can only be spent once, the id can only ever be minted once.
 
-The redeemers are generated from your methods. For the counter:
+The redeemers are generated from your functions. For the counter, from the JuLC build:
 
 ```java title="build/generated/.../CounterValidator.java (excerpt)"
 public sealed interface Lifecycle permits CreateInstance, BurnInstance {}
@@ -94,13 +118,13 @@ public record Reset() implements Calls {}
 public record Close(Ctx ctx) implements Calls {}
 ```
 
-Each spend arm decodes the current state from the input's inline datum, re-runs your method and checks the result.
-This is the generated `reset` arm, unedited:
+Each spend arm decodes the current state from the input's inline datum, re-runs your function and checks the result.
+This is the generated `reset` arm, unedited (`only owner` in `.jsc`, `@OnlyOwner` in Java):
 
 ```java title="build/generated/.../CounterValidator.java (excerpt)"
 static boolean onReset(Reset r, Counter.State current, TxInfo tx, TxInInfo own, byte[] policy, byte[] id, BigInteger inLovelace) {
-    boolean signed_owner = ContextsLib.signedBy(tx, current.owner());   // @OnlyOwner
-    Counter.State next = Counter.reset(current);                        // your method, on chain
+    boolean signed_owner = ContextsLib.signedBy(tx, current.owner());
+    Counter.State next = Counter.reset(current);
     boolean continues = continues(tx, own, policy, id, (PlutusData) (Object) next, inLovelace.add(BigInteger.ZERO));
     return signed_owner && continues;
 }
@@ -114,15 +138,17 @@ What the generated code checks, by kind of call:
 
 | Call | Checks |
 |---|---|
-| **Create** (MINT `CreateInstance`) | The seed is consumed; exactly one token is minted under the policy, named by the seed; one output carries it, at the script address with no stake credential and no reference script; its datum equals `init(...)`; its value is exactly `minAda + received` plus the token; `Ctx` is valid with `balance == 0` |
-| **Action** (SPEND) | The input holds a thread token (otherwise it is junk and unspendable); policy annotations hold against the current state; `Ctx` matches the transaction if the method declares it; the continuing output is exact; each payout is paid and tagged |
-| **Destroy** (SPEND + MINT `BurnInstance`) | As an action, plus: the payouts total everything the UTxO holds, deposit included; the thread token is burned (quantity -1); the burn redeemer only burns |
+| **Create** (mint `CreateInstance`) | The seed is consumed; exactly one token is minted under the policy, named by the seed; one output carries it, at the script address with no stake credential and no reference script; its datum equals `init(...)`; its value is exactly `minAda + received` plus the token; `Ctx` is valid with `balance == 0` |
+| **Action** (spend) | The input holds a thread token (otherwise it is junk and unspendable); the authorization rules (`only owner`, `@OnlyOwner` and the like) hold against the current state; `Ctx` matches the transaction if the function uses it; the continuing output is exact; each payout is paid and tagged |
+| **Destroy** (spend, and mint `BurnInstance`) | As an action, plus: the payouts total everything the UTxO holds, deposit included; the thread token is burned (quantity -1); the burn redeemer only burns |
 
-**`Ctx` is checked, not trusted.** The client puts the `Ctx` it used into the redeemer, and the validator checks
-that every field equals the transaction's facts before calling your method: `caller` signed, `received` matches the
-value added (zero unless `@Payable`), `balance` equals the input's lovelace minus the deposit (everything, in a
-destroy), and `validFrom`/`validTo` equal the transaction's finite validity bounds, at most `maxValidityMs` apart.
-A method without `Ctx` gets none of these checks, and is cheaper.
+**`Ctx` is checked, not trusted.** `Ctx` holds the facts of the transaction a function may read (`caller`,
+`received`, `balance`, the validity bounds). The client puts the `Ctx` it used into the redeemer, and the validator
+checks that every field equals the transaction's facts before calling your function: `caller` signed, `received`
+matches the value added (zero unless the action is payable), `balance` equals the input's lovelace minus the deposit
+(everything, in a destroy), and `validFrom`/`validTo` equal the transaction's finite validity bounds, at most
+`maxValidityMs` apart. A function that reads none of them gets none of these checks, and is cheaper. In `.jsc` you
+never declare `Ctx`: the lowering adds it where you read `caller`, `balance` and the like.
 
 **Payouts are tagged.** A payout output must go to the recipient's key and carry, as its inline datum, the
 `TxOutRef` of the state input that owes it. Two instances spent in one transaction can therefore never count the
@@ -132,49 +158,53 @@ The full list, with the attack that each check stops, is in [Security model](/co
 
 ## The generated client and the runtime
 
-`<Name>Client` is a thin, typed facade. Each method fills in a `Call` (or a `Deploy`) with lambdas that run your
-method and build the redeemer, and hands it to the runtime. The generated `reset`:
+The generated client is a thin, typed facade over the runtime: in JavaScript, `Counter.js` (with `Counter.d.ts`) over
+`@julclang/joust-runtime`; on the JVM, `CounterClient` over `julc-state-runtime`. The generated Java `reset`:
 
 ```java title="build/generated/.../CounterClient.java (excerpt)"
 public CallResult<Counter.State> reset(Account callerAccount) {
-    return instance.call(Call.<Counter.State>action("reset", callerAccount)
+    return this.instance.call(Call.<Counter.State>action("reset", callerAccount)
             .usesCtx(false)
-            .signedBy("owner", s -> s.owner())
-            .run((s, ctx) -> Transition.of(Counter.reset(s)))
-            .redeemer(ctx -> new CounterValidator.Reset())
+            .signedBy("owner", j$s -> j$s.owner())
+            .run((j$s, j$ctx) -> Transition.of(Counter.reset(j$s)))
+            .redeemer(j$ctx -> new CounterValidator.Reset())
             .build());
 }
 ```
 
-When you call `counter.reset(alice)`, the runtime (`StateInstance.call`) does this:
+When you call `instance.reset(wallet)` (or `counter.reset(alice)` in Java), the runtime does this:
 
 <Steps>
 
 1. **Locate** the state UTxO by its asset unit (policy id followed by the instance id) at the contract address,
    and decode the state from its inline datum.
-2. **Pre-check** the policy annotations: if the caller's key is not the one in `owner`, throw a
-   `RequireException` now.
-3. **Pick the time window** if the call reads `Ctx` or has a time annotation: slots first (tip to tip + TTL), then
-   the milliseconds derived from them, so the JVM run and the on-chain run see identical numbers.
-4. **Run your method on the JVM** with the decoded state and a `Ctx`. A failing `Require.that` throws here, and
-   nothing has been built.
+2. **Pre-check** the authorization rules: if the caller's key is not the one in `owner`, refuse the call now.
+3. **Pick the time window** if the call reads `Ctx` or has a time rule: slots first (tip to tip + TTL), then the
+   milliseconds derived from them, so the off-chain run and the on-chain run see identical numbers.
+4. **Run your function off chain** with the decoded state and a `Ctx`. A failing `require` refuses the call here,
+   and nothing has been built.
 5. **Build the transaction** with cardano-client-lib's QuickTx: spend the state UTxO with the redeemer, read the
    script from its reference-script UTxO, add the continuing output (exact value, inline datum), the tagged payouts,
    the validity interval and the required signers.
-6. **Evaluate, sign and check:** execution budgets come from the configured evaluator (JuLC's local one in the
-   examples). Before submitting, the runtime checks that the balanced transaction still has exactly the expected
-   state output and payouts.
+6. **Evaluate, sign and check:** execution budgets come from evaluating the scripts. Before submitting, the runtime
+   checks that the balanced transaction still has exactly the expected state output and payouts.
 7. **Submit and confirm:** wait for this transaction to be included, then until the indexer shows the new state.
 
 </Steps>
 
-**Contention.** One state UTxO can be spent by one transaction. If the node rejects a submission and the state has
-moved, the runtime re-reads, re-runs your method on the new state and resubmits, up to `maxRetries` times
-(`ContentionException` after that). Once a submission has been accepted it never resubmits: if confirmation times
-out you get a `PendingTransactionException` with the hash.
+In Node and in pages, the runtime engine prepares the transaction (steps 1 to 6, but for the signature) and holds no
+keys: the JavaScript side reads the chain for it, and the wallet signs. A page also checks each prepared transaction against the contract's description, with
+`@julclang/state-client`, before it asks a CIP-30 wallet (the standard browser-wallet API: Eternl, Lace and others) to
+sign. See [Calling contracts from TypeScript](/apps/javascript-clients/) and [Pages](/apps/pages/).
 
-The first `deploy` of a contract on a network also publishes its script as a **reference script** (a UTxO holding
-the script, at the contract's own address; CIP-33), so later transactions read the script instead of carrying it.
+**Contention.** One state UTxO can be spent by one transaction. If the node rejects a submission and the state has
+moved, the runtime re-reads, re-runs your function on the new state and resubmits, up to a configured number of
+retries. Once a submission has been accepted it never resubmits: if confirmation times out you get the pending
+transaction's hash.
+
+The first deploy of a contract on a network publishes its script as a **reference script** (a UTxO holding the
+script; CIP-33), so later transactions read the script instead of carrying it. On npm, `joust deploy` does it; on the
+JVM, the first `deploy` call.
 
 ## An instance's life, as UTxOs
 
@@ -184,7 +214,7 @@ With the redeemers and the instance id:
 
 ```text
  deploy                       action                        action                       destroy
- (MINT CreateInstance)        (SPEND Increment)             (SPEND Reset)                (SPEND Close + MINT BurnInstance)
+ (mint CreateInstance)        (spend Increment)             (spend Reset)                (spend Close + mint BurnInstance)
 
  seed UTxO (caller) --+
                       |
@@ -200,57 +230,32 @@ With the redeemers and the instance id:
 
 Each transition spends the current state UTxO and creates the next one. The thread token moves with the state, so
 "the counter" is "the UTxO holding token `policy.instanceId`". The deposit (`minAda`, 2.2 ADA for the counter,
-derived from `maxDatumBytes`) stays locked for the instance's whole life and is paid out by the `@Destroy`.
+derived from `maxDatumBytes`) stays locked for the instance's whole life and is paid out by the destroy.
 
 ## Storage strategies
 
 ![Six kinds of state](../../../assets/diagrams/state-kinds.svg)
 
-The single state UTxO above is **INLINE** storage: the whole state is the datum, and every call spends it. That is
+The single state UTxO above is **inline** storage: the whole state is the datum, and every call spends it. That is
 right for most contracts, but it allows about one update per block and holds only what fits in `maxDatumBytes`.
 JOUST offers other strategies, chosen by how you declare the state:
 
-| Strategy | You declare | For | Guide |
+| Strategy | You declare (`.jsc` / Java) | For | Guide |
 |---|---|---|---|
-| Inline (Option A) | A state record | Contracts with modest state and modest traffic | [State and lifecycle](/contracts/state-and-lifecycle/) |
-| MerkleMap (Option B) | A `MerkleMap` component in the state | Unbounded maps (balances, registries): the datum keeps a 32-byte root, each call proves the keys it touches, checked by the shared map verifier | [MerkleMaps](/contracts/merklemaps/) |
-| Owned objects (Option C) | An `@Owned` record and owned methods | Per-user objects in their own UTxOs, beside shared state read by reference, so users do not contend | [Owned objects](/contracts/owned-objects/) |
-| Keyed objects | `@Owned(key = "...")` on an owned record | At most one object per key (ballots, names), each its own UTxO in a sorted on-chain list; uniqueness is proved by the neighbours | [Keyed objects](/contracts/keyed-objects/) |
-| Batched intents (Option D) | `@Batched` on an action | Hot shared state: users lock requests in parallel, a permissionless batcher applies them in one transaction | [Batched intents](/contracts/batched-intents/) |
+| Inline | A `state` / a state record | Contracts with modest state and modest traffic | [State and lifecycle](/contracts/state-and-lifecycle/) |
+| BigMap | A `BigMap` field / a `MerkleMap` component | Unbounded maps (balances, registries): the datum keeps a 32-byte root, each call proves the keys it touches, checked by the shared map verifier | [BigMaps](/contracts/merklemaps/) |
+| Owned objects | An `owned` type / an `@Owned` record | Per-user objects in their own UTxOs, beside shared state read by reference, so users do not contend | [Owned objects](/contracts/owned-objects/) |
+| Keyed objects | An `owned ... keyed by` type / `@Owned(key = "...")` | At most one object per key (ballots, names), each its own UTxO in a sorted on-chain list; uniqueness is proved by the neighbours | [Keyed objects](/contracts/keyed-objects/) |
+| Batched intents | A `batched` action / `@Batched` | Hot shared state: users lock requests in parallel, a permissionless batcher applies them in one transaction | [Batched intents](/contracts/batched-intents/) |
 
 On top of these: native assets and contract-minted tokens, deploy-time parameters, quorums and script callers,
 invariants and events, staking and governance purposes, composition of several contracts in one transaction, and
 upgrades. Each has a guide under "Writing contracts", and the reasoning behind it is in
 [Architecture decisions](/project/architecture-decisions/).
 
-## The npm and Wasm path
-
-![A JOUST page from the browser to the chain (npm path, experimental)](../../../assets/diagrams/browser-path.svg)
-
-JavaScript developers use the same processor, validators and runtime, compiled to WebAssembly by JOUST's own build,
-so they need Node and nothing else.
-
-- **The toolchain engine** (in `@julclang/joust`) runs the build in Node: `.jsc` lowering, javac with the JOUST
-  processor, and JuLC's compiler, with no JDK. It writes the compiled validators, the descriptions and typed
-  JavaScript clients.
-- **The runtime engine** (in `@julclang/joust-runtime`) runs JOUST's runtime in Node or in a page's Web Worker. It
-  prepares each transaction from a call request and the chain data it asks for; the JavaScript side does all the I/O.
-- **The page verifier** (in `@julclang/state-client`) checks every prepared transaction against the contract's
-  description and the chain before a CIP-30 wallet is asked to sign. CIP-30 is the standard browser-wallet API
-  (Eternl, Lace and others).
-- **The prepare service** (`julc-state-server`) is the JVM alternative: it serves generated Java clients over HTTP,
-  prepares unsigned transactions for a wallet address, and holds no keys.
-
-<Aside type="note">
-
-The npm packages are on npmjs.org (`npm create joust@latest`). Details of the JavaScript side are in
-[Quick start: npm](/start/quick-start/) and [JavaScript clients](/apps/javascript-clients/).
-
-</Aside>
-
 ## Next steps
 
-<LinkCard title="Quick start: Java & Gradle" description="Set up a project and run the counter on DevKit." href="/start/quick-start-java/" />
+<LinkCard title="Quick start" description="Create a .jsc project with npm, test it offline, then run it on DevKit." href="/start/quick-start/" />
 <LinkCard title="Your first contract" description="Every part of the counter, explained." href="/start/first-contract/" />
 <LinkCard title="Security model" description="Each invariant, and the attack it stops." href="/contracts/security-model/" />
-<LinkCard title="Java off-chain runtime" description="StateRuntime, clients, Compose and wallets." href="/apps/java-runtime/" />
+<LinkCard title="Calling contracts from TypeScript" description="The runtime, wallets and the page verifier." href="/apps/javascript-clients/" />

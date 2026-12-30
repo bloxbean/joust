@@ -5,16 +5,15 @@ description: Every key of a JOUST project's joust.config.json, with its default,
 
 import { Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
-<Aside type="caution" title="Experimental">
-The npm path runs JOUST's toolchain and runtime as WebAssembly built with GraalVM Web Image, which is itself experimental. Java with Gradle and cardano-client-lib is the supported, first-class path: see [Quick start: Java](/start/quick-start-java/).
-</Aside>
-
 `joust.config.json`, at the project's root, tells the `joust` CLI and the Vite plugin where the contracts are, where
-the build goes, which networks to use and how to deploy. Every key is optional: a missing file means the defaults.
-The source of truth is [`js/joust/src/config.js`](https://github.com/bloxbean/joust/blob/main/js/joust/src/config.js);
-this page lists every key the package reads.
+the build goes, which on-chain backend builds the validators, which networks to use and how to deploy. It belongs to
+npm projects. A Gradle project sets its sources and backend in `build.gradle` (see
+[Gradle builds](/apps/gradle-builds/)); if it has a `joust.config.json`, the playground and `joust scenario` read its
+network keys and `playground` from it. Every key is optional: a missing file means the defaults.
+The source of truth is [`js/joust/src/config.js`](https://github.com/bloxbean/joust/blob/main/js/joust/src/config.js)
+(and, for `playground`, `js/joust/src/playground/index.js`); this page lists every key the package reads.
 
-The template's config:
+The template's config (`npm create joust@latest my-app -- --onchain aiken` adds `"onchain": "aiken"`):
 
 ```json title="joust.config.json"
 {
@@ -31,7 +30,7 @@ The template's config:
 
 | Key | Default | Read by | Meaning |
 |---|---|---|---|
-| `contracts` | `"contracts"` | `build`, `dev` | the folder of `.java` and `.jsc` sources (`dev` watches it) |
+| `contracts` | `"contracts"` | every command that builds (`build`, `test`, `dev`, `playground`, `scenario`, `abi`, `visualize`), `fmt` | the folder of `.jsc` and `.java` sources (`dev` watches it; `fmt` formats it by default) |
 | `out` | `"build/joust"` | every command, the Vite plugin | the build folder: `contracts.json`, clients, deployments |
 | `network` | `"devkit"` | every command, the Vite plugin | the default network; `--network` overrides it |
 | `networks` | `devkit`, `preview` | every command, the Vite plugin | the networks, by name (below) |
@@ -39,8 +38,19 @@ The template's config:
 | `dev.port` | `5178` | `dev`, `serve` | the port to serve on; `--port` overrides it |
 | `dev.ttlMs` | 20 000 on a DevKit, 180 000 elsewhere | `dev`, the Vite plugin | the TTL of transactions prepared for pages (the page worker, `joust dev`'s prepare service) |
 | `page` | `"page"` if it exists, else `"."` | `dev` | the page folder `joust dev` serves (with Vite when it holds `index.html` and the project has `vite`) |
+| `onchain` | `"julc"` | every command that builds; `playground` and `dev` | the [on-chain backend](/languages/aiken-backend/): `"julc"`, or `"aiken"` for `.jsc` contracts built by the pinned Aiken compiler (which needs `@aiken-lang/aiken` and `@julclang/joust-aiken` as dev dependencies, or `aiken` on `PATH`). Any other value, `null` included, is refused, never read as the default. With `"aiken"`, `joust playground` refuses the project and `joust dev` serves no playground |
+| `playground.ttlMs` | 60 000 | `playground --mode devkit`, `dev`'s playground | the validity window of the playground's DevKit transactions, in milliseconds (rounded up to whole slots) |
+| `playground.identityBase` | `1` | `playground --mode devkit`, `dev`'s playground | the account index, in DevKit's default mnemonic, of the first test identity; a whole number from 0 (the next ones follow it) |
 
-`joust build`'s `--src` and `--out` flags override `contracts` and `out` for one run.
+`joust build`'s `--src` and `--out` flags override `contracts` and `out` for one run. `joust playground`, `joust
+scenario` and `joust dev`'s playground need `out` to be `build/joust` (the dev host reads it there).
+
+{/* unreleased: the onchain key */}
+<Aside type="note" title="In the next release">
+The `onchain` key is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not read it, so with that release `"onchain": "aiken"` is
+ignored and the build uses JuLC.
+</Aside>
 
 ## Networks
 
@@ -54,9 +64,9 @@ Each entry of `networks` describes one chain:
 | `clock` | from `admin` | every command, the Vite plugin | `{ "zeroSlot", "zeroTimeMs", "slotLengthMs" }`; required when there is no `admin` |
 | `projectIdEnv` | none | every command | the environment variable holding the chain API's project id (sent as the `project_id` header); a command stops if it is not set |
 | `projectId` | none | every command | the project id itself, when `projectIdEnv` is not given. Avoid it: the config file is easy to commit |
-| `explorer` | none | `dev`, the Vite plugin | a block explorer's transaction page, `{tx}` standing for the hash; pages link their transactions there |
+| `explorer` | none | `dev`, `explore`, the Vite plugin | a block explorer's transaction page, `{tx}` standing for the hash; pages and `joust explore`'s report link their transactions there |
 | `pageChain` | `"/chain"` | the Vite plugin | the chain API a **built** page calls: a URL a browser may use directly. Without it, the page uses `/chain` on its own origin |
-| `start` | none | `dev`, `serve` | a shell command that starts the network when its APIs do not answer (for example `"yaci-devkit up --enable-yaci-store"`); they wait up to three minutes |
+| `start` | none | `dev`, `serve`, `playground --mode devkit` | a shell command that starts the network when its APIs do not answer (for example `"yaci-devkit up --enable-yaci-store"`); they wait up to three minutes |
 | `provider` | Blockfrost-style | `deploy` | `"ogmios"` makes `joust deploy` read the chain through Ogmios |
 | `ogmios` | `"http://localhost:1337"` | `deploy` | Ogmios' URL, with `"provider": "ogmios"` |
 
@@ -93,7 +103,7 @@ export const DEFAULTS = {
 `loadConfig` merges in two levels:
 
 1. **Top level:** the project's keys replace the defaults' (`{ ...DEFAULTS, ...config }`). Keys the defaults do not
-   have, such as `params`, `dev` and `page`, are taken as they are.
+   have, such as `params`, `dev`, `page`, `onchain` and `playground`, are taken as they are.
 2. **Networks:** each network in the project's `networks` is merged **over the built-in network of the same name**,
    key by key (`{ ...builtIn, ...yours }`). Networks you do not mention stay as built in; a new name is taken as it is.
 

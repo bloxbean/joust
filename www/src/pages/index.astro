@@ -1,36 +1,44 @@
 ---
-// The JOUST landing page: Java (with cardano-client-lib) first; the npm path in its own, experimental, section.
-// Getting started goes through the joust command (joust new), never through a JOUST checkout.
+// The JOUST landing page: .jsc with npm first (Node only, no JDK); the Aiken backend as a build option for .jsc
+// contracts; Java with Gradle for Java developers. Getting started goes through npm create joust (or the native
+// joust new for Gradle), never through a JOUST checkout. The code samples are the create-joust template's.
 import { Code } from 'astro:components';
 import '../styles/landing.css';
 import { SITE } from '../../site.config.mjs';
-import { JAVA, JAVA_CLIENT, JSC, JS, NPM, START_GRADLE, START_NPM } from '../components/landing/samples.mjs';
+import { JAVA, JSC, JSC_TEST, START_AIKEN, START_GRADLE, START_NPM } from '../components/landing/samples.mjs';
+// The .jsc TextMate grammar, as astro.config.mjs registers it for the docs (js/vscode-joust).
+import jscGrammar from '../../../js/vscode-joust/syntaxes/jsc.tmLanguage.json';
 import mark from '../assets/joust-emblem.svg?raw';
-import overviewSvg from '../assets/diagrams/joust-overview.svg';
 import sameMethodSvg from '../assets/diagrams/same-method.svg';
 import kindsSvg from '../assets/diagrams/state-kinds.svg';
 import lifecycleSvg from '../assets/diagrams/lifecycle.svg';
-import browserSvg from '../assets/diagrams/browser-path.svg';
 
 const theme = 'github-dark-default';
+const jsc = { ...jscGrammar };   // a copy: <Code> adjusts the object it is given
 const why = [
-  { t: 'No datums, redeemers or UTxO plumbing', d: 'Write a state record and the methods that change it. JOUST generates the validator, the minting policy for instance tokens, the redeemers and the transaction building.' },
-  { t: 'One method, never out of sync', d: 'The method that computes the next state on the JVM is the method the validator re-runs on chain. The client and the contract cannot disagree.' },
-  { t: 'Safe by construction', d: 'Every generated validator enforces a one-shot thread token, the exact datum and value, a verified caller and validity window, and tagged payouts. Each example is attack-tested.' },
-  { t: 'Plain Java, plain Gradle', d: 'A JOUST contract is an annotated Java class. The annotation processor runs inside javac; JuLC compiles the on-chain part to Plutus V3.' },
-  { t: 'Typed clients on cardano-client-lib', d: 'Each contract gets a generated Java client: deploy, call, read views. A failing rule is caught on the JVM before anything is built or paid for.' },
-  { t: 'All of Cardano', d: 'Native assets and minting, MerkleMap state, owned objects, batched intents, composition, staking, DRep votes and upgrades: as annotations, not hand-written scripts.' },
+  { t: 'No datums, redeemers or UTxO plumbing', d: 'Write the state and the actions that change it. JOUST generates the validator, the minting policy for instance tokens, the redeemers and the transaction building.' },
+  { t: 'One contract, never out of sync', d: 'The rules you write run in your app, to compute the next state and build the transaction, and on chain, where the validator re-runs them and enforces the result.' },
+  { t: 'Safe by construction', d: 'Every generated validator enforces a one-shot thread token, the exact datum and value, a verified caller and validity window, and tagged payouts. npm test runs part of the attack suite against your contract, offline.' },
+  { t: 'A small, safe contract language', d: '.jsc has immutable values, integers that never overflow, equality by value, and maps, payouts, sends and mints built in. Prefer Java? Every contract can be written in Java too.' },
+  { t: 'Typed clients for TypeScript and Java', d: 'Each contract gets a typed client: deploy, call actions, read views. A failing rule is refused before anything is signed or paid for.' },
+  { t: 'All of Cardano', d: 'Native assets and minting, BigMap state, owned and keyed objects, batched intents, composition, staking, DRep votes and upgrades: in the language, not in hand-written scripts.' },
+];
+const outputs = [
+  { f: 'Counter.plutus', t: 'The validator', d: 'Compiled by JuLC, or by Aiken if you choose. It re-runs each call on chain and checks the result.' },
+  { f: 'Counter.js · Counter.d.ts', t: 'A typed client', d: 'Deploy, call actions and read views, from Node or a page. Gradle also writes a Java client on cardano-client-lib.' },
+  { f: 'Counter.json', t: 'The description', d: 'What the state and the calls look like on chain. A page checks every transaction against it before a wallet signs.' },
 ];
 const kinds = [
   { n: '01', t: 'Inline state', href: '/contracts/state-and-lifecycle/' },
-  { n: '02', t: 'MerkleMaps', href: '/contracts/merklemaps/' },
+  { n: '02', t: 'BigMaps', href: '/contracts/merklemaps/' },
   { n: '03', t: 'Owned objects', href: '/contracts/owned-objects/' },
   { n: '04', t: 'Batched intents', href: '/contracts/batched-intents/' },
   { n: '05', t: 'Native assets', href: '/contracts/assets-mints-sends/' },
   { n: '06', t: 'Keyed objects', href: '/contracts/keyed-objects/' },
 ];
 const ecosystem = [
-  { t: 'JuLC', d: 'The Java to UPLC compiler', href: 'https://julc.dev' },
+  { t: 'JuLC', d: 'The Java to UPLC compiler: the default backend', href: 'https://julc.dev' },
+  { t: 'Aiken', d: 'The optional backend for .jsc contracts', href: 'https://aiken-lang.org' },
   { t: 'cardano-client-lib', d: 'Transaction building on the JVM', href: 'https://github.com/bloxbean/cardano-client-lib' },
   { t: 'Yaci DevKit', d: 'A local Cardano network in seconds', href: 'https://github.com/bloxbean/yaci-devkit' },
   { t: 'Yaci Store', d: 'Blockfrost-compatible chain API', href: 'https://github.com/bloxbean/yaci-store' },
@@ -61,12 +69,14 @@ const ecosystem = [
       <a class="brand" href="/" aria-label="JOUST home"><span class="brand-mark" set:html={mark} /><span>JOUST</span></a>
       <nav class="nav-links">
         <a href="/start/why-joust/">Docs</a>
-        <a href="/tutorials/vault/">Tutorials</a>
-        <a href="/reference/annotations/">Reference</a>
+        <a href="/start/quick-start/">Quick start</a>
+        <a href="/tutorials/counter-dapp/">Tutorials</a>
+        <a href="/languages/jsc-reference/">Reference</a>
+        <a href="/java/">Java</a>
         <a href="/ai/">AI</a>
         <a href={SITE.repo} rel="noopener">GitHub</a>
       </nav>
-      <a class="btn btn-small" href="/start/install/">Get started</a>
+      <a class="btn btn-small" href="/start/quick-start/">Get started</a>
     </div>
   </header>
 
@@ -76,21 +86,23 @@ const ecosystem = [
       <div class="wrap hero-grid">
         <div class="hero-copy">
           <img class="hero-logo" src="/joust-knight.svg" width="200" height="200" alt="JOUST — State Contract Simplified" />
-          <h1>State contracts for Cardano, <span class="grad">in Java or .jsc.</span></h1>
+          <h1>State contracts for Cardano, <span class="grad">simplified.</span></h1>
           <p class="lead">
-            Write a state record and the methods that change it. JOUST compiles the same method into the on-chain
-            validator and into a typed client for your app, in Java on cardano-client-lib or in JavaScript
-            (experimental), so your contract and the code that calls it can never disagree.
+            Write the state and the actions in <code>.jsc</code>, a small contract language. JOUST generates the on-chain
+            validator and a typed TypeScript client that runs the same rules before you sign, so your contract and your
+            app can never disagree. Prefer Java? Every contract can be written and called in Java too.
           </p>
           <div class="ctas">
-            <a class="btn" href="/start/install/">Get started</a>
-            <a class="btn btn-ghost" href="/start/quick-start-java/">Quick start: Java</a>
+            <a class="btn" href="/start/quick-start/">Quick start</a>
+            <a class="btn btn-ghost" href="/start/for-aiken-developers/">For Aiken developers</a>
+            <a class="btn btn-ghost" href="/java/">Using Java?</a>
             <a class="link-arrow" href="/start/why-joust/">Why JOUST &rarr;</a>
           </div>
-          <div class="terminal lines" aria-label="Create a Java project with JOUST and build it (JDK 25)">
-            <span><span class="prompt">$</span> brew install bloxbean/tap/joust</span>
-            <span><span class="prompt">$</span> joust new my-app &amp;&amp; cd my-app</span>
-            <span><span class="prompt">$</span> ./gradlew build<span class="muted-cmt">   # JDK 25: validator, client, tests</span><span class="caret"></span></span>
+          <p class="status"><span class="dot amber"></span><span>Experimental and pre-release: for Yaci DevKit and testnets, not for production. <code>.jsc</code> and the Aiken backend are previews.</span></p>
+          <div class="terminal lines" aria-label="Create a .jsc project with npm and test it offline (Node 22, no JDK)">
+            <span><span class="prompt">$</span> npm create joust@latest my-app</span>
+            <span><span class="prompt">$</span> cd my-app &amp;&amp; npm install</span>
+            <span><span class="prompt">$</span> npm test<span class="muted-cmt">   # builds and tests it offline: no JDK</span><span class="caret"></span></span>
           </div>
         </div>
         <div class="hero-code">
@@ -98,17 +110,19 @@ const ecosystem = [
             <div class="window-bar">
               <span></span><span></span><span></span>
               <div class="tabs" role="tablist">
-                <input type="radio" name="hero-tab" id="t-java" checked /><label for="t-java">Counter.java</label>
-                <input type="radio" name="hero-tab" id="t-client" /><label for="t-client">CounterApp.java</label>
-                <input type="radio" name="hero-tab" id="t-jsc" /><label for="t-jsc">Counter.jsc</label>
+                <input type="radio" name="hero-tab" id="t-jsc" checked /><label for="t-jsc">Counter.jsc</label>
+                <input type="radio" name="hero-tab" id="t-test" /><label for="t-test">counter.test.js</label>
+                <span class="tab-sep">or in Java</span>
+                <input type="radio" name="hero-tab" id="t-java" /><label for="t-java">Counter.java</label>
               </div>
             </div>
             <div class="panes">
+              <div class="pane p-jsc"><Code code={JSC} lang={jsc} theme={theme} /></div>
+              <div class="pane p-test"><Code code={JSC_TEST} lang="js" theme={theme} /></div>
               <div class="pane p-java"><Code code={JAVA} lang="java" theme={theme} /></div>
-              <div class="pane p-client"><Code code={JAVA_CLIENT} lang="java" theme={theme} /></div>
-              <div class="pane p-jsc"><Code code={JSC} lang="kotlin" theme={theme} /></div>
             </div>
           </div>
+          <p class="window-note">What <code>npm create joust@latest</code> writes: the contract and its offline test.</p>
         </div>
       </div>
     </section>
@@ -116,8 +130,8 @@ const ecosystem = [
     <section class="section band">
       <div class="wrap">
         <h2 class="center">One method. Two places.</h2>
-        <p class="sub center">The idea JOUST is built on: the rule you write is the rule the chain enforces.</p>
-        <figure class="diagram"><img src={sameMethodSvg.src} width={sameMethodSvg.width} height={sameMethodSvg.height} alt="One method, run twice: on the JVM to build the transaction, on chain in the validator to enforce it" loading="lazy" /></figure>
+        <p class="sub center">The idea JOUST is built on: the rule you write is the rule the chain enforces. Your app runs it to build the transaction; the validator re-runs it to accept the transaction.</p>
+        <figure class="diagram"><img src={sameMethodSvg.src} width={sameMethodSvg.width} height={sameMethodSvg.height} alt="One method, run twice: off chain to build the transaction, on chain in the validator to enforce it" loading="lazy" /></figure>
       </div>
     </section>
 
@@ -137,99 +151,127 @@ const ecosystem = [
     </section>
 
     <section class="section alt">
-      <div class="wrap">
-        <h2>What JOUST generates</h2>
-        <p class="sub">From one annotated class, during your build (Gradle, or <code>joust build</code> with npm): an on-chain validator compiled by JuLC, a typed Java client on cardano-client-lib, and a description for other languages.</p>
-        <figure class="diagram"><img src={overviewSvg.src} width={overviewSvg.width} height={overviewSvg.height} alt="What JOUST generates from one contract: the validator, the Java client and a description" loading="lazy" /></figure>
-        <figure class="diagram"><img src={lifecycleSvg.src} width={lifecycleSvg.width} height={lifecycleSvg.height} alt="An instance's life on chain: create, actions, destroy, tied together by a thread token" loading="lazy" /></figure>
-        <p class="center"><a class="link-arrow" href="/start/how-it-works/">How JOUST works &rarr;</a></p>
+      <div class="wrap split">
+        <div>
+          <p class="eyebrow amber"><span class="dot amber"></span> Preview &middot; in the next release</p>
+          <h2>Your choice of validator</h2>
+          <p class="sub left">One <code>.jsc</code> source, the same client and the same transactions. JuLC compiles the validator by default. Choose Aiken, and JOUST writes the validator as an Aiken project and compiles it with the pinned Aiken compiler: a validator that Aiken developers can read and audit.</p>
+          <div class="ctas">
+            <a class="btn btn-ghost" href="/start/for-aiken-developers/">For Aiken developers</a>
+            <a class="link-arrow" href="/languages/aiken-backend/">On-chain backends: JuLC and Aiken &rarr;</a>
+          </div>
+          <p class="note left">The Aiken backend is on <code>main</code> and comes with the next JOUST release; the newest <a href="https://github.com/bloxbean/joust/releases">release</a> does not have it yet.</p>
+        </div>
+        <ul class="checks">
+          <li><strong>One switch.</strong> <code>npm create joust@latest my-app -- --onchain aiken</code>, or <code>"onchain": "aiken"</code> in <code>joust.config.json</code>. With Gradle: <code>joust {'{'} onchain = 'aiken' {'}'}</code>.</li>
+          <li><strong>The same contract and client.</strong> The typed client, the description and the transactions do not change, and npm and Gradle build the same script.</li>
+          <li><strong>Kept for audit.</strong> The generated Aiken project stays in <code>.joust/aiken/</code>, with JOUST's own Aiken library beside your validator: read it, or rebuild it with <code>aiken build</code>.</li>
+          <li><strong>For .jsc contracts.</strong> Java contracts always build with JuLC. On the npm path, the playground and pages do not run Aiken projects yet.</li>
+        </ul>
       </div>
     </section>
 
     <section class="section">
       <div class="wrap">
+        <h2>What JOUST generates</h2>
+        <p class="sub">From one contract, in <code>.jsc</code> or Java, during your build (<code>joust build</code> with npm, or Gradle). For the template's Counter, in <code>build/joust/</code>:</p>
+        <div class="grid3 outputs">
+          {outputs.map((o) => (
+            <article class="card">
+              <p class="file"><code>{o.f}</code></p>
+              <h3>{o.t}</h3>
+              <p>{o.d}</p>
+            </article>
+          ))}
+        </div>
+        <figure class="diagram"><img src={lifecycleSvg.src} width={lifecycleSvg.width} height={lifecycleSvg.height} alt="An instance's life on chain: create, actions, destroy, tied together by a thread token" loading="lazy" /></figure>
+        <p class="center"><a class="link-arrow" href="/start/how-it-works/">How JOUST works &rarr;</a></p>
+      </div>
+    </section>
+
+    <section class="section alt">
+      <div class="wrap">
         <h2>Six kinds of state</h2>
         <p class="sub">Start with one UTxO. Grow into maps, per-user objects, batching, assets and keyed objects as your app does, with the same programming model.</p>
-        <figure class="diagram"><img src={kindsSvg.src} width={kindsSvg.width} height={kindsSvg.height} alt="Six kinds of state: inline, MerkleMaps, owned objects, batched intents, native assets, keyed objects" loading="lazy" /></figure>
+        <figure class="diagram"><img src={kindsSvg.src} width={kindsSvg.width} height={kindsSvg.height} alt="Six kinds of state: inline, BigMaps (MerkleMaps), owned objects, batched intents, native assets, keyed objects" loading="lazy" /></figure>
         <div class="kind-links">
           {kinds.map((k) => (<a href={k.href}><span>{k.n}</span>{k.t}</a>))}
         </div>
       </div>
     </section>
 
-    <section class="section alt">
+    <section class="section">
       <div class="wrap">
         <h2>Get started</h2>
-        <p class="sub">Install the <code>joust</code> command, create a project, and run it on a local Yaci DevKit. Gradle or npm: pick the path for your app.</p>
-        <div class="grid2 start-grid">
+        <p class="sub">Pick a path; each starts from the same Counter. The npm paths need only Node 22, plus Yaci DevKit for the on-chain steps (<code>npm i -g @bloxbean/yaci-devkit</code>).</p>
+        <div class="grid3 start-grid">
           <div class="start">
-            <div class="start-head"><h3>Java or .jsc, with Gradle</h3><span class="pill">JDK 25</span></div>
-            <Code code={START_GRADLE} lang="sh" theme={theme} />
-            <a class="link-arrow" href="/start/quick-start-java/">Quick start: Java &amp; Gradle &rarr;</a>
+            <div class="start-head"><h3>.jsc with npm</h3><span class="pill">Node 22</span></div>
+            <Code code={START_NPM} lang="sh" theme={theme} />
+            <p class="start-note">No JDK. <code>npm test</code> runs offline; <code>npm start</code> needs DevKit, started in another terminal.</p>
+            <a class="link-arrow" href="/start/quick-start/">Quick start &rarr;</a>
           </div>
           <div class="start">
-            <div class="start-head"><h3>JavaScript, with npm</h3><span class="pill amber">Experimental &middot; Node 22</span></div>
-            <Code code={START_NPM} lang="sh" theme={theme} />
-            <a class="link-arrow" href="/start/quick-start/">Quick start: JavaScript &amp; TypeScript &rarr;</a>
+            <div class="start-head"><h3>Aiken on chain</h3><span class="pill amber">Preview &middot; next release</span></div>
+            <Code code={START_AIKEN} lang="sh" theme={theme} />
+            <p class="start-note">Node 22. <code>npm install</code> adds the pinned Aiken compiler.</p>
+            <a class="link-arrow" href="/start/for-aiken-developers/">For Aiken developers &rarr;</a>
+          </div>
+          <div class="start">
+            <div class="start-head"><h3>Java with Gradle</h3><span class="pill">JDK 25</span></div>
+            <Code code={START_GRADLE} lang="sh" theme={theme} />
+            <p class="start-note">The native <code>joust</code> is for macOS arm64 and Linux x86_64 and arm64.</p>
+            <a class="link-arrow" href="/java/">JOUST for Java &rarr;</a>
           </div>
         </div>
         <div class="grid3 start-next">
-          <a class="card path" href="/start/first-contract/"><h3>Your first contract</h3><p>The Counter, step by step: state, actions, owner checks, views, destroy.</p></a>
-          <a class="card path" href="/tutorials/vault/"><h3>Tutorials</h3><p>Vaults, escrows, tokens in MerkleMaps, banks, pools, a DEX, a multisig treasury and more.</p></a>
-          <a class="card path" href="/languages/jsc/"><h3>.jsc, when you want it</h3><p>A compact contract syntax that lowers to the same Java contract at build time.</p></a>
+          <a class="card path" href="/start/first-contract/"><h3>Your first contract</h3><p>The Counter, line by line: state, actions, owner checks, views, destroy.</p></a>
+          <a class="card path" href="/tutorials/counter-dapp/"><h3>Tutorials</h3><p>A counter dApp in the browser, then vaults, escrows, tokens in a BigMap, banks, pools, a DEX and more.</p></a>
+          <a class="card path" href="/languages/jsc/"><h3>The .jsc language</h3><p>A guided tour: state, actions, modifiers, lists and maps, time, and what each compiles to.</p></a>
         </div>
-        <p class="note"><code>joust new</code> pins the project to the version of <code>joust</code> you run it with, so check the <a href="https://github.com/bloxbean/joust/releases">releases page</a> for the newest release first (<a href="/start/install/">Install JOUST</a>). JOUST is experimental, a research and learning project: not for production. <a href="/project/status-and-roadmap/">Status and roadmap</a>.</p>
+        <p class="note">Check the <a href="https://github.com/bloxbean/joust/releases">releases page</a> for the newest release: <code>npm create joust@latest</code> uses it, and <code>joust new</code> pins the project to the version of <code>joust</code> you run (<a href="/start/install/">Install JOUST</a>). JOUST is experimental, a research and learning project: not for production. <a href="/project/status-and-roadmap/">Status and roadmap</a>.</p>
       </div>
     </section>
 
-    <section class="section experimental">
-      <div class="wrap">
-        <p class="eyebrow amber"><span class="dot amber"></span> Experimental</p>
-        <h2>JavaScript and the browser, with npm</h2>
-        <p class="sub">The same contracts from Node and from web pages, with no JDK: JOUST's toolchain and runtime run as WebAssembly built with GraalVM Web Image. Both are experimental. Java is the supported path.</p>
-        <div class="split">
-          <div class="exp-code">
-            <Code code={JS} lang="js" theme={theme} />
-            <Code code={NPM} lang="sh" theme={theme} />
-          </div>
-          <div>
-            <ul class="checks">
-              <li><strong>Pages build their own transactions.</strong> The runtime engine runs in a Web Worker; no server prepares anything.</li>
-              <li><strong>Verified before signing.</strong> The page checks every transaction against the contract's pinned description before a CIP-30 wallet signs.</li>
-              <li><strong>Pinned engine.</strong> Static builds pin the engine's hashes (SRI): a browser refuses an engine whose bytes differ.</li>
-              <li><strong>Maps in the browser.</strong> MerkleMap state is mirrored in IndexedDB and rebuilt from the chain when missing.</li>
-            </ul>
-            <div class="ctas">
-              <a class="btn btn-ghost" href="/start/quick-start/">Quick start: JavaScript &amp; TypeScript</a>
-              <a class="link-arrow" href="/apps/pages/">How pages work &rarr;</a>
-            </div>
-            <p class="note">The npm packages are on npmjs.org: <code>npm create joust@latest</code>.</p>
+    <section class="section alt">
+      <div class="wrap split">
+        <div>
+          <h2>Apps in the browser</h2>
+          <p class="sub left">A page calls your contract with no server to prepare its transactions. <code>npm create joust@latest my-app -- --template web</code> writes one, and <code>npm run dev</code> serves it against Yaci DevKit.</p>
+          <div class="ctas">
+            <a class="btn btn-ghost" href="/tutorials/counter-dapp/">A counter dApp in the browser</a>
+            <a class="link-arrow" href="/apps/pages/">How pages work &rarr;</a>
           </div>
         </div>
-        <figure class="diagram"><img src={browserSvg.src} width={browserSvg.width} height={browserSvg.height} alt="A JOUST page from the browser to the chain" loading="lazy" /></figure>
+        <ul class="checks">
+          <li><strong>Pages build their own transactions.</strong> JOUST's runtime engine runs in a Web Worker: WebAssembly built with GraalVM Web Image, about 25 MB.</li>
+          <li><strong>Verified before signing.</strong> The page checks every transaction against the contract's pinned description before a CIP-30 wallet signs.</li>
+          <li><strong>Pinned engine.</strong> Static builds pin the engine's hashes (SRI): a browser refuses an engine whose bytes differ.</li>
+          <li><strong>Maps in the browser.</strong> BigMap state is mirrored in IndexedDB and rebuilt from the chain when missing.</li>
+        </ul>
       </div>
     </section>
 
-    <section class="section alt ai">
+    <section class="section ai">
       <div class="wrap ai-grid">
         <div>
           <p class="eyebrow"><span class="dot"></span> AI-ready</p>
           <h2>Docs your AI agent can read</h2>
-          <p class="sub left">Point your coding agent at JOUST's machine-readable docs and it writes contracts that follow the rules: the Java subset, the annotations, the patterns and the pitfalls.</p>
+          <p class="sub left">Point your coding agent at JOUST's machine-readable docs and it writes contracts that follow the rules: <code>.jsc</code> and the Java subset, the patterns and the pitfalls.</p>
           <a class="btn btn-ghost" href="/ai/">Using JOUST with AI</a>
         </div>
         <div class="ai-links">
           <a href="/ai/starter-pack/"><strong>AI starter pack</strong><span>The one file to ingest before writing JOUST code</span></a>
           <a href="/llms.txt"><strong>llms.txt</strong><span>A curated index of every page</span></a>
           <a href="/llms-full.txt"><strong>llms-full.txt</strong><span>All the docs in one markdown file</span></a>
-          <a href="/ai/catalog.json"><strong>catalog.json</strong><span>Every annotation and example, machine-readable</span></a>
+          <a href="/ai/catalog.json"><strong>catalog.json</strong><span>Every annotation, example, package and command, machine-readable</span></a>
         </div>
       </div>
     </section>
 
-    <section class="section">
+    <section class="section alt">
       <div class="wrap">
-        <h2>Built on the BloxBean stack</h2>
+        <h2>What JOUST builds on</h2>
         <div class="eco">
           {ecosystem.map((e) => (
             <a class="eco-item" href={e.href} rel="noopener"><strong>{e.t}</strong><span>{e.d}</span></a>
@@ -244,12 +286,14 @@ const ecosystem = [
       <div class="brand small"><span class="brand-mark" set:html={mark} /><span>JOUST</span><em>{SITE.tagline}</em></div>
       <nav>
         <a href="/start/why-joust/">Docs</a>
+        <a href="/start/quick-start/">Quick start</a>
+        <a href="/java/">JOUST for Java</a>
         <a href="/reference/examples/">Examples</a>
         <a href="/project/architecture-decisions/">Architecture decisions</a>
         <a href="/llms.txt">llms.txt</a>
         <a href={SITE.repo} rel="noopener">GitHub</a>
       </nav>
-      <p class="muted">A BloxBean project. Built with JuLC, cardano-client-lib and Yaci DevKit.</p>
+      <p class="muted">A BloxBean project. Built with JuLC, cardano-client-lib and Yaci DevKit, with Aiken as an optional backend.</p>
     </div>
   </footer>
 </body>

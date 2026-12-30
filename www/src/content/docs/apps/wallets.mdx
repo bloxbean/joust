@@ -5,10 +5,6 @@ description: Connect CIP-30 browser wallets such as Eternl and Lace, review and 
 
 import { Aside, LinkCard, CardGrid, Steps } from '@astrojs/starlight/components';
 
-<Aside type="caution" title="Experimental">
-The npm path runs JOUST's toolchain and runtime as WebAssembly built with GraalVM Web Image, which is itself experimental. Java with Gradle and cardano-client-lib is the supported, first-class path: see [Quick start: Java](/start/quick-start-java/).
-</Aside>
-
 JOUST never holds a user's keys. A transaction is prepared without them, verified by the page, and signed by the
 user's wallet. To the client, a wallet is a **CIP-30 API object**: what a browser wallet extension's `enable()`
 returns. CIP-30 is the Cardano standard for dApp-to-wallet communication; JOUST's clients use six of its calls:
@@ -26,7 +22,7 @@ double.
 
 ## Browser wallets
 
-The template's page finds the browser's wallets with the Cardano Foundation's connector,
+The `web` template's page (`npm create joust@latest my-app -- --template web`) finds the browser's wallets with the Cardano Foundation's connector,
 `@cardano-foundation/cardano-connect-with-wallet-core` (0.2.12, framework-independent). It lists the extensions,
 including those injected after the page loads, and enables the chosen one with a network check:
 
@@ -50,9 +46,10 @@ if (view.networkId !== net.networkId) throw new Error(`the wallet is on network 
 The connector only selects and enables a wallet. The verifier and the signing flow do not depend on it: any code that
 ends with a CIP-30 API object works.
 
-<Aside type="note" title="Browser wallets cannot join a DevKit">
-Eternl and Lace connect to public networks only. On Yaci DevKit, use the [dev wallet](#the-dev-wallet); for a real
-wallet, use [preview](/tutorials/deploy-preview/).
+<Aside type="note" title="Browser wallets on a DevKit">
+Eternl and Lace follow public networks. On Yaci DevKit, use the [dev wallet](#the-dev-wallet), or a wallet you can
+point at your DevKit (the [playground's DevKit mode](/apps/playground/#connect-wallet-cip-30) lists any it finds); for
+Eternl or Lace, use [preview](/tutorials/deploy-preview/).
 </Aside>
 
 ## What the client reads from a wallet
@@ -74,8 +71,8 @@ itself reports there. The engine builds only from those, so it never spends an i
 This matters on public networks: chain APIs behind load balancers can lag one another, and a wallet keeps its own
 index.
 
-Payouts to the caller go to the funding address too. A contract may also send to the caller's key
-(`ctx.caller()`): the verifier counts the enterprise address of one of the wallet's own payment keys as the
+Payouts to the caller go to the funding address too. A contract may also send to the caller's key (`caller` in `.jsc`,
+`ctx.caller()` in Java): the verifier counts the enterprise address of one of the wallet's own payment keys as the
 wallet's, so such an output is allowed. A wallet key under someone else's stake key is not.
 
 ## Signing and submitting
@@ -116,7 +113,8 @@ state.
 
 ## Co-signers
 
-Methods with `@Quorum` or `@AuthorizedBy` need other keys to sign ([Authorization](/contracts/authorization/)).
+Methods with a quorum or a governor (`quorum` and `authorized` in `.jsc`, `@Quorum` and `@AuthorizedBy` in Java) need
+other keys to sign ([Authorization](/contracts/authorization/)).
 Pass their wallets, as CIP-30 API objects on the same network, in `opts.cosigners`:
 
 ```js title="js/joust-runtime/test/examples.test.js"
@@ -154,7 +152,7 @@ It derives keys as cardano-client-lib does, so the same mnemonic gives the same 
 `getChangeAddress`, `getRewardAddresses`, `signTx` and `submitTx`. `deriveAccount(mnemonic, index, networkId)` gives
 the keys and addresses without a wallet.
 
-The template's page uses it for its in-page DevKit key, kept in `localStorage`:
+The `web` template's page uses it for its in-page DevKit key, kept in `localStorage`:
 
 ```js title="page/main.js"
 const { devWallet } = await import('@julclang/state-client/devwallet');
@@ -201,7 +199,7 @@ only an address, never a key, and fails closed if asked to sign. See the
 ## Next steps
 
 <CardGrid>
-  <LinkCard title="JavaScript clients" href="/apps/javascript-clients/" description="Calls, services and the verifier's full rules." />
+  <LinkCard title="Calling contracts from TypeScript" href="/apps/javascript-clients/" description="Calls, services and the verifier's full rules." />
   <LinkCard title="Deploy to preview" href="/tutorials/deploy-preview/" description="Run the page with Eternl or Lace." />
   <LinkCard title="Security model" href="/contracts/security-model/" description="What the validator guarantees on chain." />
   <LinkCard title="Java off-chain runtime" href="/apps/java-runtime/" description="WalletAccount and prepared transactions on the JVM." />

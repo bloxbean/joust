@@ -1,6 +1,6 @@
 ---
 title: Owned objects
-description: Give each user their own UTxO with @Owned records, so calls never queue. Owned methods, @Shared reads, several types, moves and maps inside objects.
+description: Give each user their own UTxO with owned objects, so calls never queue. Owned methods, shared reads, several types, moves and BigMaps inside objects.
 ---
 
 import { Tabs, TabItem, Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
@@ -11,9 +11,65 @@ own objects never wait for each other. The instance keeps the shared settings, a
 without spending them.
 
 Use owned objects whenever state belongs to one user and many users act at the same time. Cardano's UTxO model fits
-this directly: each object is its own output, much as Sui's owned objects skip the global sequence (ADR-0003).
+this directly: each object is its own output, much as Sui's owned objects skip the global sequence.
 
 ## A bank with one account per customer
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Bank.jsc (from line 7, a comment left out)"
+contract Bank(maxDatumBytes = 160) {
+  state { admin: Key, paused: Bool, withdrawLimit: Int }
+
+  owned Account { owner: Key, saved: Int }
+
+  init(withdrawLimit: Int) {
+    return { admin: caller, paused: false, withdrawLimit }
+  }
+
+  action setPaused(pause: Bool) only admin {
+    return { ...state, paused: pause }
+  }
+
+  action setLimit(limit: Int) only admin {
+    require(limit > 0, "limit must be positive")
+    return { ...state, withdrawLimit: limit }
+  }
+
+  // Opens an account for the caller, with a first deposit.
+  owned init Account.open(bank: shared) payable {
+    require(!bank.paused, "the bank is paused")
+    return { owner: caller, saved: received }
+  }
+
+  owned action Account.deposit() payable only owner {
+    require(received > 0, "deposit must be positive")
+    return { ...state, saved: saved + received }
+  }
+
+  // Takes money out, within the bank's limit, unless the bank is paused.
+  owned action Account.withdraw(bank: shared, amount: Int) only owner {
+    require(!bank.paused, "the bank is paused")
+    require(amount > 0 && amount <= bank.withdrawLimit, "amount outside the withdrawal limit")
+    require(amount <= saved, "insufficient balance")
+    pay(owner, amount)
+    return { ...state, saved: saved - amount }
+  }
+
+  // The owner closes the account and takes everything (works even when the bank is paused).
+  owned destroy Account.close() only owner {
+    pay(owner, balance)
+  }
+
+  view paused(): Bool = paused
+}
+```
+
+The account's field is `saved`, not `balance`: `balance` is a built-in name in `.jsc`.
+
+</TabItem>
+<TabItem label="Java">
 
 ```java title="examples/bank/src/main/java/org/julclang/state/examples/bank/Bank.java"
 @StateContract(maxDatumBytes = 160)
@@ -73,11 +129,34 @@ public class Bank {
 }
 ```
 
-The instance holds `State` (the admin, a paused flag, a limit). Each customer's `Account` is an object. `deposit`
-spends only the account. `withdraw` also reads the bank's state through `@Shared`, as a reference input, so it does not
-spend the bank either.
+</TabItem>
+</Tabs>
 
-## The annotations
+The instance holds the bank's state (the admin, a paused flag, a limit). Each customer's `Account` is an object.
+`deposit` spends only the account. `withdraw` also reads the bank's state, as a reference input, so it does not spend
+the bank either.
+
+## The members
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+| Member | What it is |
+|---|---|
+| `owned T { fields }` | An owned object type. A contract may declare several |
+| `owned init T.m(params) [payable] { … }` | Creates an object under an instance; returns its first value |
+| `owned action T.m(params) modifiers { … }` | Changes one object; returns its next value (`{ ...state, … }`) |
+| `owned destroy T.m(params) modifiers { … }` | Ends an object, burns its token, and pays out everything it holds |
+| a parameter `p: shared` | The instance's state, read-only, through a reference input; first, before the other parameters (`bank.paused`) |
+| a parameter `to: into` | The destination instance of a move (see [Moving an object](#moving-an-object-to-another-instance)) |
+| `admits T` on an instance action | The destination's consent to a move |
+
+In an owned method, bare field names and `state` read the **object**, and so do `only`, `after`, `before` and
+`quorum`: `only owner` above checks `Account.owner`. `received` is what the call pays into the object and `balance`
+what the object holds. `payable` works as on instance methods; an owned destroy may be `payable` (the market's `buy`).
+
+</TabItem>
+<TabItem label="Java">
 
 | Annotation | On | Shape |
 |---|---|---|
@@ -86,19 +165,39 @@ spend the bank either.
 | `@OwnedAction` | a method | `R name(R object, [@Shared S shared,] [@Into S destination,] args... [, Ctx] [, Funds])`: changes one object. Returns the record or a result record (`state`, `payouts`, `sends`, …) |
 | `@OwnedDestroy` | a method | `name(R object, [@Shared S shared,] args..., Ctx [, Funds])`: ends an object, burns its token. Returns `JulcList<Payout>` or a result record, and must pay out everything it holds |
 | `@Shared` | a parameter | The instance's state, read-only, through a reference input. Must have the state type and come right after the owned record |
-| `@Into` | a parameter | The destination of a move (see [Moving objects](#moving-an-object-to-another-instance)) |
+| `@Into` | a parameter | The destination of a move (see [Moving an object](#moving-an-object-to-another-instance)) |
 | `@Admits` | an `@Action` | The destination's consent to a move |
 
 The owned type of a method is its first parameter (or, for `@OwnedInit`, its return type). `@SignedBy`, `@ValidAfter`
 and `@ValidBefore` on an owned method name fields of the **owned** record: `@SignedBy("owner")` above checks
 `Account.owner`. `@Payable`, `Ctx` and `Funds` work as on instance methods, with the object's own balance and deposit.
+
+</TabItem>
+</Tabs>
+
 See [Ctx, funds and payouts](/contracts/ctx-and-funds/) and [Authorization](/contracts/authorization/).
 
 ## Calling objects
 
 The generated clients give each owned type a handle, and the instance a lookup per type.
 
-<Tabs syncKey="lang">
+<Tabs syncKey="client">
+<TabItem label="JavaScript">
+
+```js title="examples/dapp/frontend/src/main.js (adapted)"
+const bank = new Bank(options);                        // the generated client
+const inst = bank.at(bankId);
+const { object } = await inst.open(wallet, {}, { lovelace: 30_000_000n });
+await object.deposit(wallet, {}, { lovelace: 5_000_000n });
+await object.withdraw(wallet, { amount: 10_000_000n });
+
+// Every account of this bank on chain, then a handle for one of them.
+const mine = (await inst.objects()).filter((o) => o.value.owner === myKeyHash);
+const acct = inst.account(mine[0].id);
+await acct.close(wallet);
+```
+
+</TabItem>
 <TabItem label="Java">
 
 ```java title="examples/bank/src/test/java/org/julclang/state/examples/bank/BankDevnetTest.java"
@@ -124,22 +223,6 @@ annAcct.close(ann);    // the escape hatch: closing needs no bank state
 `bank.account(objectId)` reconnects to an existing object; `annAcct.value()` reads it.
 
 </TabItem>
-<TabItem label="JavaScript">
-
-```js title="examples/dapp/frontend/src/main.js (adapted)"
-const bank = new Bank(options);                        // the generated client (joust-gen)
-const inst = bank.at(bankId);
-const { object } = await inst.open(wallet, {}, { lovelace: 30_000_000n });
-await object.deposit(wallet, {}, { lovelace: 5_000_000n });
-await object.withdraw(wallet, { amount: 10_000_000n });
-
-// Every account of this bank on chain, then a handle for one of them.
-const mine = (await inst.objects()).filter((o) => o.value.owner === myKeyHash);
-const acct = inst.account(mine[0].id);
-await acct.close(wallet);
-```
-
-</TabItem>
 </Tabs>
 
 ## What an object is on chain
@@ -161,36 +244,38 @@ Token names tell kinds apart, and every spend arm checks the kind first:
 
 ### What the validator checks
 
-- **Creation** (MINT, `CreateObject`): the seed is spent; exactly one token is minted, named `objectId(seed)`; a
-  reference input holds the instance token, so the instance exists, and gives the `@Shared` state; one output carries
-  the object at the script address with `Holding(instance, …)` equal to your method's result and the exact value.
-- **Owned spends:** the spent UTxO must hold an object token (I21); with several types, the datum's constructor tag
-  must be the method's type, checked before decoding (I42). Then the usual checks apply to the object: one continuing
-  output with its token, the datum equal to your method's result, an exact value, payouts tagged, signatures and time.
-  The `instance` in `Holding` never changes, except through a move (I19, I43).
-- **`@Shared` reads:** the reference input must hold the 32-byte token of exactly the object's instance, at the state
-  address, with an inline datum (I20).
+- **Creation** (MINT): the seed is spent; exactly one token is minted, named `objectId(seed)`; a reference input holds
+  the instance token, so the instance exists, and gives the shared state; one output carries the object at the script
+  address with `Holding(instance, …)` equal to your method's result and the exact value.
+- **Owned spends:** the spent UTxO must hold an object token; with several types, the datum's constructor tag must be
+  the method's type, checked before decoding. Then the usual checks apply to the object: one continuing output with
+  its token, the datum equal to your method's result, an exact value, payouts tagged, signatures and time. The
+  `instance` in `Holding` never changes, except through a move.
+- **Shared reads:** the reference input must hold the 32-byte token of exactly the object's instance, at the state
+  address, with an inline datum.
 - **Owned destroys** burn the token and must allocate everything the object holds.
 
-| Invariant | Meaning |
-|---|---|
-| I18 | An object token is minted only by `CreateObject`, from a spent seed, under an existing instance |
-| I19 | An object's datum keeps its instance (except through an admitted move); owned actions never spend the instance |
-| I20 | A `@Shared` read is the current state of exactly the object's instance |
-| I21 | A token's kind decides which redeemers it accepts |
-| I42 | An owned method runs only on an object of its own type |
-| I43 | An object changes instance only by a move its destination admits in the same transaction |
+Together these guarantee that:
 
-## Rules the processor enforces
+- an object token is minted only by a creation, from a spent seed, under an existing instance;
+- an object's datum keeps its instance (except through an admitted move), and owned actions never spend the instance;
+- a shared read is the current state of exactly the object's instance;
+- a token's kind decides which redeemers it accepts, and an owned method runs only on an object of its own type;
+- an object changes instance only by a move its destination admits in the same transaction.
 
-- **An escape hatch for every owned type.** Each `@Owned` type needs an `@OwnedDestroy` without `@Shared`, so an owner
-  can always close their object whatever the instance's state. The bank's `close` works while the bank is paused.
-- **No instance `@Destroy`** in a contract with owned objects: objects that read `@Shared` state would be stranded.
-- **Every `@Owned` type needs an `@OwnedInit`.**
-- **A warning** for an owned method without `@SignedBy`: anyone could call it on anyone's object.
-- **`@Shared` comes right after the owned record**, and has the state type. The state reaches an owned method only
-  through it.
-- **No MerkleMaps in the shared state** of a contract with owned objects. Put them in the owned records.
+## Rules the compiler enforces
+
+- **An escape hatch for every owned type.** Each owned type needs an owned destroy that does not read the shared state
+  (and, in `.jsc`, has no `before` or `after`), so an owner can always close their object whatever the instance's
+  state. The bank's `close` works while the bank is paused.
+- **No instance destroy** in a contract with owned objects: objects that read the shared state would be stranded.
+- **Every owned type needs an owned init.**
+- **A warning** for an owned method without an audience: anyone could call it on anyone's object. In `.jsc`, say
+  `open` when that is meant (the market's `buy`). The Java processor still warns on the lowered method; read the
+  warning as a reminder.
+- **The shared state comes first** among the parameters (`bank: shared`; in Java `@Shared`, right after the owned
+  record), and has the state type. The state reaches an owned method only through it.
+- **No BigMaps in the instance's state** of a contract with owned objects. Put them in the owned objects.
 
 <Aside type="caution" title="One mint redeemer per policy">
 The ledger allows one mint redeemer per policy in a transaction. So one transaction cannot create two objects of a
@@ -199,9 +284,38 @@ contract, or create one and burn another, under the same policy. Use separate tr
 
 ## Several owned types
 
-Declare as many `@Owned` records as you need. The `guild` example has heroes and items:
+Declare as many owned types as you need. The guild has heroes and items:
 
-```java title="examples/guild/src/main/java/org/julclang/state/examples/guild/Guild.java"
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Guild.jsc (excerpts)"
+  owned Hero { owner: Key, level: Int }
+  owned Item { owner: Key, power: Int }
+
+  owned init Hero.recruit(guild: shared) {
+    require(guild.isOpen, "the guild is closed")
+    return { owner: caller, level: 1 }
+  }
+
+  owned action Hero.levelUp() only owner {
+    return { ...state, level: level + 1 }
+  }
+
+  owned destroy Hero.retire() only owner {
+    pay(owner, balance)
+  }
+
+  // ... forge, enchant, carry and scrap for Item
+
+  invariant Hero.heroLevel = level > 0
+  invariant Item.itemPower = power <= 100
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java title="examples/guild/src/main/java/org/julclang/state/examples/guild/Guild.java (excerpts)"
 @Owned
 public record Hero(byte[] owner, BigInteger level) {}
 
@@ -226,7 +340,7 @@ public static JulcList<Payout> retire(Hero h, Ctx ctx) {
     return Payouts.of(h.owner(), ctx.balance());
 }
 
-// ... forge, enchant and scrap for Item
+// ... forge, enchant, carry and scrap for Item
 
 @Invariant
 public static boolean itemPower(Item i) {
@@ -234,18 +348,44 @@ public static boolean itemPower(Item i) {
 }
 ```
 
+</TabItem>
+</Tabs>
+
 With more than one type, the datum becomes a sealed `Holding` with one `Holding_<Type>` constructor per type, and each
 spend arm checks the constructor tag before decoding, so `levelUp` can never run on an item. Each type gets its own
-handle (`HeroObject`, `ItemObject`) and lookup in the clients, and its own invariants. A contract with one owned type
-keeps the plain `Holding(instance, value)`.
+handle and lookup in the clients, and its own invariants, its own owned init and its own escape hatch. A contract
+with one owned type keeps the plain `Holding(instance, value)`.
 
 ## Moving an object to another instance
 
 An object can move to another instance of the same contract, for example a hero joining another guild. A move is a
-handshake in one transaction: the object's `@OwnedAction` names the destination with `@Into`, and the destination
-consents through an `@Action` marked `@Admits`.
+handshake in one transaction: the object's owned action names the destination (`destination: into`; `@Into` in Java),
+and the destination consents through an instance action marked `admits Hero` (`@Admits("Hero")`).
 
-```java title="examples/guild/src/main/java/org/julclang/state/examples/guild/Guild.java"
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Guild.jsc (excerpts)"
+  // Moves the hero to destination, which must admit it; only from an open guild, and only from level 2.
+  owned action Hero.transfer(source: shared, destination: into) only owner {
+    require(source.isOpen, "the source guild is closed")
+    require(level >= 2, "a hero moves from level 2")
+    return state
+  }
+
+  // Admits a hero moving in from another guild (the other half of transfer). It sees the arriving hero, read on-chain
+  // from the hero's own input, and admits only heroes of at least the guild's level.
+  action admit(heroId: Bytes, hero: Hero) admits Hero {
+    require(isOpen, "the guild is closed")
+    require(hero.level >= minLevel, "the hero's level is too low for this guild")
+    return { ...state, arrivals: arrivals + 1 }
+  }
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java title="examples/guild/src/main/java/org/julclang/state/examples/guild/Guild.java (excerpts)"
 /** Moves the hero to {@code destination}, which must admit it; only from an open guild, and only from level 2. */
 @OwnedAction
 @SignedBy("owner")
@@ -265,17 +405,32 @@ public static State admit(State s, byte[] heroId, Hero hero, Ctx ctx) {
 }
 ```
 
-- **The object's side:** the destination instance is *spent* in the same transaction with an `@Admits` action whose
+</TabItem>
+</Tabs>
+
+- **The object's side:** the destination instance is *spent* in the same transaction with an admitting action whose
   first argument is this object's id. The continuing `Holding` names the destination, which must differ from the
-  source. The method gets the destination's state as it was before, and may also read the source with `@Shared`, so a
-  closed source can stop objects leaving.
+  source. The method gets the destination's state as it was before, and may also read the source as its shared
+  state, so a closed source can stop objects leaving.
 - **The destination's side:** its validator requires the object to be spent with a move naming this instance. Its
   method decides whether to admit, and may update its own state. It may take the arriving object as the parameter
-  right after its id (`Hero hero` above): it is read from the object's input, not from the redeemer.
-- **Typed admits:** `@Admits("Hero")` names the owned type it admits, so a hero cannot arrive through an item's admit.
-  The name may be left out when only one owned type has moves.
+  right after its id (`hero: Hero` above): it is read from the object's input, not from the redeemer. Its conditions
+  hold for the object as it arrives: if the move changes what the admission reads, check it on the move's side too.
+- **Typed admits:** `admits Hero` names the owned type it admits, so a hero cannot arrive through an item's admit.
+  In Java the name may be left out when only one owned type has moves.
 
-<Tabs syncKey="lang">
+<Tabs syncKey="client">
+<TabItem label="JavaScript">
+
+```js title="js/joust-runtime/test/examples.test.js (Guild)"
+const move = [
+  { contract: guild, method: 'transfer', instance: a, object: hero, into: b, args: {} },
+  { contract: guild, method: 'admit', instance: b, args: { heroId: hero } },
+];
+await rt.compose(ann, move);     // one transaction, one signature
+```
+
+</TabItem>
 <TabItem label="Java">
 
 ```java title="examples/guild/src/test/java/org/julclang/state/examples/guild/GuildDevnetTest.java"
@@ -295,35 +450,52 @@ Compose.of(runtime, ann).allowSharedSigners()
         .submit();
 ```
 
-When the contract has one `@Admits` action taking only the object id (and optionally the arriving object), the client
-gets `<move>Admitted(caller, destination, …)`, which composes both calls for you.
-
-</TabItem>
-<TabItem label="JavaScript">
-
-```js title="js/joust-runtime/test/examples.test.js (Guild)"
-const move = [
-  { contract: guild, method: 'transfer', instance: a, object: hero, into: b, args: {} },
-  { contract: guild, method: 'admit', instance: b, args: { heroId: hero } },
-];
-await rt.compose(ann, move);     // one transaction, one signature
-```
+When the contract has exactly one admitting action for the move's type, taking only the object id (and optionally the
+arriving object), with no audience, payment or params, the Java client gets `<move>Admitted(caller, destination, …)`,
+which composes both calls for you.
 
 </TabItem>
 </Tabs>
 
 Moves run only inside a [composition](/contracts/reads-and-composition/). A destination has one redeemer per
-transaction, so it admits one move per transaction. A move cannot take `@Reads`, and `@Admits` cannot be `@Batched`.
-With native assets, a move carries the object's full value: the `market` example relists a listing, NFT included,
-into another market (`relist`/`enlist`).
+transaction, so it admits one move per transaction. A move cannot read another contract (`reads`), and an admitting
+action cannot be batched. With native assets, a move carries the object's full value: the market relists a listing,
+NFT included, into another market (`relist` and `enlist`).
 
-## MerkleMaps inside objects
+## BigMaps inside objects
 
-An owned record may have [MerkleMap](/contracts/merklemaps/) components, so each user's object can hold a map of any
-size. The `Armory` contract gives each player a vault with an inventory:
+An owned type may have [BigMap](/contracts/merklemaps/) fields, so each user's object can hold a map of any size. The
+armory gives each player a vault with an inventory:
 
-```java title="examples/guild/src/main/java/org/julclang/state/examples/guild/Armory.java"
-/** A player's vault: an inventory (item name -> count) of any size, in a MerkleMap (ADR-0012 D2). */
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Armory.jsc (excerpts)"
+  // A player's vault: an inventory (item name -> count) of any size.
+  owned Vault { owner: Key, kinds: Int, inventory: BigMap<Bytes, Int> }
+
+  owned init Vault.openVault(armory: shared) {
+    require(armory.isOpen, "the armory is closed")
+    return { owner: caller, kinds: 0, inventory: BigMap.empty() }
+  }
+
+  owned action Vault.stash(item: Bytes, count: Int) only owner {
+    require(count > 0, "stash a positive count")
+    const have = inventory[item]
+    return { ...state, kinds: have == 0 ? kinds + 1 : kinds, inventory: inventory.set(item, have + count) }
+  }
+
+  // Closes an empty vault (no shared: it works whatever the armory's state).
+  owned destroy Vault.closeVault() only owner {
+    require(kinds == 0, "empty the vault first")
+    pay(owner, balance)
+  }
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java title="examples/guild/src/main/java/org/julclang/state/examples/guild/Armory.java (excerpts)"
 @Owned
 public record Vault(byte[] owner, BigInteger kinds, MerkleMap inventory) {}
 
@@ -351,46 +523,58 @@ public static JulcList<Payout> closeVault(Vault v, Ctx ctx) {
 }
 ```
 
+</TabItem>
+</Tabs>
+
 An object's map claims are keyed by the object's input (or its creation's seed), exactly as an instance's are, and
-the runtime keeps a mirror per object. The processor warns that an `@OwnedDestroy` discards the object's maps; the
-vault above counts its kinds so `closeVault` can require an empty inventory. An `@Invariant` cannot read an owned
-record that holds maps.
+the runtime keeps a mirror per object. The build warns that an owned destroy discards the object's maps; the vault
+above counts its kinds so `closeVault` can require an empty inventory. An invariant cannot read an owned type that
+holds maps. An object that keeps a BigMap cannot move yet, and in `.jsc` a contract with such a type has no moves,
+batched actions, deposits, `reads`, purpose handlers or by-type invariants beside it (`JSC1217`). That is one reason
+the armory is a contract of its own, beside the guild.
 
 ## Size
 
-Owned types, moves and maps each add generated code. Measured (ADR-0012 §5):
+Owned types, moves and maps each add generated code.
 
-| Validator | Size |
+{/* unreleased: the smaller JuLC scripts (sizes measured on main) */}
+<Aside type="note" title="In the next release">
+These sizes are measured with the compiler on `main`, which comes with the next JOUST release and makes scripts
+smaller; the newest [release](https://github.com/bloxbean/joust/releases) builds larger ones.
+</Aside>
+
+| Validator, built from `examples/dsl` with `npx joust build` | Size |
 |---|---|
-| Bank (one owned type) | 7.9 KB |
-| Guild (two owned types, both movable, two admits, invariants) | 11.1 KB |
-| Armory (an owned type with a MerkleMap) | 12.4 KB |
-| Hero, Item and a MerkleMap Vault in one contract, with moves | 16.7 KB: over the limit |
+| Bank (one owned type) | 5,314 bytes |
+| Guild (two owned types, both movable, two admits, invariants) | 7,895 bytes |
+| Armory (an owned type with a BigMap) | 8,358 bytes |
+| Market (an owned type holding an NFT, sends with a datum) | 9,860 bytes |
 
-That last one is why `Armory` is a second contract. If yours grows past about 14 KB, split it the same way. See
-[Fees and script size](/contracts/fees-and-size/).
+The limit for a reference script is 15,000 bytes. If yours grows past about 14,000, split it into contracts, as the
+guild and the armory are split. See [Fees and script size](/contracts/fees-and-size/).
 
 ## Pitfalls
 
 - **Writes to shared state still contend.** Owned methods cannot change the instance's state. A total that every
   deposit updates is a hot shared write: use [batched intents](/contracts/batched-intents/).
-- **`@Shared` couples objects to instance writes.** An owned call reads the instance as of its reference input; if the
-  instance changes first, the call fails and the runtime retries. Keep shared writes rare and gated.
+- **Shared reads couple objects to instance writes.** An owned call reads the instance as of its reference input; if
+  the instance changes first, the call fails and the runtime retries. Keep shared writes rare and gated.
 - **Ownership is a field.** Transferring an object means an owned action that changes its owner field.
 - **Objects are not unique by any field.** Two users can create objects with the same name or owner. When at most one
   object per key matters (one ballot per voter, unique names), use [keyed objects](/contracts/keyed-objects/).
-- **Gating creation** is your method's job: check the `@Shared` state with `Require`, as `open` checks `paused`.
+- **Gating creation** is your method's job: check the shared state with `require`, as `open` checks `paused`.
 
 ## Reference
 
-- [Annotations](/reference/annotations/), [State API](/reference/state-api/)
-- ADR-0003 (owned objects) and ADR-0012 (several types, maps in objects, moves):
+- [.jsc reference](/languages/jsc-reference/): owned members, `shared`, `into`, `admits` and their rules
+- Java: [Annotations](/reference/annotations/), [State API](/reference/state-api/)
+- The design of owned objects, several types, maps in objects and moves:
   [Architecture decisions](/project/architecture-decisions/)
 
 ## Next steps
 
 <CardGrid>
-  <LinkCard title="Tutorial: a bank with owned accounts" href="/tutorials/bank-owned-objects/" description="Run the bank on DevKit and call it from Java and a page." />
+  <LinkCard title="Tutorial: a bank with owned accounts" href="/tutorials/bank-owned-objects/" description="Run the bank on DevKit and call it." />
   <LinkCard title="Reads and composition" href="/contracts/reads-and-composition/" description="Compose, which moves run inside." />
   <LinkCard title="Batched intents" href="/contracts/batched-intents/" description="For hot shared state that many users write." />
   <LinkCard title="Keyed objects" href="/contracts/keyed-objects/" description="Owned objects unique per key, in a sorted on-chain list." />

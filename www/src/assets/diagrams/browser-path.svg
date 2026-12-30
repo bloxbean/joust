@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 530" width="980" height="530" role="img" aria-label="A JOUST page from the browser to the chain (npm path, experimental)" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
-  <title>A JOUST page from the browser to the chain (npm path, experimental)</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 530" width="980" height="530" role="img" aria-label="A JOUST page from the browser to the chain" font-family="Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>A JOUST page from the browser to the chain</title>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#3a3f5c"/></marker>
     <marker id="arrow-indigo" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" fill="#4f4ce0"/></marker>
@@ -8,7 +8,7 @@
   </defs>
   <rect width="980" height="530" rx="18" fill="#f7f8fc"/>
   <text x="28" y="40" font-size="17" font-weight="800" fill="#151729">A JOUST page, from the browser to the chain</text>
-  <text x="28" y="60" font-size="12.5" fill="#5b6074">The npm path (experimental): the engine is WebAssembly built with GraalVM Web Image</text>
+  <text x="28" y="60" font-size="12.5" fill="#5b6074">The engine is WebAssembly, built with GraalVM Web Image</text>
   <rect x="24" y="76" width="636" height="430" rx="16" fill="none" stroke="#b9b8f6" stroke-width="1.6" stroke-dasharray="7 5"/>
   <text x="44" y="100" font-size="12.5" font-weight="800" fill="#4f4ce0">BROWSER</text>
   <g filter="url(#shadow)"><rect x="52" y="120" width="250" height="112" rx="12" fill="#eceeff" stroke="#b9b8f6" stroke-width="1.5"/></g>

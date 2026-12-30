@@ -1,48 +1,41 @@
 ---
-title: "Quick start: JavaScript & TypeScript"
-description: (Experimental) Create a JOUST app with npm only, build and deploy its Counter contract on Yaci DevKit, and call it from a Node script, a test and a browser page.
+title: Quick start
+description: Create a JOUST project with npm and Node only, test its .jsc Counter contract offline, change it, try it in the playground, then run it on Yaci DevKit and in a browser page.
 ---
 
 import { Aside, Steps, FileTree, LinkCard, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
 
-<Aside type="caution" title="Experimental">
-The npm path runs JOUST's compiler and runtime as WebAssembly (built with GraalVM Web Image, itself experimental). For
-you that means: commands and APIs may change between pre-releases, a page loads about 20 MB of WebAssembly, and it is
-for DevKit and testnets, not for holding value. Java with Gradle and cardano-client-lib is the supported, first-class
-path: see [Quick start: Java](/start/quick-start-java/).
-</Aside>
-
-This page takes you from an empty folder to a Cardano contract you can call from Node and from a browser page, with
-Node and npm only: no JDK, no Gradle, no GraalVM. The contract is written in JOUST's [.jsc](/languages/jsc/) language
-(or in Java), and `joust build` compiles it with a toolchain engine that runs as WebAssembly in Node.
+This page takes you from an empty folder to a Cardano contract you can test, change and call, with Node and npm only:
+no JDK, no Gradle, no GraalVM. The contract is written in JOUST's [.jsc](/languages/jsc/) language, and `joust build`
+compiles it with a toolchain engine that runs as WebAssembly in Node.
 
 You will:
 
-- create a project with `npm create joust`: a `Counter` contract and a short Node script that calls it;
-- build the contract into a validator and a typed JavaScript client;
-- deploy it on a local network (Yaci DevKit) and call it from the script and from a test;
-- then create the browser version, connect a wallet and call the contract from a page.
+- create a project with `npm create joust`: a `Counter` contract, an offline test and a short Node script;
+- test it offline, on an in-memory ledger: no chain, no wallet;
+- change a rule and test again;
+- call it from the playground, a page where you try a contract without writing code;
+- deploy it on a local Cardano network (Yaci DevKit) and call it from the script;
+- then make the browser version, connect a wallet and call the contract from a page.
+
+<Aside type="caution" title="Experimental, pre-release">
+JOUST is a research and learning project: use it on DevKit and testnets, not to hold value. `.jsc` is a language
+preview: a later JOUST may compile the same file to a different script hash, and an independent security review of how
+`.jsc` compiles to the validator is still to come.
+</Aside>
 
 ## Prerequisites
 
-- **Node 22 or newer.** The engines need Wasm exception references, which the runtime switches on itself on Node 22.
-- **Yaci DevKit**, a local Cardano network, started with its indexer, Yaci Store:
+- **Node 22 or newer.** It is all you need until you run on a chain. The engines need Wasm exception references, which
+  the runtime switches on itself on Node 22.
+- **Yaci DevKit**, from the [Run it on DevKit](#run-it-on-devkit) step on: a private Cardano network on your machine,
+  so nothing costs real money. Install it once with `npm install -g @bloxbean/yaci-devkit`, then start it in a
+  terminal of its own with `yaci-devkit up --enable-yaci-store` and leave it running.
 
-  ```sh
-  yaci-devkit up --enable-yaci-store
-  ```
+[Install JOUST](/start/install/) covers both. The JOUST npm packages come from npmjs.org: `npm create joust@latest`
+installs what it needs, at versions that follow JOUST's [releases](https://github.com/bloxbean/joust/releases).
 
-  This gives a Blockfrost-compatible chain API on `http://localhost:8080/api/v1`, DevKit's admin API (slot clock,
-  faucet) on `:10000`, and the Yaci Viewer explorer on `http://localhost:5173`.
-- **The JOUST npm packages** come from npmjs.org: `npm create joust@latest` installs what it needs. Their versions
-  follow JOUST's [releases](https://github.com/bloxbean/joust/releases).
-- **Yaci DevKit**, installed once with `npm install -g @bloxbean/yaci-devkit` ([Install JOUST](/start/install/)).
-  Start it in a terminal of its own and leave it running. It is a private network on your machine: nothing costs
-  real money.
-- **Optionally, the native `joust`** (`brew install bloxbean/tap/joust`), if you also want to create Gradle projects
-  from the same command. [Install JOUST](/start/install/) covers each tool.
-
-## Create and build the app
+## Create and test it, offline
 
 <Steps>
 
@@ -71,21 +64,31 @@ You will:
    </TabItem>
    </Tabs>
 
-   `create-joust` writes a `Counter` contract in `.jsc` (`contracts/app/Counter.jsc`) and a Node script that calls it
-   (`index.js`), and names the package after the folder. It refuses a folder that is not empty. Two options change
-   what it writes (after `--`, as `npm create` passes them on):
+   `create-joust` writes a `Counter` contract in `.jsc` (`contracts/app/Counter.jsc`), an offline test and a Node script
+   that calls the contract (`index.js`), and names the package after the folder. It refuses a folder that is not
+   empty. Three options change what it writes (after `--`, as `npm create` passes them on):
 
    | Option | Values |
    |---|---|
-   | `--lang` | `jsc` (the default) or `java`: the same counter in Java, `contracts/app/Counter.java` |
    | `--template` | `node` (the default): `index.js`; `web`: a browser page instead ([below](#a-browser-page)) |
+   | `--lang` | `jsc` (the default) or `java`: the same counter in Java, `contracts/app/Counter.java` |
+   | `--onchain` | `julc` (the default): JuLC compiles the validator; `aiken`: the validator is generated in Aiken, for `.jsc` contracts only |
 
    ```sh
-   npm create joust@latest my-app -- --lang java
-   joust new my-app -t node -l java          # the same, with the native joust
+   npm create joust@latest my-app -- --lang java      # the contract in Java, built in Node: still no JDK
    ```
 
-   The contract is the same in both languages:
+   {/* unreleased: the Aiken backend (create-joust --onchain) */}
+   <Aside type="note" title="In the next release">
+   The Aiken backend (`--onchain aiken`) is on `main` and comes with the next JOUST release; the newest
+   [release](https://github.com/bloxbean/joust/releases) does not have it yet.
+   </Aside>
+
+   `npm create joust@latest my-app -- --onchain aiken` makes the same project with its validator generated in Aiken
+   and compiled by a pinned Aiken compiler. Its build, its offline test and its DevKit run work as on this page; the
+   playground refuses it. See [For Aiken developers](/start/for-aiken-developers/).
+
+2. **Read the contract.** This is `contracts/app/Counter.jsc`, without its comments:
 
    ```jsc title="contracts/app/Counter.jsc"
    jsc 1
@@ -115,19 +118,86 @@ You will:
    }
    ```
 
-   It is written in `.jsc`, a language preview ([.jsc](/languages/jsc/)): a later JOUST may compile the same file to a
-   different script hash, so use it on DevKit and testnets, not to hold value. Beside it, `create-joust` writes
-   `Counter.abi.json`, the contract's ABI manifest: how its state and its calls are encoded on chain. A build fails
-   when the manifest is missing or differs from what the contract now compiles to, so an encoding change cannot slip
-   through; `npx joust build --accept-abi` accepts a change you intend, to review and commit.
+   A contract is its `state` and the functions that change it: `init` makes a new counter, owned by whoever creates
+   it (`caller`); anyone may `increment` it by a positive amount; only the owner may `reset` it or `close` it, which
+   pays everything it holds (`balance`) back to the owner; `count` is a read-only view.
+   [Your first contract](/start/first-contract/) explains every line.
 
-   `joust build` generates the same description and the same JavaScript client from `Counter.jsc` as from
-   `Counter.java`, so nothing else in the project depends on the language.
+   Beside it, `Counter.abi.json` is the contract's ABI manifest: how its state and its calls are encoded on chain. A
+   build fails when the manifest is missing or differs from what the contract now compiles to, so an encoding change
+   cannot slip through.
 
-   In this project, `joust <command>` means `npx joust <command>` or the matching `npm run` script; a native `joust`
-   hands over to the same package. Run `npx joust` only inside the project, after `npm install`.
+3. **Run the test.**
 
-2. **Check the JOUST version.** The three JOUST packages in `package.json` share one version:
+   ```sh
+   npm test
+   ```
+
+   ```txt
+   app.Counter: … bytes, hash …, 4 transitions
+   built 1 contract(s) into build/joust in … ms
+   …
+   # pass 1
+   # fail 0
+   ```
+
+   `npm test` is `joust test`: it builds the contract into `build/joust/`, then runs `test/*.test.js` against an
+   in-memory ledger, with no chain. The four transitions are the contract's four functions (`init`, `increment`,
+   `reset`, `close`), compiled so the runtime engine can run them off chain. The test makes real calls through the
+   generated client:
+
+   ```js title="test/counter.test.js (abridged)"
+   import { offline } from '@julclang/joust/test';
+   import { Counter } from '../build/joust/Counter.js';   // generated by joust build
+
+   const net = await offline({ contracts });
+   const owner = await net.wallet(100);
+   const counter = new Counter(await net.options('app.Counter', owner));
+   const { instance } = await counter.deploy(owner, {});
+   await instance.increment(owner, { by: 5n });
+   await instance.increment(owner, { by: 2n });
+   assert.equal((await instance.state()).count, 7n);
+   await assert.rejects(instance.increment(owner, { by: 0n }), /increment must be positive/);
+   // ...
+   await instance.close(owner);
+   assert.equal(await instance.state(), null);
+   // Every mutation of the offline attack suite was refused by the validators.
+   assert.deepEqual(net.ledger.acceptedAttacks(), []);
+   ```
+
+   Each call runs the contract's code in the runtime engine to compute the next state, builds the transaction, and
+   evaluates the compiled validator on it, as a chain would. On every transaction, the **attack suite** also tries
+   mutations a malicious builder could make (a replaced datum, skimmed or added value, a redirected state output, a
+   dropped signer, and more), and the test checks that the validator refused each one.
+   [Testing](/contracts/testing/) covers the rest.
+
+4. **Change a rule and test again.** Cap an increment at 100: add a second `require` to `increment` in
+   `contracts/app/Counter.jsc`,
+
+   ```jsc title="contracts/app/Counter.jsc"
+     action increment(by: Int) {
+       require(by > 0, "increment must be positive")
+       require(by <= 100, "at most 100 at a time")
+       return { ...state, count: count + by }
+     }
+   ```
+
+   and a line to the test, after the `by: 0n` one:
+
+   ```js title="test/counter.test.js"
+   await assert.rejects(instance.increment(owner, { by: 101n }), /at most 100 at a time/);
+   ```
+
+   Run `npm test` again. It passes, and the build prints a new size and hash: the rule is now part of the validator
+   too. This change keeps the encoding, so the ABI manifest still matches. A change that alters the encoding (a new
+   state field, a new or reordered action, a changed argument) fails the build with `JSC0002`, naming the line of the
+   manifest that differs. When the change is intended, accept it and commit the new manifest:
+
+   ```sh
+   npx joust build --accept-abi
+   ```
+
+5. **Check the JOUST version.** The three JOUST packages in `package.json` share one version:
 
    ```json title="package.json (dependencies)"
    "@julclang/joust": "<version>",
@@ -143,116 +213,15 @@ You will:
    Compare it with the newest release on the [releases page](https://github.com/bloxbean/joust/releases). To upgrade,
    set all three to the new version and run `npm install`.
 
-3. **Build the contract.**
-
-   ```sh
-   npm run build
-   ```
-
-   `joust build` compiles every `.java` and `.jsc` file under `contracts/` into `build/joust/`:
-
-   ```txt
-   app.Counter: … bytes, hash …, 4 transitions
-   built 1 contract(s) into build/joust in … ms
-   ```
-
-   The size and hash depend on the contract, its language and the toolchain's version. The four transitions are the contract's
-   four methods (`init`, `increment`, `reset`, `close`), compiled so the runtime engine can run them off chain.
-
-   No DevKit yet? `npm test` and the [playground](#try-it-in-the-playground) run offline, with no chain.
-
-4. **Deploy it on DevKit.**
-
-   ```sh
-   npm run deploy
-   ```
-
-   `joust deploy` publishes the validator as a **reference script**: a UTxO that carries the script, so later
-   transactions point to it instead of including it. (A UTxO, an *unspent transaction output*, is a coin on Cardano:
-   an address, a value and optional data. See the [glossary](/reference/glossary/).) On DevKit it pays with a key it
-   makes and keeps in `.joust/devkit-wallet.json`, topped up from DevKit's faucet. It writes what it published to
-   `build/joust/deployments.devkit.json`:
-
-   ```json title="build/joust/deployments.devkit.json"
-   {
-     "network": "devkit",
-     "networkId": 0,
-     "chain": "http://localhost:8080/api/v1",
-     "clock": { "zeroSlot": 0, "zeroTimeMs": 1793975371000, "slotLengthMs": 1000 },
-     "contracts": {
-       "app.Counter": {
-         "contract": "app.Counter",
-         "policy": "572399fa2a90a0452c3b29da48af6b90905ac8cfb503e1af803c942c",
-         "address": "addr_test1wptj8x0692g2q3fv8v5a5j90dwgfqkkge76s8cd0sq7fgtq9nldys",
-         "networkId": 0,
-         "referenceScripts": ["1e4834390dae0f76de76b65d83b0f15fd99b7eb7d2e1da50e0cb1e7c10bd15c0#0"]
-       }
-     }
-   }
-   ```
-
-5. **Run the script.**
-
-   ```sh
-   node index.js
-   ```
-
-   ```txt
-   wallet      addr_test1qzsnkv3kupara60hylhrxc26ga5dn42mhc92ehmmzjzayjmdsj2justfnutk5my5a7xcdem62trnx0968tflw2mgswssjma7mj
-   created     50c92ecfef4443fb9010be5e06d6a4ac24f2943a5a0f0a49ae16d239bb3247d6 tx 3c81eceba21fc5624fb0632c6268c220cba9758771e50a64b5cdb30c439560f4
-   increment 5 tx bf03fd41a39d3298e6dcd5550ee2422b30477738af255552bd02dc71bb6b5670
-   increment 2 tx 132896a73abd88de4f3791c821ff2ee3529132f8239ebd890af12dcde5009272
-   count       7n
-   refused     increment must be positive [app/Counter.jsc:22:5 (a require in increment)]
-   closed      tx 9421540ed8a497c54734d29dcd0700246f5c653296d6da4fde9ab52b02ca9081
-   state       null
-   ```
-
-   The refusal names where it came from: line 22 of the template's `Counter.jsc`, which has comments the copy above
-   leaves out. `npm start` runs steps 3 to 5 in one go. `index.js` is the whole app:
-
-   ```js title="index.js (abridged)"
-   import { joustRuntime, devWallet, devkitTopUp } from '@julclang/joust-runtime';
-   import { Counter } from './build/joust/Counter.js';   // generated by `joust build`
-
-   const rt = joustRuntime({
-     chainUrl: deployed.chain, networkId: deployed.networkId, clock: deployed.clock, ttlMs: 20_000,
-     contracts: read('build/joust/contracts.json'), deployments: deployed.contracts,
-   });
-   // A throwaway wallet, funded with 100 ADA by the DevKit's faucet.
-   const wallet = devWallet({ chain: rt.chain, mnemonic: generateMnemonic(wordlist, 256) });
-   await devkitTopUp(wallet.address, 100, config.networks.devkit.admin, { chain: rt.chain });
-
-   const counter = new Counter(rt.options('app.Counter'));
-   const { instance } = await counter.deploy(wallet, {});        // init: a new counter, owned by this wallet
-   await instance.increment(wallet, { by: 5n });                 // anyone may call it
-   console.log((await instance.state()).count);                  // read from the chain
-   await instance.increment(wallet, { by: 0n });                 // throws: increment must be positive
-   await instance.close(wallet);                                 // owner only; the deposit goes back to the owner
-   ```
-
-   Each call runs the contract's own code in the runtime engine to compute the next state, builds the transaction,
-   signs it with the wallet's key and submits it. On chain, the validator runs the same code again and checks the
-   result. `counter.deploy()` creates a counter (the contract's `init`); `joust deploy` published the contract.
-
-6. **Run the tests.**
-
-   ```sh
-   npm test                              # joust test: builds, then runs test/*.test.js offline
-   node --test 'test/devkit/*.test.js'   # the same calls on DevKit, after npm run build and npm run deploy
-   ```
-
-   `test/counter.test.js` makes the same calls against an in-memory ledger, with no chain, and checks each result: the
-   count is 7, an increment of 0 is refused, the counter is gone after `close`, and the attack suite found no
-   mutation the script accepts ([offline tests](/reference/joust-cli/#offline-tests)). `test/devkit/counter.test.js`
-   makes them on DevKit.
+   In this project, `joust <command>` means `npx joust <command>` or the matching `npm run` script; a native `joust`
+   hands over to the same package. Run `npx joust` only inside the project, after `npm install`.
 
 </Steps>
 
 ## Try it in the playground
 
 The playground is a page in your browser where you call your contract without writing any code: pick who signs, fill
-in a form, review the transaction, approve. It needs Node.js 22 or newer, and runs offline (no DevKit) by default.
+in a form, review the transaction, approve. It runs offline (no DevKit) by default.
 
 ```sh
 npx joust playground
@@ -276,6 +245,74 @@ It builds first, as `joust build` does, then opens the page.
 
 **Ctrl-C** in the terminal stops it. `--mode devkit` runs the same page against a running Yaci DevKit.
 [The playground](/apps/playground/) explains everything on the page.
+
+## Run it on DevKit
+
+Start Yaci DevKit if it is not running (`yaci-devkit up --enable-yaci-store`, in a terminal of its own), then:
+
+```sh
+npm start
+```
+
+`npm start` runs `joust build`, `joust deploy` and `node index.js`:
+
+```txt
+app.Counter: … bytes, hash …, 4 transitions
+built 1 contract(s) into build/joust in … ms
+app.Counter: addr_test1wpw79eelk3n54przxr94fqe47rsftsuewpplem0u0lyufmgn38uxv (reference script f0f1c297…#0)
+wrote …/my-app/build/joust/deployments.devkit.json
+wallet      addr_test1qzz5c85lfqpfr96v7mfdu078ky0vpxycghxsj6mn67z4wzxmyepj4qyvq0l2kvgg95twdmeead3f42d3cksx049eq44s9jzg37
+created     c8124a868842a1d31fcd6cf64c76723d33ba2a68998b148e910139d68983a38f tx 783be6ef…
+increment 5 tx bcbd4dd1…
+increment 2 tx daeeb25e…
+count       7n
+refused     increment must be positive [app/Counter.jsc:22:5 (a require in increment)]
+closed      tx f75ee72d…
+state       null
+```
+
+Your addresses and hashes will differ.
+
+- **`joust deploy`** publishes the validator as a **reference script**: a UTxO that carries the script, so later
+  transactions point to it instead of including it. (A UTxO, an *unspent transaction output*, is a coin on Cardano: an
+  address, a value and optional data. See the [glossary](/reference/glossary/).) On DevKit it pays with a key it makes
+  and keeps in `.joust/devkit-wallet.json`, topped up from DevKit's faucet, and writes what it published to
+  `build/joust/deployments.devkit.json`.
+- **`node index.js`** funds a throwaway wallet from the faucet, creates a counter, increments it twice, reads the
+  count from the chain, has an increment of 0 refused, and closes it. The refusal names where it came from: line 22 of
+  the template's `Counter.jsc`, which has comments the copy above leaves out.
+
+`index.js` is the whole app:
+
+```js title="index.js (abridged)"
+import { joustRuntime, devWallet, devkitTopUp } from '@julclang/joust-runtime';
+import { Counter } from './build/joust/Counter.js';   // generated by `joust build`
+
+const rt = joustRuntime({
+  chainUrl: deployed.chain, networkId: deployed.networkId, clock: deployed.clock, ttlMs: 20_000,
+  contracts: read('build/joust/contracts.json'), deployments: deployed.contracts,
+});
+// A throwaway wallet, funded with 100 ADA by the DevKit's faucet.
+const wallet = devWallet({ chain: rt.chain, mnemonic: generateMnemonic(wordlist, 256) });
+await devkitTopUp(wallet.address, 100, config.networks.devkit.admin, { chain: rt.chain });
+
+const counter = new Counter(rt.options('app.Counter'));
+const { instance } = await counter.deploy(wallet, {});        // init: a new counter, owned by this wallet
+await instance.increment(wallet, { by: 5n });                 // anyone may call it
+console.log((await instance.state()).count);                  // read from the chain
+await instance.increment(wallet, { by: 0n });                 // throws: increment must be positive
+await instance.close(wallet);                                 // owner only; the deposit goes back to the owner
+```
+
+Each call runs the contract's own code in the runtime engine to compute the next state, builds the transaction,
+signs it with the wallet's key and submits it. On chain, the validator runs the same code again and checks the
+result. `counter.deploy()` creates a counter (the contract's `init`); `joust deploy` published the contract.
+
+The same calls as a test, on DevKit, after `npm run build` and `npm run deploy`:
+
+```sh
+node --test 'test/devkit/*.test.js'
+```
 
 ## The project
 
@@ -305,10 +342,9 @@ It builds first, as `joust build` does, then opens the page.
 
 </FileTree>
 
-In `.jsc`, a contract is its `state` and its `init`, `action`, `destroy` and `view` declarations; `joust build`
-lowers it to a Java contract and compiles that ([.jsc](/languages/jsc/)). In Java, it is a `State` record and static
-methods marked `@Init`, `@Action`, `@Destroy` and `@View`, in the subset JuLC compiles
-([Your first contract](/start/first-contract/)). `package.json` holds these scripts:
+`joust build` lowers each `.jsc` contract to a Java contract and compiles that ([.jsc](/languages/jsc/)); the
+generated Java is in `build/joust/generated/`, for you to read. A Java contract under `contracts/` is compiled the same
+way, in Node. `package.json` holds these scripts:
 
 | Script | Runs | What it does |
 |---|---|---|
@@ -346,8 +382,7 @@ npm install
 
 </FileTree>
 
-The [Counter dApp tutorial](/tutorials/counter-dapp/) walks through every file (it uses the Java version of the
-contract, which `joust build` compiles in Node, with no JDK; the `.jsc` one works the same). Its `package.json` has these scripts:
+The [Counter dApp tutorial](/tutorials/counter-dapp/) walks through every file. Its `package.json` has these scripts:
 
 | Script | Runs | What it does |
 |---|---|---|
@@ -373,8 +408,9 @@ watching `contracts/`: save `Counter.jsc` and it rebuilds and redeploys.
 
 <Steps>
 
-1. Wait for the activity log to say *Runtime engine ready*. The page loads JOUST's runtime engine (about 20 MB of
-   Wasm) into a Web Worker once per page load, and prepares its own transactions with it.
+1. Wait for the activity log to say *Runtime engine ready*. The page loads JOUST's runtime engine into a Web Worker
+   once per page load, and prepares its own transactions with it. The engine is WebAssembly built with GraalVM Web
+   Image, about 25 MB.
 
 2. Choose **DevKit key (in this page)** and press **Connect**. Browser wallets cannot join a private devnet, so on
    DevKit the page offers a key it keeps in `localStorage`. Press **Top up 1000 ADA** to fund it from the faucet.
@@ -448,19 +484,19 @@ Switch Eternl or Lace to preview, reload the page, choose it in the wallet list 
 
 ## What you just used
 
-- **The toolchain engine** (in `@julclang/joust`) compiled `.jsc` or Java to a Cardano validator, a description and a
-  typed client, in Node.
-- **The runtime engine** (in `@julclang/joust-runtime`) prepared each transaction from the chain, in Node for the
-  script and the test, and in a Web Worker for the page. It holds no keys.
+- **The toolchain engine** (in `@julclang/joust`) compiled the `.jsc` contract to a Cardano validator, a description
+  and a typed client, in Node.
+- **The runtime engine** (in `@julclang/joust-runtime`) prepared each transaction: on the in-memory ledger for the
+  offline test, from the chain for the script, and in a Web Worker for the page. It holds no keys.
 - **The page verifier** (in `@julclang/state-client`) checked every prepared transaction against the contract's
   description and the chain before the wallet was asked to sign.
-- **The validator** re-ran each method on chain and checked that the new state is what the method computes.
+- **The validator** re-ran each function on chain and checked that the new state is what the function computes.
 
 ## Next steps
 
 <CardGrid>
-  <LinkCard title="A counter dApp in the browser" href="/tutorials/counter-dapp/" description="Every file of the template, and what the page checks." />
-  <LinkCard title="Your first contract" href="/start/first-contract/" description="Write your own state record and actions." />
-  <LinkCard title="Deploy to preview" href="/tutorials/deploy-preview/" description="From DevKit to a public testnet and a real wallet." />
-  <LinkCard title="How JOUST works" href="/start/how-it-works/" description="One method, run off chain and on chain." />
+  <LinkCard title="Your first contract" href="/start/first-contract/" description="Build the counter up step by step, and what each part does on chain." />
+  <LinkCard title="A counter dApp in the browser" href="/tutorials/counter-dapp/" description="Every file of the web template, and what the page checks." />
+  <LinkCard title="For Aiken developers" href="/start/for-aiken-developers/" description="The same project with its validator generated in Aiken." />
+  <LinkCard title="Testing" href="/contracts/testing/" description="Offline tests, the attack suite and DevKit tests." />
 </CardGrid>

@@ -1,6 +1,208 @@
 ---
 title: For Aiken developers
-description: Write the state and actions in .jsc and let JOUST generate an Aiken validator, its transactions and a typed client.
+description: Write the state and actions in .jsc and let JOUST generate the Aiken validator, the transactions, the off-chain checks and a typed client.
 ---
 
-{/* STUB: written in the .jsc-first restructure. */}
+import { Aside, CardGrid, FileTree, LinkCard, Steps } from '@astrojs/starlight/components';
+
+You know eUTxO: you have written validators, datums and redeemers, and the off-chain code that must agree with them.
+JOUST lets you write only the business rule, as a **state and the actions that change it**, in `.jsc`, and generates
+the rest: the validator, the transactions, the off-chain checks, a typed TypeScript client, and a page verifier that
+checks each transaction before a wallet signs it. With the **Aiken backend**, the validator is generated as an Aiken
+project and compiled by the Aiken compiler, so you can read and audit the on-chain code in the language you know.
+
+{/* unreleased: the Aiken backend (--onchain aiken, @julclang/joust-aiken, onchain = 'aiken') */}
+<Aside type="note" title="In the next release">
+The Aiken backend is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet.
+</Aside>
+
+The Aiken backend is a preview, like `.jsc` itself: a later JOUST may generate a different script for the same file,
+and JOUST is an experimental, pre-release project. Use it on DevKit and testnets, not to hold value.
+
+## From Aiken to JOUST
+
+| In an Aiken project you write | In JOUST |
+|---|---|
+| A `validator` with a `mint` and a `spend` handler | One validator per contract, generated. Its `mint` handler creates and burns instances, its `spend` handler runs your actions and destroys |
+| The datum type | `state { ... }`: the inline datum of the contract's state UTxO |
+| The redeemer type | Your `action` and `destroy` declarations: the generated redeemer has one constructor per call, with its arguments as fields |
+| The spend logic: decode, compute, compare with the output datum | The body of an `action`, which returns the next state. The validator re-runs it on the input's datum and requires the continuing output's datum to equal the result |
+| `expect`, `fail` | `require(condition, "message")`. The same message refuses the call off chain, before anything is signed |
+| A signature check on `extra_signatories` | `only owner` (any key field of the state), or reading `caller` |
+| Checks on the validity range | The `after` and `before` modifiers, or reading `validFrom` and `validTo` |
+| A one-shot minting policy and a state token | Generated: each instance has a thread token, minted once from a seed UTxO, that marks its state UTxO |
+| Value checks: min ADA, no token dust, the continuing output | Generated: the exact value, the min-ADA deposit (derived from `maxDatumBytes`), one continuing output at the same address |
+| An output that pays a user | `pay(key, amount)`. Each payout is tagged with the state input it is paid from, so one output cannot count for two instances (double satisfaction) |
+| `plutus.json` (the blueprint) and off-chain code that builds transactions | A description (CIP-57 plus JOUST metadata) and a generated, typed client; the runtime builds, balances and submits the transactions |
+| Unit tests and property tests | `npm test`: your calls on an in-memory ledger, with an attack suite run on every transaction |
+
+[Security model](/contracts/security-model/) lists every check the generated validator makes, and the attack each one
+stops. Under the Aiken backend the validator makes the same checks, written in Aiken.
+
+## Create an Aiken project
+
+You need Node 22 or newer ([Install JOUST](/start/install/)). No JDK.
+
+<Steps>
+
+1. **Create it with the Aiken backend.**
+
+   ```sh
+   npm create joust@latest my-app -- --onchain aiken
+   cd my-app
+   npm install
+   ```
+
+   This is the [Quick start](/start/quick-start/)'s project, with `"onchain": "aiken"` in `joust.config.json` and two
+   more dev dependencies: the Aiken compiler, `@aiken-lang/aiken`, at the version JOUST pins, and the Aiken engine,
+   `@julclang/joust-aiken`, at the project's JOUST version. `npm install` runs the compiler package's install script,
+   which fetches its binary: do not install with `--ignore-scripts`.
+
+2. **Build and test it.**
+
+   ```sh
+   npm test
+   ```
+
+   ```txt
+   onchain: aiken (…)
+   app.Counter: 3508 bytes, hash 9b0a085695ea8c98cd6f2c986d856e0d6a424b8dbc9f3efa924973cc, 4 transitions, Aiken v1.1.23+8949565
+   the Aiken project: .joust/aiken/project-… (kept; aiken build -D -t compact rebuilds it)
+   built 1 contract(s) into build/joust in … ms
+   …
+   # pass 1
+   # fail 0
+   ```
+
+   The build generated the Aiken project, compiled it with the pinned compiler and kept it. The offline test then made
+   its calls against the Aiken script.
+
+3. **Run it on DevKit** as in the Quick start: start Yaci DevKit (`yaci-devkit up --enable-yaci-store`), then
+   `npm start`. The node evaluates the Aiken script.
+
+</Steps>
+
+To turn the backend on in an existing npm project, add `"onchain": "aiken"` to `joust.config.json` and the two dev
+dependencies, the compiler at the pinned version and `@julclang/joust-aiken` at your `@julclang/joust` version
+(always with the version: `npm i -D @julclang/joust-aiken@<version>`). Without the compiler
+package, `joust build` uses `aiken` on your `PATH` (from `aikup install v1.1.23`).
+
+In a Gradle project, set `joust { onchain = 'aiken' }` in `build.gradle`, or pass `-Pjoust.onchain=aiken`; the plugin
+finds the compiler through `-Pjoust.aiken=<path>`, the `JOUST_AIKEN` variable, `aiken` on `PATH`, then
+`~/.aiken/bin/aiken`. See [JOUST for Java](/java/).
+
+## Read the generated Aiken
+
+The project of the last successful build is kept in `.joust/aiken/project-<random>/` (in a Gradle build,
+`build/aiken/project-<random>/`). It is an ordinary Aiken project: `aiken build -D -t compact` in it rebuilds the
+same script.
+
+<FileTree>
+
+- .joust/aiken/project-…/
+  - aiken.toml the project: the pinned compiler and the stdlib it uses
+  - build/packages/ the stdlib, a copy JOUST ships (nothing is downloaded)
+  - plutus.json the blueprint Aiken wrote
+  - lib/
+    - app/counter/
+      - types.ak the state, generated from the .jsc state
+      - transitions.ak one function per init, action, destroy and view
+    - joust/ JOUST's Aiken support library: the checks every validator shares
+  - validators/
+    - app/counter/
+      - script.ak the validator
+
+</FileTree>
+
+`transitions.ak` is your contract's functions, each marked with the `.jsc` line it came from:
+
+```gleam title=".joust/aiken/project-…/lib/app/counter/transitions.ak (generated, excerpt)"
+/// Counter.jsc:21:3 `action increment(by: Int)`
+pub fn increment(state: State, by: Int) -> State {
+  // Counter.jsc:22:5
+  expect or {
+      by > 0,
+      fail @"increment must be positive",
+    }
+  State { count: state.count + by, owner: state.owner }
+}
+
+/// Counter.jsc:27:3 `action reset() only owner`
+pub fn reset(state: State) -> State {
+  State { count: 0, owner: state.owner }
+}
+```
+
+`script.ak` is the validator. Its spend handler reads the state from the input's inline datum, runs the transition,
+and makes every check through the support library. The `reset` arm:
+
+```gleam title=".joust/aiken/project-…/validators/app/counter/script.ak (generated, excerpt)"
+        CallReset -> {
+          let ok__1 = context.signed_by(self, current.owner)
+          expect j__bool(ok__1)
+          let next: State = transitions.reset(current)
+          expect j__seq(next)
+          let ok__2 = instance.continues(self, own, policy, id, next, in_lovelace, min_ada, max_datum_bytes)
+          expect j__bool(ok__2)
+          and {
+            ok__1,
+            ok__2,
+          }
+        }
+```
+
+`context.signed_by` is `only owner`; `instance.continues` checks the continuing output: one output with the thread
+token, at the same address, its inline datum equal to `next`, the exact value and a datum within `maxDatumBytes`.
+Generated files say where they came from and are not meant to be edited: change the `.jsc` file and build again.
+
+## What changes and what does not
+
+| | Under the Aiken backend |
+|---|---|
+| The client, the description, the datum and redeemer encodings, the transactions | The same as under JuLC (the description also names the backend and the script's hash) |
+| The checks | The same checks as JuLC's validator, written in Aiken |
+| A failing `require` | Refused with the same message off chain, and with the same key on chain |
+| The script | Aiken's, with Aiken's hash: policy ids and addresses differ from a JuLC build |
+| Reproducibility | The same `.jsc`, JOUST version, compiler and stdlib give the same script hash, on npm and on Gradle |
+| The playground | Not available: `joust playground` refuses an Aiken project |
+
+JOUST tests the two backends against each other: the `.jsc` examples built with Aiken run their scenarios on both
+validators, with the attack suite, and the verdicts must be equal. The
+[`examples/dsl-aiken` README](https://github.com/bloxbean/joust/blob/main/examples/dsl-aiken/README.md) describes
+these tests.
+
+## Limits
+
+- **`.jsc` only.** Java contracts always build with JuLC, and `create-joust` refuses `--lang java` with
+  `--onchain aiken`.
+- **The pinned compiler.** The backend runs Aiken v1.1.23 exactly (a build such as `v1.1.23+…` is accepted). A missing
+  compiler or another version fails the build with `JSC1401`, which says how to install the right one.
+- **No playground.** The playground runs JuLC builds only; `joust test` and `joust dev` run Aiken builds. Pages and
+  workers never compile with Aiken: the build happens in Node.
+- **What it builds.** Almost every `.jsc` feature. A feature the backend does not build yet, such as `std/math`'s
+  `expMod` (Aiken v1.1.23 has no builtin for it), is refused with `JSC1400`, naming it; a `java:` import is refused
+  with `JSC1402`. JOUST never falls back to JuLC on its own: build such a contract with `"onchain": "julc"`.
+- **Script size.** A contract whose JuLC script fits under the 15,000-byte reference-script limit can still be too
+  large as Aiken; the build refuses it with `JSC1400`.
+
+## Sizes, honestly
+
+Aiken's scripts are **not** smaller than JuLC's in general. With the JuLC of the next release, JuLC's script is smaller
+on all 24 contracts of the first Aiken test set (133,818 bytes in all, against Aiken's 163,245), and cheaper on 48 of
+the 57 calls measured. Across the 66 contracts both backends build, 8 are smaller as Aiken, most of them contracts with
+BigMaps. The starter counter is 3,430 bytes under JuLC and 3,508 bytes under Aiken.
+[The measurements](https://github.com/bloxbean/joust/blob/main/docs/research/julc-0.1.0-pre24-impact.md) {/* joust-version-ok: 0.1.0-pre24-impact.md */} give every
+figure.
+
+Choose the Aiken backend because you want the validator in Aiken: to read it, audit it, and build on what you know.
+Everything else about the contract stays the same.
+
+## Next steps
+
+<CardGrid>
+<LinkCard title="Your first contract" description="The counter in .jsc, step by step." href="/start/first-contract/" />
+<LinkCard title=".jsc guide" description="The language, by example." href="/languages/jsc/" />
+<LinkCard title="On-chain backends: JuLC and Aiken" description="Every option, output path, check and error of the Aiken backend." href="/languages/aiken-backend/" />
+<LinkCard title="Security model" description="Each check the validator makes, and the attack it stops." href="/contracts/security-model/" />
+</CardGrid>

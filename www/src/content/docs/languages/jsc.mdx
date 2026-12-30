@@ -1,50 +1,77 @@
 ---
-title: ".jsc"
-description: "Write a JOUST contract in .jsc, an immutable, expression-oriented contract language that reads like TypeScript and lowers to a Java @StateContract."
+title: "The .jsc language"
+description: "Write a JOUST contract in .jsc, the default contract language: immutable, expression-oriented, TypeScript-like, and built with npm alone or with Gradle."
 ---
 
 import { Tabs, TabItem, Aside, LinkCard, CardGrid, FileTree } from '@astrojs/starlight/components';
 
-`.jsc` is JOUST's contract language. Version 2 reads like TypeScript: a contract is its state, an `init` that returns
-the first state, actions that return the next one (`{ ...state, count: count + by }`), destroys that pay out, and
-views. Values never change, every `if` and `match` is an expression, and lists, records, enums, options and maps are
-built in. The build lowers each file to an ordinary Java `@StateContract` class; from there everything is the same as
-for a contract written in Java: the JOUST processor generates the validator and the typed client, and JuLC compiles the
-validator to UPLC.
+`.jsc` is JOUST's contract language, and the default one: `npm create joust` writes a `.jsc` contract, and the
+tutorials use it. It reads like TypeScript. A contract is its state, an `init` that returns the first state, actions
+that return the next one (`{ ...state, count: count + by }`), destroys that pay out, and views. Values never change,
+every `if` and `match` is an expression, and lists, records, enums, options and maps are built in.
+
+You need no Java to write, build or test a `.jsc` contract: `joust build` compiles it with Node alone, and gives you
+the validator and a typed TypeScript client. If you already write Java, you can write the same contracts in Java
+instead ([JOUST for Java](/java/)); both languages build the same kind of validator and client.
 
 <Aside type="caution" title="A language preview">
-`.jsc` is a language preview ([ADR-0018](https://github.com/bloxbean/joust/blob/main/docs/adr/0018-jsc-2-immutable-contract-language.md)
-D14), not to be confused with Cardano's preview network. The language and the compiler's output may change before it
-leaves preview, so the same file may compile to a different script hash in a later JOUST (milestone M1e changed once
-the hash of every `.jsc` script with a generated check). Use it on DevKit and testnets, and don't deploy it to hold value; a deployed preview
-contract is rebuilt with the JOUST version recorded for it: each record of `build/joust/deployments.<network>.json` states
-it (commit those files if you must rebuild a deployed script later; `build/` is ignored), or the plugin's version.
-It covers the contract model (milestones M1 to M4): the core language, native assets, sends, mints, deploy
-parameters, events, reads of other contracts, owned and keyed objects, script purposes, migration, `.jsc` libraries
-and offline tests. A few combinations remain Java's ([below](#what-still-needs-java)). `.jsc` becomes the recommended
-language for JavaScript developers only after an independent security review of the lowering.
+`.jsc` is a preview (not to be confused with Cardano's preview network), and JOUST itself is experimental,
+pre-release software. Two things are still open:
+
+- The language and the compiler's output may change before it leaves preview, so the same file may compile to a
+  different script hash in a later JOUST.
+- An independent security review of how `.jsc` compiles to the validator is pending.
+
+Use it on DevKit and testnets, and don't deploy it to hold value. A deployed preview contract is rebuilt with the
+JOUST version recorded for it: each record of `build/joust/deployments.<network>.json` states it (commit those files
+if you must rebuild a deployed script later; `build/` is ignored), or the plugin's version on Gradle.
 </Aside>
 
-## Why it exists
+## Why .jsc
 
-A Java `@StateContract` is readable, but it is Java: `BigInteger.compareTo`, `ByteStringLib.equals`, records rebuilt
-field by field. `.jsc` gives JavaScript developers the same contract model in the syntax they know, and it removes
-the ways to get the subset wrong: there is no `byte[] ==`, no fixed-width integer, no mutable local.
+A contract has to mean the same thing in two places: in your app, where it computes the next state and builds the
+transaction, and on chain, where the validator checks that transaction. `.jsc` is designed so that you cannot write a
+contract whose two runs disagree:
 
-**`.jsc` lowers to Java, not to UPLC.** Nothing new is trusted on chain. The validator's invariants (thread token,
-exact datum, exact value, verified `Ctx`, tagged payouts) come from the JOUST processor, exactly as for a Java
-contract, and the same generated method runs on the JVM to build the transaction and on chain to check it.
+- **One number type.** `Int` is arbitrary precision, as on chain: no overflow, no fixed-width integers.
+- **Equality by value.** `==` compares bytes, records, lists and maps by their contents, never by reference.
+- **Nothing changes.** A name is bound once; an action builds a new state instead of mutating one.
+- **Time cannot decide a call by accident.** Times are compared only with `after` and `before`, which hold for the
+  whole validity window ([Time](#time)).
+- **Inputs are checked.** Every key, hash and map a caller passes in is checked before your code runs
+  ([Checked inputs](#checked-inputs)).
+
+## How it compiles
+
+The build lowers each `.jsc` file to an ordinary Java `@StateContract` class (an internal step: on the npm path it runs
+inside JOUST's toolchain, with no JDK). From there the JOUST processor generates the validator's checks (thread token,
+exact datum, exact value, verified transaction context, tagged payouts) and the typed client, and the same generated
+method runs off chain to build the transaction and on chain to check it.
+
+The on-chain validator is compiled by **JuLC** by default. A `.jsc` contract can be built with **Aiken** instead, a
+build option that keeps the same client and transactions: see
+[On-chain backends: JuLC and Aiken](/languages/aiken-backend/).
+
+{/* unreleased: the Aiken backend, joust test --coverage, joust scenario */}
+<Aside type="note" title="In the next release">
+The Aiken backend, `joust test --coverage` and `joust scenario` are on `main` and come with the next JOUST release;
+the newest [release](https://github.com/bloxbean/joust/releases) does not have them yet.
+</Aside>
+
+**What is trusted on chain.** With the default backend, `.jsc` adds nothing new to the trusted base: the validator's
+invariants come from the JOUST processor and JuLC, exactly as for a Java contract. With the Aiken backend, the Aiken
+compiler, its standard library and JOUST's Aiken support library are trusted in their place.
 
 <Aside type="caution" title="A miscompile is still your bug">
-The trusted base does not grow, but a wrong lowering would produce a contract that the validator then enforces
-faithfully. The checker's rules, the four-way differential tests (a reference interpreter, the JVM, the transition
-program and the validator must agree) and the generated checks are the defence. Read the generated Java of any
-contract that holds real value: every line carries a comment with its `.jsc` position.
+A wrong lowering would produce a contract that the validator then enforces faithfully. The checker's rules, the
+differential tests (a reference interpreter, the JVM, the transition program and the validator must agree) and the
+generated checks are the defence. Read the generated code of any contract that holds real value: every line carries
+a comment with its `.jsc` position ([How it lowers](#how-it-lowers)).
 </Aside>
 
 ## A first contract
 
-This is the counter `npm create joust` writes:
+This is the counter `npm create joust` writes (its opening comment shortened):
 
 ```jsc title="contracts/app/Counter.jsc"
 jsc 1
@@ -82,16 +109,80 @@ contract Counter(maxDatumBytes = 128) {
 ```
 
 Beside it the project commits `Counter.abi.json`, the contract's [ABI manifest](#the-abi-manifest): how its state and
-its calls are encoded on chain. `joust build` (or Gradle) turns the file into `Counter.java`, then into the validator
-and a client with `deploy`, `increment`, `reset`, `close` and `count`.
+its calls are encoded on chain. The build turns the file into the validator and a client with `deploy`, `increment`,
+`reset`, `close` and `count`.
+
+## Building .jsc
+
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+Put `.jsc` files in the project's `contracts/` directory (the template keeps `contracts/app/Counter.jsc`, of
+`package app`). `.java` contracts may sit beside them. `joust build` compiles both,
+with Node alone:
+
+```sh
+npx joust build
+# build/joust/Counter.json        the contract description
+# build/joust/Counter.plutus      the compiled validator
+# build/joust/Counter.js, .d.ts   the typed client and its TypeScript types
+# build/joust/contracts.json      every contract, for the runtime and joust deploy
+# build/joust/generated/app/      Counter.java, Counter.jscmap.json, Counter.ir.json
+```
+
+`joust dev` rebuilds when you save a `.jsc` file, and keeps serving the last good build when a manifest is refused.
+`joust fmt` formats the `.jsc` files in place (`joust fmt --check` only lists those that are not formatted). See
+[Projects and the joust CLI](/apps/cli-and-projects/).
+
+</TabItem>
+<TabItem label="Gradle">
+
+Create a `.jsc` Gradle project with the native `joust` ([Install JOUST](/start/install/)):
+
+```sh
+joust new my-app -l jsc
+```
+
+The Gradle plugin `org.julclang.joust` builds `.jsc` files under `src/main/jsc/`, in directories that match their
+packages. It adds these tasks:
+
+| Task | What it does |
+|---|---|
+| `generateJsc` | Lowers `src/main/jsc/**/*.jsc` to `build/generated/sources/jsc/java/main/` before `compileJava`; fails on a refused or missing ABI manifest, or on a library that `joust.lock` does not pin |
+| `acceptJscAbi` | Writes the ABI manifests beside the `.jsc` files, accepting new and changed ones; `--contract`, `--committed-sha256` and `--sha256` accept one contract only |
+| `jscAbiDiff` | Prints a contract's committed ABI manifest and the one the build computes now, with their SHA-256 (`--contract`, optionally `--out`) |
+| `checkJscAbi` | After `compileJava`, checks each manifest against the processor's description; part of `check` |
+| `acceptJoustLock` | Writes `joust.lock`: the SHA-256 of every library from outside the sources ([libraries](/languages/jsc-reference/#library-packages-and-joustlock)) |
+| `remapJscDiagnostics` | Reports `compileJava`'s errors on generated Java at their `.jsc` positions; runs after `compileJava` when it printed any |
+
+<FileTree>
+
+- src/main/jsc/org/example/vault
+  - Vault.jsc
+  - Vault.abi.json committed
+- build/generated/sources/jsc/java/main/org/example/vault
+  - Vault.java generated, then compiled like hand-written Java
+  - Vault.jscmap.json its source map
+
+</FileTree>
+
+Each run empties the output directory first, so a deleted or renamed `.jsc` leaves no stale contract behind, and two
+files that generate the same class are an error. See [Gradle builds](/apps/gradle-builds/).
+
+</TabItem>
+</Tabs>
+
+Errors and warnings carry their position and a stable code, printed alike on both paths:
+`app/Counter.jsc:20:13: error[JSC0502]: a time value cannot decide here: …`. Each code is in the
+[diagnostics catalogue](https://github.com/bloxbean/joust/blob/main/docs/reference/jsc-2-diagnostics.md).
 
 ## A guided tour
 
 ### The file
 
-A `.jsc` file may start with the header `jsc 1` (comments may come before it; a file without it is version 1 too), then a
-`package`, then any number of `import`s,
-`type`s, `enum`s and `fn`s, and exactly one `contract`:
+A `.jsc` file may start with the header `jsc 1` (comments may come before it; a file without it is `jsc 1` too, and
+any other version is refused with `JSC0113`), then a `package`, then any number of `import`s, `type`s, `enum`s and
+`fn`s, and exactly one `contract`:
 
 ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Pledges.jsc (head)"
 jsc 1
@@ -112,16 +203,20 @@ contract Pledges(maxDatumBytes = 1024) {
 Comments are `//` and `/* … */`. Newlines do not end statements; `;` between statements is optional. An index's `[`
 and a call's `(` must be on the line of what they follow (on a later line they start a new expression), and a line that
 starts with `-` continues the expression above it, with a warning (`JSC9007`): see
-[the reference](/languages/jsc-reference/#lexical-rules). The generated class
-goes to `<package path>/<Contract>.java`: its name comes from the `contract` line, not from the file name.
+[the reference](/languages/jsc-reference/#lexical-rules). A file may also be a `library` of types and functions that
+contracts import ([libraries](/languages/jsc-reference/#libraries)).
 
-The contract's options are the `@StateContract` elements of the same name ([Annotations](/reference/annotations/)):
+The contract's options go in parentheses after its name:
 
 | Option | Meaning | Default |
 |---|---|---|
 | `minAda` | Lovelace locked as the state UTxO's min-ADA deposit (`2 ada` is allowed) | derived from `maxDatumBytes` |
 | `maxDatumBytes` | Largest serialised state the validator accepts | `512` |
 | `maxValidityMs` | Widest validity interval a call that reads the transaction may use, in POSIX ms | `3600000` (one hour) |
+| `assetSlots` | Native assets the state UTxO's deposit is sized for, 0 to 64 | `4` when a method moves native assets, else `0` |
+| `stakeSelf` | A flag, written without a value: the state's address is staked to the contract's own script, so its funds earn rewards. Needs a `withdraw` and a `certify` handler | off |
+
+For example `contract Vault(maxDatumBytes = 256, maxValidityMs = 600000)`, or `contract StakedVault(stakeSelf)`.
 
 ### State
 
@@ -139,7 +234,8 @@ and `state` is the whole input state. The input never changes, so the order of r
 | `List<T>` | `[a, b]`, `[x, ...xs]` |
 | `Option<T>` | `Some(x)` or `None` |
 | `Map<K, V>` | An inline map in the datum, in canonical key order; keys are `Bytes`, `Key` or `Hash` of at most 64 bytes |
-| `BigMap<K, Int>`, `BigMap<K, Bytes>` | A Merkle map: any number of entries behind a 32-byte root ([MerkleMaps](/contracts/merklemaps/)); a state field only |
+| `BigMap<K, Int>`, `BigMap<K, Bytes>` | A Merkle map: any number of entries behind a 32-byte root ([BigMaps](/contracts/merklemaps/)); a state field only |
+| `Value`, `Address`, `Credential` | Multi-asset values, addresses and credentials ([values and funds](/languages/jsc-reference/#values-and-funds)) |
 | `type R = { … }` | Your records |
 | `enum E { A, B { x: Int } }` | Your sum types |
 
@@ -161,15 +257,24 @@ action that changes nothing returns `state`.
 
 An `init` has no input state, so its parameters may share the names of the fields it creates:
 
-```jsc
-init(goal: Int, deadline: Int, shares: List<Share>, label: Bytes) {
-  require(goal > 0, "the goal must be positive")
-  return { owner: caller, goal, deadline, raised: 0, shares, tag: slice(blake2b_224(label), 0, 8), lastBacker: None }
-}
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Pledges.jsc (excerpt)"
+  init(goal: Int, deadline: Int, shares: List<Share>, label: Bytes) {
+    require(goal > 0, "the goal must be positive")
+    require(shares.all(s => s.bps > 0), "every share must be positive")
+    require(total(shares) == 10_000, "shares must total 100%")
+    require(length(label) <= 64, "label too long")
+    return { owner: caller, goal, deadline, raised: 0, shares, tag: slice(blake2b_224(label), 0, 8), lastBacker: None }
+  }
 ```
 
 In every other method a parameter, `const` or binding may not take a state field's name or a built-in's (`JSC0213`,
 which suggests `newOwner`): `goal` always means the state's `goal`.
+
+A contract can also declare `params` fixed at deployment, `event`s, `invariant`s, owned and keyed objects, and handlers
+for staking and governance purposes. Each is in the [reference](/languages/jsc-reference/#members), with a guide under
+Writing contracts ([Params, invariants and events](/contracts/params-invariants-events/),
+[Owned objects](/contracts/owned-objects/), [Keyed objects](/contracts/keyed-objects/),
+[Staking and governance](/contracts/staking-and-governance/)).
 
 ### The transaction: built-ins
 
@@ -177,11 +282,12 @@ which suggests `newOwner`): `goal` always means the state's `goal`.
 |---|---|---|
 | `caller` | `Key` | The signer the validator verified |
 | `received` | `Int` | Lovelace this call adds (a `payable` method) |
-| `balance` | `Int` | Lovelace the instance holds, the min-ADA deposit included |
+| `balance` | `Int` | Lovelace the call may allocate: in an action, the instance's lovelace less the min-ADA deposit; in a destroy, all of it; zero in `init` |
 | `validFrom`, `validTo` | `Int` | The bounds of the transaction's validity interval, POSIX ms: [time values](#time) |
+| `funds` | | The native assets the call sees: `funds.received`, `funds.held`, `funds.policy`, `funds.self` ([values and funds](/languages/jsc-reference/#values-and-funds)) |
 
-A method gets the transaction (a generated `Ctx ctx` parameter) only when it reads one of these, or has a modifier
-that needs it. Views and `fn`s never do (`JSC0415`): pass what they need as arguments.
+A method reads the transaction only when it uses one of these, or has a modifier that needs it; a method that does
+not is cheaper and needs no signature. Views and `fn`s never read it (`JSC0415`): pass what they need as arguments.
 
 ### require, pay and modifiers
 
@@ -190,29 +296,38 @@ require(amount > 0 && amount <= balance, "bad amount")
 pay(owner, balance)
 ```
 
-`require(cond, "message")` fails the call unless `cond` holds: on the JVM it throws `RequireException` before anything
-is submitted, on chain it fails the script with the message as a trace. `pay(to, amount)` adds a payout of `amount`
-lovelace to the `Key` `to`: payouts are in source order, an amount of 0 is skipped and a negative one fails. `pay` is
-allowed only in an action or destroy, never in `init`, a view, a `fn`, a lambda or a value block (`JSC0404`,
-`JSC0413`). See [Ctx, funds and payouts](/contracts/ctx-and-funds/).
+`require(cond, "message")` fails the call unless `cond` holds: in your app it throws before anything is submitted, on
+chain it fails the script. `pay(to, amount)` adds a payout of `amount` lovelace to the `Key` `to`: payouts are in
+source order, an amount of 0 is skipped and a negative one fails. `pay` is allowed only in an action or destroy, never
+in `init`, a view, a `fn`, a lambda or a value block (`JSC0404`, `JSC0413`). Native assets move with `send`, `mint`,
+`burn`, `accept` and `deposit` ([effects](/languages/jsc-reference/#effects-and-audiences)). See
+[Ctx, funds and payouts](/contracts/ctx-and-funds/).
 
-Modifiers follow the parameter list:
+Modifiers follow the parameter list. They say who may call a method, when, and how it runs:
 
-| Modifier | Annotation | Allowed on |
+| Modifier | Meaning | Allowed on |
 |---|---|---|
-| `payable` | `@Payable`: the call may add lovelace (`received`) | `init`, `action` |
-| `only f` | `@SignedBy("f")`: the `Key` field `f` must sign | `action`, `destroy` |
-| `after f` | `@ValidAfter("f")`: valid only after the `Int` field `f` | `action`, `destroy` |
-| `before f` | `@ValidBefore("f")`: valid only before the `Int` field `f` | `action`, `destroy` |
-| `open` | none: you state that anyone may call a method that pays | `action`, `destroy` |
-| `batched` | `@Batched`: the action also runs as an intent that a batcher applies ([Batched intents](/contracts/batched-intents/)) | `action` |
-| `batched only` | `@Batched(only = true)`: the action runs only as an intent | `action` |
+| `payable` | The call may add lovelace (`received`) | `init`, `action`, owned inits, actions and destroys |
+| `only f` | The `Key` field `f` must sign | `action`, `destroy`, owned actions and destroys |
+| `after f` | Valid only after the time in the `Int` field `f` | `action`, `destroy`, owned actions and destroys |
+| `before f` | Valid only before the time in the `Int` field `f` | `action`, `destroy`, owned actions and destroys |
+| `open` | You state that anyone may call a method that pays | `action`, `destroy`, owned actions and destroys |
+| `quorum k t` | At least `t` of the keys in the list `k` sign ([Authorization](/contracts/authorization/)) | `action`, `destroy`, owned methods, `withdraw`, `certify` and `vote` handlers |
+| `authorized c` | The credential `c` signs, or the script `c` approves in the same transaction | as `quorum` |
+| `batched` | The action also runs as an intent that a batcher applies ([Batched intents](/contracts/batched-intents/)) | `action` |
+| `batched only` | The action runs only as an intent | `action` |
+| `receives`, `receives T` | The action takes deposits made into this instance, with memos of type `T` ([Deposits](/contracts/deposits/)) | `action`, not `batched` |
+| `admits T` | The action consents to an owned object of type `T` moving into this instance | `action`, not `batched` |
+| `retire` | A keyed object's exit that keeps its key taken for good ([Keyed objects](/contracts/keyed-objects/)) | an owned destroy of a keyed type |
+| `migrates to f` | The instance moves into its successor version, the policy in field `f` ([Upgrades](/contracts/upgrades/)) | `destroy` |
+
+The [reference](/languages/jsc-reference/#modifiers) has every rule, and the Java annotation each modifier stands for.
 
 <Aside type="danger" title="A method that can pay needs an audience">
-An action or destroy that can reach a `pay` in any arm or loop must say who may call it: `only <key field>`, or `open`
-if anyone may, in which case its `require`s are the only guard (`JSC0408`). A destroy must pay at least once
-(`JSC0409`), and the checker warns when it never reads `balance` (`JSC9001`): a destroy must pay out everything the
-instance holds, the deposit included, or every call is rejected.
+An action or destroy that can reach a `pay` in any arm or loop must say who may call it: `only <key field>`, `quorum`,
+`authorized`, or `open` if anyone may, in which case its `require`s are the only guard (`JSC0408`). A destroy must pay
+at least once (`JSC0409`), and the checker warns when it never reads `balance` (`JSC9001`): a destroy must pay out
+everything the instance holds, the deposit included, or every call is rejected.
 </Aside>
 
 ### Immutable values
@@ -229,18 +344,18 @@ say what to write instead:
 | `function f() {}` | `JSC0115`: functions are written `fn name(x: Int): Int = …` |
 | `class`, `this`, `new` | `JSC0116`/`JSC0140`, `JSC0139`, `JSC0142`: records are `type Name = { f: T }`, a bare field name reads the state |
 | `null`, `undefined` | `JSC0138`: use `Option<T>` with `None` and `Some(x)` |
-| `async`, `await` | `JSC0123`/`JSC0141`: a call runs in one transaction |
+| `async`, `await` | `JSC0123` before a contract member, `JSC0141` in an expression (`JSC0118` at the top of the file): a call runs in one transaction |
 | `switch` | `JSC0908`: write `match e { A => …, B { x } => … }` |
 | `return` before the end of a block | `JSC0129`: a block's value is its last expression |
 
-Every `const` must be used (`JSC0215`): JuLC may drop an unused binding on chain while the JVM still evaluates it, so
-`const x = 100 / d` must not look like a check. Write a `require` instead.
+Every `const` must be used (`JSC0215`): the on-chain compiler may drop an unused binding while your app still
+evaluates it, so `const x = 100 / d` must not look like a check. Write a `require` instead.
 
 ### Conditionals and match
 
 `if c { a } else { b }` is an expression when both arms end in a value; `c ? a : b` is its short form. Without an
 `else`, or with arms that end in statements, an `if` is a statement: its arms may `require` and `pay`. Only the taken
-arm runs, on the JVM and on chain.
+arm runs, in your app and on chain.
 
 `match` takes an enum or an `Option`, must be exhaustive, and is an expression or a statement. From `Ledger.jsc`:
 
@@ -380,7 +495,7 @@ this call") is read only in a destroy. A method reads its own writes through the
 ### Time
 
 `validFrom` and `validTo` are chosen by whoever submits the transaction, within `maxValidityMs`. So `.jsc` keeps
-them from deciding anything (ADR-0018 D11):
+them from deciding anything:
 
 - **Decide only with `after(t)` and `before(t)`.** They hold for the whole validity window, and they are allowed only
   at the top of a `require`, alone or under `&&` or `||`: `require(after(deadline) || raised == 0, "too early")`.
@@ -395,7 +510,7 @@ them from deciding anything (ADR-0018 D11):
 
 `std/time` has `elapsedSince(t)` (`max(0, validFrom - t)`, never an over-estimate), `elapsedSinceAtMost(t)`,
 `windowStart()` and `windowEnd()`. For a field-based rule on a whole method, prefer the `after f` and `before f`
-modifiers. See [Time](/contracts/time/) and [the precise rule](/languages/jsc-reference/#time-d11).
+modifiers. See [Time](/contracts/time/) and [the precise rule](/languages/jsc-reference/#time).
 
 ### Checked inputs
 
@@ -411,58 +526,58 @@ import { blake2b_224 } from "std/crypto"
 import { slice, length } from "std/bytes"
 ```
 
-`std/bytes`, `std/crypto`, `std/math` (`div` and `mod` floor, where `/` and `%` truncate), `std/bits`, `std/list` and
-`std/time`, plus the prelude (`min`, `max`, `abs`, `utf8`, `asKey`, `asHash`, `range`, `Some`, `after`, `before`). Every
-function, its domain and its Java target: [.jsc standard library](/languages/jsc-std/).
+The modules are `std/bytes`, `std/crypto`, `std/math` (`div` and `mod` floor, where `/` and `%` truncate), `std/bits`,
+`std/list`, `std/value` (values of native assets), `std/address` (who an address pays to), `std/certs` (certificate
+tests for staking handlers) and `std/time`. The prelude needs no import: `min`, `max`, `abs`, `utf8`, `asKey`,
+`asHash`, `range`, `Some`, `after`, `before`, and `keyCred`, `scriptCred`, `wallet` and `script` to build credentials
+and addresses. Every function, its domain and its target: [.jsc standard library](/languages/jsc-std/).
 
 ## How it lowers
 
-The lowering is mechanical, and the output is meant to be read. The counter above becomes (imports omitted):
+The lowering is mechanical, and the output is meant to be read. This is what `joust build` writes for the counter above
+(the imports and the header comment omitted):
 
-```java title="build/generated/sources/jsc/java/main/app/Counter.java"
-/**
- * GENERATED from Counter.jsc by julc-state-dsl (ADR-0018, .jsc). Do not edit: change the .jsc file.
- */
-// Counter.jsc:9:1
+```java title="build/joust/generated/app/Counter.java (generated)"
+// Counter.jsc:5:1
 @StateContract(maxDatumBytes = 128)
 public class Counter {
 
-    // Counter.jsc:9:1
+    // Counter.jsc:5:1
     public record State(BigInteger count, byte[] owner) {}
 
-    // Counter.jsc:14:3
+    // Counter.jsc:10:3
     @Init
     public static State init(Ctx ctx) {
         return new State(BigInteger.valueOf(0L), ctx.caller());
     }
 
-    // Counter.jsc:19:3
+    // Counter.jsc:15:3
     @Action
     public static State increment(State s__, BigInteger by) {
-        // Counter.jsc:20:5
+        // Counter.jsc:16:5
         Require.that((by.compareTo(BigInteger.valueOf(0L)) > 0), "increment must be positive");
         return new State(s__.count().add(by), s__.owner());
     }
 
-    // Counter.jsc:25:3
+    // Counter.jsc:21:3
     @Action
     @SignedBy("owner")
     public static State reset(State s__) {
         return new State(BigInteger.valueOf(0L), s__.owner());
     }
 
-    // Counter.jsc:30:3
+    // Counter.jsc:26:3
     @Destroy
     @SignedBy("owner")
     public static JulcList<Payout> close(State s__, Ctx ctx) {
-        // Counter.jsc:31:5
+        // Counter.jsc:27:5
         BigInteger amount__1 = ctx.balance();
-        Require.that(amount__1.compareTo(BigInteger.ZERO) >= 0, "Counter.jsc:31: a payout cannot be negative");
+        Require.that(amount__1.compareTo(BigInteger.ZERO) >= 0, "#pay:spend2.1");
         JulcList<Payout> payouts__2 = amount__1.compareTo(BigInteger.ZERO) == 0 ? Payouts.none() : Payouts.add(Payouts.none(), s__.owner(), amount__1);
-        return payouts__2.reverse();
+        return payouts__2;
     }
 
-    // Counter.jsc:35:3
+    // Counter.jsc:31:3
     @View
     public static BigInteger count(State s__) {
         return s__.count();
@@ -474,25 +589,27 @@ public class Counter {
 What to notice:
 
 - **Modifiers became annotations**: `only owner` is `@SignedBy("owner")`.
-- **`Ctx` appears only where needed**: `init` reads `caller`, `close` reads `balance`; `increment` and `reset` take none,
-  so they need no signature and cost less.
-- **No loops and no reassigned locals** in the generated Java: `fold`, `for`, `map` and the other list methods become
-  typed, self-recursive static helpers; `if` and `match` arms become helpers that run only when taken.
-- **Equality is generated**: `==` on bytes lowers to `ByteStringLib.equals`, and on records, enums, lists, options and
-  maps to generated helpers, never Java `equals` or a reference comparison.
-- **Every line carries its `.jsc` position** (`// Counter.jsc:20:5`), and the generated checks carry it in their
-  messages, so a failure on chain points back to your source.
+- **The transaction context (`Ctx`) appears only where needed**: `init` reads `caller`, `close` reads `balance`;
+  `increment` and `reset` take none and cost less. `reset` still needs the owner's signature: the validator checks
+  the `@SignedBy`, not the method.
+- **No loops and no reassigned locals** in the generated code: `fold`, `for`, `map` and the other list methods become
+  typed, self-recursive helpers; `if` and `match` arms become helpers that run only when taken.
+- **Equality is generated**: `==` on bytes compares bytes, and on records, enums, lists, options and maps it uses
+  generated helpers, never a reference comparison.
+- **Every line carries its `.jsc` position** (`// Counter.jsc:16:5`). Your `require` messages are kept as written;
+  a generated check fails with a short key instead (`#pay:spend2.1`, the payout check of `close`), and the source map's
+  message map names its `.jsc` position (line 27, column 5), so a failure on chain points back to your source.
 
-The generated Java is on disk: `build/generated/sources/jsc/java/main/` on Gradle, `build/joust/generated/` with
-`joust build`. Beside each file, `<Contract>.jscmap.json` maps each generated line to its `.jsc` line and column; a
-javac or processor diagnostic on generated Java is reported at the `.jsc` position, with the generated location as a
-note.
+The generated Java is on disk: `build/joust/generated/` with `joust build`, `build/generated/sources/jsc/java/main/`
+on Gradle. Beside each file, `<Contract>.jscmap.json` maps each generated line to its `.jsc` line and column and holds
+the message map, and `joust build` also writes `<Contract>.ir.json`, the contract's intermediate form. A diagnostic on
+generated Java is reported at the `.jsc` position, with the generated location as a note.
 
 ## The ABI manifest
 
 The build writes `<Contract>.abi.json` for every `.jsc` contract: the encoding of its datum and of every redeemer
 (constructor indices, field names and order, data shapes, the schemas they reach) and its time fields. The project
-**commits it beside the `.jsc` file**. Every build compares what the lowering produces with the committed copy, so a
+**commits it beside the `.jsc` file**. Every build compares what the compiler produces with the committed copy, so a
 change that would alter how a deployed instance's datum or redeemer is encoded cannot pass unnoticed:
 
 | The build finds | Result |
@@ -501,95 +618,60 @@ change that would alter how a deployed instance's datum or redeemer is encoded c
 | No committed manifest | fails: `JSC0003` |
 | A different manifest | fails: `JSC0002`, naming the first line that differs |
 
-When the change is intended (a new contract, or a new script you will deploy afresh), accept it, review the diff and
-commit it:
+When the change is intended (a new contract, or a new script you will deploy afresh), review it and accept it. The
+safest way accepts one contract, bound to the two manifests you reviewed: the diff prints the command to run.
 
-<Tabs syncKey="lang">
-<TabItem label="Java">
+<Tabs syncKey="build">
+<TabItem label="npm">
 
 ```sh
-./gradlew acceptJscAbi      # writes the manifests beside the .jsc files
+npx joust abi diff Counter        # the committed manifest and the new one, with their SHA-256
+npx joust build --accept-abi=app.Counter@<committed sha256>..<new sha256>
 git diff -- '*.abi.json'
 ```
+
+A bare `npx joust build --accept-abi` (or `joust dev --accept-abi`) accepts every new and changed manifest at once.
+For a contract with no manifest yet, the committed SHA-256 is `none`.
 
 </TabItem>
-<TabItem label="JavaScript">
+<TabItem label="Gradle">
 
 ```sh
-npx joust build --accept-abi      # or: joust dev --accept-abi
+./gradlew jscAbiDiff --contract app.Counter
+./gradlew acceptJscAbi --contract app.Counter --committed-sha256 <committed sha256> --sha256 <new sha256>
 git diff -- '*.abi.json'
 ```
+
+A bare `./gradlew acceptJscAbi` accepts every new and changed manifest at once.
 
 </TabItem>
 </Tabs>
 
+In VS Code, **JOUST: Accept ABI…** shows the same diff and accepts that contract ([Editors](/languages/editors/)).
 Nothing else accepts a manifest: no Gradle or system property switches the check off. Each build also checks the
-manifest against the processor's own description of the contract (`JSC0004`, an internal error of the lowering if it
+manifest against the processor's own description of the contract (`JSC0004`, an internal error of the compiler if it
 ever fires; on Gradle the `checkJscAbi` task, part of `check`). See
 [the reference](/languages/jsc-reference/#the-abi-manifest).
 
-## Building .jsc
-
-<Tabs syncKey="lang">
-<TabItem label="Java">
-
-With the Gradle plugin `org.julclang.joust` ([Quick start: Java](/start/quick-start-java/)), put `.jsc` files under
-`src/main/jsc/`, in directories that match their packages. The plugin adds:
-
-| Task | What it does |
-|---|---|
-| `generateJsc` | Lowers `src/main/jsc/**/*.jsc` to `build/generated/sources/jsc/java/main/` before `compileJava`; fails on a refused or missing ABI manifest |
-| `acceptJscAbi` | Writes the ABI manifests beside the `.jsc` files, accepting new and changed ones |
-| `checkJscAbi` | After `compileJava`, checks each manifest against the processor's description; part of `check` |
-
-<FileTree>
-
-- src/main/jsc/org/example/vault
-  - Vault.jsc
-  - Vault.abi.json committed
-- build/generated/sources/jsc/java/main/org/example/vault
-  - Vault.java generated, then processed like hand-written Java
-  - Vault.jscmap.json its source map
-
-</FileTree>
-
-Each run empties the output directory first, so a deleted or renamed `.jsc` leaves no stale contract behind, and two
-files that generate the same class are an error. `examples/dsl/build.gradle` wires the same three tasks by hand.
-
-</TabItem>
-<TabItem label="JavaScript">
-
-Put `.jsc` files beside (or instead of) `.java` files in the project's `contracts/` directory. `joust build` compiles
-both with no JDK: the lowering runs inside the toolchain's Wasm engine, exactly as in the Gradle build. `joust dev`
-rebuilds when you save a `.jsc` file, and keeps serving the last good build when a manifest is refused.
-
-```sh
-npx joust build
-# build/joust/Counter.json        the contract description
-# build/joust/Counter.plutus      the compiled validator
-# build/joust/Counter.js/.d.ts    the typed JavaScript client
-# build/joust/generated/app/      Counter.java and Counter.jscmap.json
-```
-
-</TabItem>
-</Tabs>
-
-Errors and warnings carry their position and a stable code, printed alike on both paths (Gradle and `joust build`):
-`app/Counter.jsc:20:13: error[JSC0502]: a time value cannot decide here: …`. Each code is in the
-[diagnostics catalogue](https://github.com/bloxbean/joust/blob/main/docs/reference/jsc-2-diagnostics.md).
-
 ## Testing a .jsc contract
 
-Test it exactly like a Java contract: the generated class, validator and client are ordinary code
-([Testing](/contracts/testing/)). `examples/dsl`'s `Dsl2Test` calls the generated methods on the JVM, inputs checked
-and refused included, and evaluates the validators with the harness; `julc-state-toolchain`'s four-way tests run every
-call through the reference interpreter, the JVM, the transition program and the validator, and require all four to
-agree.
+A `.jsc` contract is tested like any JOUST contract ([Testing](/contracts/testing/)):
+
+- **Offline, with npm.** `npm test` runs `joust test`: it builds, then runs `test/*.test.js` against an in-memory ledger
+  (`offline()` from `@julclang/joust/test`). Each call is prepared as on a chain and checked by the generated
+  validators, and an attack suite tries to tamper with every script transaction. The template's
+  `test/counter.test.js` is an example. `joust test --coverage` reports which transitions the tests reached.
+- **Scenarios.** `joust scenario test` replays scenarios recorded in the [playground](/apps/playground/).
+- **On the JVM.** A Gradle project tests the generated Java classes with the test kit
+  ([Testing with StateHarness](/java/testing/)).
+
+JOUST's own tests run every call of the `.jsc` examples through a reference interpreter, the JVM, the transition
+program and the validator, and require all of them to agree.
 
 ## What still needs Java
 
-Every feature of the contract model has a `.jsc` form ([.jsc reference](/languages/jsc-reference/)). This table lists
-what `.jsc` refuses and a Java contract accepts; limits both languages share are in the
+Almost everything the contract model has, `.jsc` has too ([.jsc reference](/languages/jsc-reference/)). These are the
+combinations `.jsc` refuses and a Java contract accepts; limits both languages share are in the
 [diagnostics catalogue](https://github.com/bloxbean/joust/blob/main/docs/reference/jsc-2-diagnostics.md):
 
 | Combination | Code |
@@ -598,13 +680,17 @@ what `.jsc` refuses and a Java contract accepts; limits both languages share are
 | Beside an owned type that keeps a `BigMap`: a move, a `batched` action, deposits, a read of another contract, a `certify`, `vote` or `propose` handler, or an invariant by type | `JSC1217` |
 | `import contract` of a Java contract | `JSC0741` |
 | Importing a contract whose state, declared types, events or memos use a type from a library it imports | `JSC0746` |
+| A guardrail that reads a proposed parameter change (`ParameterChange.parameters`) | `JSC1320` |
 
+Two more things are written in Java: plain validators that are not state contracts, such as the governor an
+`authorized` contract names ([Authorization](/contracts/authorization/)), and anything that needs raw Plutus data.
 Write such a contract in [Java](/languages/java/); you can start from the generated Java of a `.jsc` version.
 
 ## Next steps
 
 <CardGrid>
 <LinkCard title=".jsc reference" description="Lexical rules, grammar, types and encodings, operators, the time rule, the ABI manifest." href="/languages/jsc-reference/" />
-<LinkCard title=".jsc standard library" description="Every std function, its domain and its Java target." href="/languages/jsc-std/" />
+<LinkCard title=".jsc standard library" description="Every std function, its domain and its target." href="/languages/jsc-std/" />
+<LinkCard title="On-chain backends: JuLC and Aiken" description="Build a .jsc contract's validator with JuLC or with Aiken." href="/languages/aiken-backend/" />
 <LinkCard title="State and lifecycle" description="What init, action, destroy and view mean on chain." href="/contracts/state-and-lifecycle/" />
 </CardGrid>

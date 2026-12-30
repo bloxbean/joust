@@ -1,40 +1,102 @@
 ---
-title: The joust CLI and projects
-description: How a JOUST npm project is laid out, what joust build, deploy, dev and serve do, and every file they write.
+title: Projects and the joust CLI
+description: The two joust commands, npm's and the native one, how each kind of project is laid out, and what joust build, test, deploy, dev and serve do.
 ---
 
 import { Aside, FileTree, LinkCard, CardGrid, Steps } from '@astrojs/starlight/components';
 
-<Aside type="caution" title="Experimental">
-The npm path runs JOUST's toolchain and runtime as WebAssembly built with GraalVM Web Image, which is itself experimental. Java with Gradle and cardano-client-lib is the supported, first-class path: see [Quick start: Java](/start/quick-start-java/).
+A JOUST project holds your contracts and the code that calls them. There are two kinds of project, and a `joust`
+command for each:
+
+| | npm project | Gradle project |
+|---|---|---|
+| Create it with | `npm create joust@latest my-app` | the native `joust new my-app -l jsc` (or `-l java`) |
+| You need | Node 22 or newer | JDK 25 (the project brings its Gradle wrapper) |
+| Contracts in | `contracts/`: `.jsc` or `.java` files | `src/main/jsc/` or `src/main/java/` |
+| You call them from | TypeScript or JavaScript | Java (and JavaScript, through `joust-gen`) |
+| Its `joust` | `@julclang/joust`, installed in the project: `npx joust ...` and the `npm run` scripts | the native `joust` (Homebrew or a release archive), which runs the build's `./gradlew` |
+
+Both paths are supported, and both build the same validator from the same source: the npm toolchain and the Gradle
+build produce the same script hash (JOUST's tests compare their outputs byte for byte). A contract can move between
+them unchanged. Start with npm unless you want to write your app in Java.
+
+<Aside type="caution" title="Pre-release">
+JOUST is experimental and pre-release: a research and learning project, not for production. `.jsc`, the default
+contract language, is a preview: the same file may compile to a different script hash in a later JOUST, and an
+independent security review of how `.jsc` compiles to the validator is pending. Use it on DevKit and test networks.
 </Aside>
 
-`@julclang/joust` is the command line of a JOUST project. It compiles contracts with the toolchain engine (JOUST's
-annotation processor and JuLC's compiler, compiled to Wasm), publishes their reference scripts, and serves pages
-during development and after a build. It needs Node 22 or newer and nothing else: no JDK, no Gradle.
+## The two `joust` commands
 
-## A project
+| | `@julclang/joust` (npm) | The native `joust` |
+|---|---|---|
+| Install | nothing to install: `npm create joust` adds it to the project; run it as `npx joust` or through `npm run` | `brew install bloxbean/tap/joust`, or a release archive ([Install JOUST](/start/install/)); macOS arm64, Linux x86_64 and arm64 |
+| Runs on | Node 22 or newer; no JDK, no Gradle | nothing: it is a single binary |
+| Creates projects | no: `joust new` prints the `npm create joust` command to run | yes: `joust new` writes a Gradle project, or (with `-t node` or `-t web`) an npm project |
+| In an npm project | runs every command itself | hands every command but `new`, `version` and `help` to the project's own `@julclang/joust` |
+| In a Gradle project | refuses, except `playground`, `visualize` and `scenario` | `build`, `test` and `run` run `./gradlew build`, `test` and `run`; `playground`, `visualize` and `scenario` run its own copy of `@julclang/joust` over the build |
 
-`npm create joust <dir>` makes one from its template. By default the contract is `.jsc` and a Node script calls it;
-`-- --lang java` writes it in Java, and `-- --template web` writes a page instead of the script
-([create-joust](/reference/joust-cli/#create-joust)):
+So in an npm project `joust build` does the same, whichever binary `PATH` finds: the project chooses the
+implementation, never a global copy. Keep the native `joust` global and `@julclang/joust` per project. Do not install
+`@julclang/joust` globally beside the native one: both install a command named `joust`, and the second replaces the
+first.
+
+Both commands look for a project from the working directory upwards, and never in a directory another user owns (a
+planted `package.json` in `/tmp` is ignored). In a container or a CI job that runs as another user than the checkout's
+owner, list the directories you trust in `JOUST_SAFE_DIRS` ([the native `joust`](/reference/joust-cli/#the-native-joust)
+has the rule).
+
+## An npm project
+
+```sh
+npm create joust@latest my-app                    # a .jsc contract and a Node script
+npm create joust@latest my-app -- --template web  # a browser page instead of the script
+npm create joust@latest my-app -- --lang java     # the contract in Java
+```
+
+The native `joust` writes the same npm projects with `joust new my-app -t node` (or `-t web`): it fetches the
+`create-joust` of its own version and runs it with your `node`.
+
+| Option | Values |
+|---|---|
+| `--template`, `-t` | `node` (default): `index.js`, a Node script that deploys and calls the contract. `web`: a page (`page/`) with wallets and an in-page DevKit key, served by `joust dev` |
+| `--lang`, `-l` | `jsc` (default): `contracts/app/Counter.jsc`, with its ABI manifest. `java`: `contracts/app/Counter.java`. Both give the same description and client |
+| `--onchain` | `julc` (default): JuLC compiles the validator. `aiken`: the validator is generated as Aiken and compiled by the pinned Aiken compiler; `.jsc` only ([On-chain backends](/languages/aiken-backend/)) |
+
+Options go after `--` with `npm create`; `npx create-joust my-app --lang java` takes them directly.
+
+{/* unreleased: the Aiken backend and the new CLI commands (scenario, explore, visualize, abi diff --upgrade, test --coverage) */}
+<Aside type="note" title="In the next release">
+`--onchain aiken` (and `"onchain"` in `joust.config.json`), `joust scenario`, `joust explore`, `joust visualize`,
+`joust abi diff --upgrade` and `joust test --coverage` are on `main` and come with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have them yet. With it, `--onchain` is refused as an
+unknown option, and an `"onchain"` line in `joust.config.json` is ignored.
+</Aside>
+
+The project, with the `node` template (the `web` template has `page/` and `vite.config.js` instead of `index.js`):
 
 <FileTree>
 
-- contracts/ your contracts: .java and .jsc files, in package folders
+- contracts/ your contracts: .jsc and .java files, in package folders
   - app/
     - Counter.jsc
     - Counter.abi.json the .jsc contract's ABI manifest, committed
 - index.js the Node script (node template)
 - page/ the page (web template): index.html, main.js, engine.worker.js
-- test/ Node tests (node --test)
+- test/
+  - counter.test.js the offline test: npm test
+  - devkit/
+    - counter.test.js the same calls on Yaci DevKit
+- scenarios/
+  - counter.json a playground scenario, replayed by joust scenario test
 - build/
   - joust/ everything joust build and joust deploy write
-- dist/ the built page (vite build)
-- .joust/ local state: the DevKit deployer key
+- dist/ the built page (vite build, web template)
+- .joust/ local state: the DevKit deployer key, the kept Aiken project
 - joust.config.json
 - vite.config.js the page's Vite config (web template)
 - package.json
+- README.md
 
 </FileTree>
 
@@ -51,50 +113,104 @@ during development and after a build. It needs Node 22 or newer and nothing else
 }
 ```
 
-Every key, with its default, is in the [`joust.config.json` reference](/reference/config/). The template's
-`.gitignore` leaves out `node_modules/`, `build/`, `.joust/` and `dist/`.
+`--onchain aiken` adds `"onchain": "aiken"`. Every key, with its default, is in the
+[`joust.config.json` reference](/reference/config/). The template's `.gitignore` leaves out `node_modules/`,
+`build/`, `.joust/` and `dist/`.
 
 <Aside type="danger" title="Keep .joust/ out of version control">
 `.joust/devkit-wallet.json` holds a mnemonic (written with mode `0600`). It is a DevKit key, never to be used on a
 public network, but it is still a key.
 </Aside>
 
-## `joust build`
+### The template's scripts
 
-```sh
-joust build [--src <dir>] [--out <dir>] [--accept-abi]
+| Script | Runs | Template |
+|---|---|---|
+| `npm start` | `joust build && joust deploy && node index.js`: build, deploy and call the counter on DevKit | node |
+| `npm test` | `joust test`: build, then the offline test; no DevKit | both |
+| `npm run build`, `npm run deploy` | `joust build`, `joust deploy` | both |
+| `npm run dev`, `npm run dev:preview` | `joust dev`, on DevKit or on preview | web |
+| `npm run build:page`, `npm run build:page:preview` | `vite build`, for DevKit or for preview | web |
+| `npm run serve`, `npm run serve:preview` | `joust serve` | web |
+| `npm run deploy:preview` | `joust deploy --network preview` | web |
+
+Use `npx joust ...` for anything else, such as `npx joust playground` or `npx joust deploy --network mynet`.
+
+## The npm commands
+
+| Command | What it does |
+|---|---|
+| `joust build [--accept-abi[=<Contract>@<committed>..<new>]] [--accept-lock] [--traces]` | compiles `contracts/` into `build/joust/` ([below](#joust-build)) |
+| `joust test [--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>] [-- <node --test args>]` | builds, then runs `test/*.test.js` offline ([below](#joust-test)) |
+| `joust fmt [--check] [<file or dir>...]` | formats the `.jsc` files (`contracts/` by default) in place; `--check` lists the ones that are not |
+| `joust deploy [--network <name>]` | publishes the reference scripts; writes `build/joust/deployments.<name>.json` ([below](#joust-deploy)) |
+| `joust dev [--network <name>] [--port <port>] [--accept-abi]` | builds, deploys, rebuilds on save, and serves the page ([below](#joust-dev)) |
+| `joust serve [--network <name>] [--dir <dir>] [--port <port>]` | serves a built page with the chain API proxied ([below](#joust-serve)) |
+| `joust playground [--mode offline\|devkit] [--network <name>] [--port <port>] [--accept-abi] [--accept-lock] [--no-open]` | builds, then opens a browser page to call every contract ([The playground](/apps/playground/)) |
+| `joust scenario replay <file.json>`, `joust scenario test [dir] [--profile] [--compare <file.json>] [--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>]` | replays playground scenarios offline, as regression tests ([scenario tests](/reference/joust-cli/#scenario-tests)) |
+| `joust abi diff <Contract> [--upgrade] [--out <file>]` | the committed ABI manifest and the one the build computes now, with their SHA-256; `--upgrade` also compares the change with the recorded deployments |
+| `joust visualize <Contract> --output <file.html>` | writes a standalone page of the contract's lifecycle and operations |
+| `joust explore <Contract> --output <file.html> [--network <name> [--instance <unit>]]` | writes a page of the contract's deployments and, optionally, an instance's history ([reviewing deployments](/reference/joust-cli/#reviewing-deployments)) |
+| `joust version` | prints the package's version |
+| `joust help [<command>]`, `<command> --help` | the usage; never runs a command |
+
+Every flag, route and environment variable is in the [joust CLI reference](/reference/joust-cli/).
+
+### `joust build`
+
+Compiles every `.java` and `.jsc` file under `contracts/` into `build/joust/`, with the toolchain engine, in-process.
+`.jsc` is JOUST's contract language ([.jsc guide](/languages/jsc/)). Plain JuLC validators (`@WithdrawValidator`,
+`@SpendingValidator`, ...) in the same folder are compiled too, for use as governors. Diagnostics are printed as
+`<file>:<line>: error: <message>`, a `.jsc` diagnostic with its column and code
+(`app/Counter.jsc:20:13: error[JSC0502]: <message>`, as Gradle prints it); on an error the command exits with status 1
+and writes no contract. Each contract it built is listed with its script's size and hash:
+
+```txt
+app.Counter: 3430 bytes, hash 06f1abf7bd2513ea3ffc24a9dea653609208ccfb17f45695be627ae8, 4 transitions
+built 1 contract(s) into build/joust in 6089 ms
 ```
 
-Compiles every `.java` and `.jsc` file under `contracts/` (or `--src`) into `build/joust/` (or `--out`), with the
-toolchain engine, in-process. The `.jsc` language is JOUST's contract language ([.jsc](/languages/jsc/)). Plain JuLC
-validators (`@WithdrawValidator`, `@SpendingValidator`, ...) in the same folder are compiled too, for use as
-governors. Diagnostics are printed as `<file>:<line>: error: <message>`, a `.jsc` diagnostic with its column and
-code (`app/Counter.jsc:20:13: error[JSC0502]: <message>`, as Gradle prints it); on an error the command exits with status 1 and writes
-no contract.
+That size was measured on `main`, with the compiler of the next release. `--traces` builds validators that trace the
+name of each failing check (larger scripts; debugging only).
 
 Each `.jsc` contract has an ABI manifest, `<Contract>.abi.json`, committed beside the `.jsc` file. The build fails
 when it is missing (`JSC0003`) or differs from what the contract now compiles to (`JSC0002`); `--accept-abi` writes it
-instead, to review and commit ([the ABI manifest](/languages/jsc/#the-abi-manifest)). The Java each `.jsc` file lowered
-to is written to `build/joust/generated/`, with its source map, also when the build failed (not for a file whose
-manifest was refused).
+instead, to review and commit ([the ABI manifest](/languages/jsc/#the-abi-manifest)). `joust abi diff <Contract>` shows
+the change first, and prints the bound `--accept-abi=<Contract>@<committed>..<new>` that accepts exactly it. The Java
+each `.jsc` file lowered to is written to `build/joust/generated/`, with its source map, also when the build failed
+(not for a file whose manifest was refused).
+
+With `"onchain": "aiken"` in `joust.config.json`, the `.jsc` contracts' validators are generated as Aiken and compiled
+by the pinned Aiken compiler instead of JuLC; Java contracts keep JuLC. The Aiken project it compiled is kept in
+`.joust/aiken/` for audit. [On-chain backends](/languages/aiken-backend/) explains the switch, what it needs and
+what it builds.
 
 | File in `build/joust/` | What it is |
 |---|---|
-| `contracts.json` | for the runtime engine: `[{ description, script, transitions, manifest, built: { joust } }]`, one per contract |
+| `contracts.json` | for the runtime engine: `[{ description, script, transitions, manifest, built }]`, one per contract |
 | `<Contract>.json` | the contract's description (CIP-57 schemas plus `x-joust`, version 2) |
 | `<Contract>.plutus` | the compiled validator, CBOR hex |
-| `<Contract>.js`, `<Contract>.d.ts` | the typed client and its types ([JavaScript clients](/apps/javascript-clients/)) |
+| `<Contract>.js`, `<Contract>.d.ts` | the typed client and its types ([Calling contracts from TypeScript](/apps/javascript-clients/)) |
 | `validators.json` | plain JuLC validators, if any: `[{ name, package, purpose, script, scriptHash, params, built }]` |
 | `<Validator>.plutus` | each plain validator's script (parameters not applied) |
-| `joust.lock.json` | the toolchain version, the description version and each contract's script hash |
+| `generated/` | the Java each `.jsc` file lowered to, with its source map |
+| `joust.lock.json` | the versions that built it, the hashes of the files above, and each contract's script hash |
 | `deployments.<network>.json` | written by `joust deploy` (below) |
+| `joust.coverage.json`, `joust.coverage.html` | written by `joust test --coverage` and `joust scenario test --coverage` |
 
 ```json title="build/joust/joust.lock.json"
 {
+  "outputs": {
+    "Counter.json": "e51c9115d6924929916e77e8f8098a312eb92bf1f87dc11c61ef0952a3a8e930",
+    "Counter.plutus": "098f97cc8d1c663e17f77ea98f0efdb0b079fb208a3737841b55a4152b6014a6",
+    "Counter.js": "4643693a90d4590f6978421b406df73ee44a2383fa370d2a568e7a13997de9ad",
+    "Counter.d.ts": "e9b9e8b72a894114908b678ac16befc16817afba3731251dca52c26b97936316"
+  },
   "joust": "<version>",
+  "engine": { "joust": "<version>", "julc": "<version>" },
   "descriptionVersion": 2,
   "contracts": {
-    "app.Counter": { "scriptHash": "572399fa2a90a0452c3b29da48af6b90905ac8cfb503e1af803c942c" }
+    "app.Counter": { "scriptHash": "06f1abf7bd2513ea3ffc24a9dea653609208ccfb17f45695be627ae8" }
   }
 }
 ```
@@ -103,42 +219,48 @@ Each contract in `contracts.json` records the toolchain version that built it. T
 another version than 2, and a contract built by an incompatible toolchain: another major version, or another minor
 while the major is 0. Rebuild with a matching `@julclang/joust` if you see `built by JOUST ...; this runtime is ...`.
 
-The toolchain compiles exactly as the Gradle build does: ADR-0015's parity tests compare the outputs byte for byte. So
-a contract can move between the npm path and the [Java path](/start/quick-start-java/) unchanged.
-
 #### Program manifests
 
-The runtime engine runs each contract method as its **transition program**: the same Java, compiled by JuLC, evaluated
-by JuLC's VM. Each contract's `manifest` in `contracts.json` records what its programs were compiled from and how: the
-JuLC version and compiler options, hashes of the validator script, the description (in canonical JSON, so a
-description given as an object matches too), every library source and each program, and each program's argument
-layout ([ADR-0020](/project/architecture-decisions/) D8). The engine checks it before it runs any program, and refuses
-a contract whose programs do not match their script, description or manifest, or were compiled by another JuLC version
-or with other options, with `the transition programs do not match their manifest` and the remedy: build the contracts
-again with the `@julclang/joust` that matches the runtime. The runtime checks a bundle's manifests when it is created,
-and their JuLC version once the engine has loaded, before any call. A `contracts.json` from before manifests is refused
-the same way.
+The runtime engine runs each contract method as its **transition program**: the same method, lowered to Java and
+compiled by JuLC, evaluated by JuLC's VM. Each contract's `manifest` in `contracts.json` records what its programs were
+compiled from and how: the JuLC version and compiler options, hashes of the validator script, the description (in
+canonical JSON, so a description given as an object matches too), every library source and each program, and each
+program's argument layout. The engine checks it before it runs any program, and refuses a contract whose programs do
+not match their script, description or manifest, or were compiled by another JuLC version or with other options, with
+`the transition programs do not match their manifest` and the remedy: build the contracts again with the
+`@julclang/joust` that matches the runtime. The runtime checks a bundle's manifests when it is created, and their JuLC
+version once the engine has loaded, before any call. A `contracts.json` from before manifests is refused the same way.
 
 The manifest gives consistency, not integrity: whoever can change the programs can change the manifest too, and the
 validators still decide what the chain accepts. The engine cannot read the library sources, so their hashes are
 checked by JOUST's CI (a fresh compile must equal the manifest), not at run time.
 
-<Aside type="caution">
+<Aside type="caution" title="A new JuLC can move your script hashes">
 The engine accepts programs compiled by its own JuLC version only. A runtime with a newer JuLC refuses an older build
 until you run `joust build` again; if the newer JuLC compiles your validator differently, its script hash (and so its
-address and policy) changes, and live instances stay at the old one. How to upgrade deployed apps across JuLC versions
-is an open decision (ADR-0020 §12.4).
+address and policy) changes, and live instances stay at the old one. The next release brings a newer JuLC that
+compiles smaller scripts, so every JuLC-built script hash changes with it. How to upgrade deployed apps across JuLC
+versions is still an open question: keep the build that made a live instance if you need to call it.
 </Aside>
 
 The engine also checks each program's inputs (the state, the arguments, the `Ctx`) against the contract's declared
 types before it runs it, and refuses a malformed one by name: `Counter.increment: the argument by does not fit its
-declared type`. A contract's own refusal (`Require.that`) keeps its message, whatever it starts with.
+declared type`. A contract's own refusal (`require` in `.jsc`, `Require.that` in Java) keeps its message, whatever it
+starts with.
 
-## `joust deploy`
+### `joust test`
 
-```sh
-joust deploy [--network <name>]
-```
+Builds, then runs `test/*.test.js` with Node's test runner, one file at a time. The template's test uses
+`@julclang/joust/test`: an in-memory ledger on which the runtime engine prepares each call as on a chain and evaluates
+the validators, and which runs part of JOUST's attack suite on every script transaction. It needs no DevKit.
+`test/devkit/counter.test.js` makes the same calls on a running DevKit, after `npm run deploy`:
+`node --test 'test/devkit/*.test.js'`.
+
+`--coverage` records which of each contract's transitions the tests confirmed and refused, and writes
+`build/joust/joust.coverage.json` and `.html`; `--min-coverage <percent>` fails below that share. The
+[Testing](/contracts/testing/) guide covers offline tests, the attack suite, scenarios and coverage.
+
+### `joust deploy`
 
 For each contract in `contracts.json`, on the config's network (or `--network`):
 
@@ -148,8 +270,8 @@ For each contract in `contracts.json`, on the config's network (or `--network`):
    scripts.
 2. If its reference script is not on chain yet, has the engine build the publishing transaction, checks that it pays
    only the contract's address (with the script) and the deployer, signs and submits it.
-3. Publishes JOUST's map verifier or output verifier once per network, when the contract needs one (MerkleMaps;
-   sends, deposits).
+3. Publishes JOUST's map verifier or output verifier once per network, when the contract needs one (BigMaps; sends,
+   deposits).
 4. Writes `build/joust/deployments.<network>.json`.
 
 </Steps>
@@ -159,41 +281,43 @@ For each contract in `contracts.json`, on the config's network (or `--network`):
   "network": "devkit",
   "networkId": 0,
   "chain": "http://localhost:8080/api/v1",
-  "clock": { "zeroSlot": 0, "zeroTimeMs": 1793975371000, "slotLengthMs": 1000 },
+  "clock": { "zeroSlot": 0, "zeroTimeMs": 1798551796000, "slotLengthMs": 1000 },
   "contracts": {
     "app.Counter": {
       "contract": "app.Counter",
-      "policy": "572399fa2a90a0452c3b29da48af6b90905ac8cfb503e1af803c942c",
-      "address": "addr_test1wptj8x0692g2q3fv8v5a5j90dwgfqkkge76s8cd0sq7fgtq9nldys",
+      "policy": "06f1abf7bd2513ea3ffc24a9dea653609208ccfb17f45695be627ae8",
+      "address": "addr_test1wqr0r2lhh5j3863llsj2nh4x2dsfyzxvlvtlg454he3846qvsxfmr",
       "networkId": 0,
-      "referenceScripts": ["1e4834390dae0f76de76b65d83b0f15fd99b7eb7d2e1da50e0cb1e7c10bd15c0#0"]
+      "referenceScripts": ["1dd28c39f5f64bb174415d1a27edc27d057b68845b9396a6d321fb1aada1f4d1#0"],
+      "scriptDigest": "sha256:6f848a458c9badf329dcad6ecca945fa25a48972b40aa7396eb48a02571551f3",
+      "built": { "joust": "<version>", "engine": "<version>", "julc": "<version>" }
     }
   }
 }
 ```
 
-This file is what apps and pages pin: a page built for a network inlines it. The deployer is:
+This file is what apps and pages pin: a page built for a network inlines it. A later deploy merges into it: a record it
+replaces (a contract whose script changed) is kept under `superseded`, since instances deployed from it still hold
+funds. The deployer is:
 
 - `JOUST_MNEMONIC`, when it is set (required on any network without a DevKit admin API);
 - otherwise, on DevKit only, a key `joust deploy` makes and keeps in `.joust/<network>-wallet.json`, topped up with
   1000 ADA from the faucet whenever it holds less than 200 ADA.
 
-A contract with `@Params` is deployed with the values in the config's `params`, under its full title or simple name;
+A contract with params is deployed with the values in the config's `params`, under its full title or simple name;
 without them it is skipped, with a message. Each params value is its own deployment
-([Params, invariants and events](/contracts/params-invariants-events/)):
+([Params, invariants and events](/contracts/params-invariants-events/)). For `examples/dsl`'s `Kiosk`, whose params are
+`{ oracle: Instance<Oracle>, maxAgeMs: Int }`:
 
 ```json title="joust.config.json"
-{ "params": { "Shop": { "oracle": { "policy": "<oracle policy hex>", "instance": "<oracle instance id hex>" }, "maxAgeMs": "600000" } } }
+{ "params": { "Kiosk": { "oracle": { "policy": "<oracle policy hex>", "instance": "<oracle instance id hex>" }, "maxAgeMs": "600000" } } }
 ```
 
-Here `Shop` is `examples/oracle`'s, whose `@Params` record is `Config(ForeignInstance oracle, BigInteger maxAgeMs)`.
-The values follow the description's schema in the [JSON conventions](/apps/javascript-clients/#json-conventions).
+The values follow the description's schema in the [JSON conventions](/apps/javascript-clients/#json-conventions). In
+Java the same contract is `examples/oracle`'s `Shop`, with the params record
+`Config(ForeignInstance oracle, BigInteger maxAgeMs)`.
 
-## `joust dev`
-
-```sh
-joust dev [--network <name>] [--port <port>] [--accept-abi]
-```
+### `joust dev`
 
 The development loop, on one port (default **5178**, or the config's `dev.port`):
 
@@ -215,9 +339,10 @@ The development loop, on one port (default **5178**, or the config's `dev.port`)
 | `/chain/<path>` | the network's chain API, proxied (GET, and `POST /chain/tx/submit`); a project id stays in the server |
 | `/joust/network.json` | `{ network, networkId, chain: "/chain", engine, contracts, service, clock, ttlMs, explorer, deployments }` |
 | `/joust/<file>` | the build: `contracts.json`, `validators.json`, `deployments.<network>.json`, the clients |
-| `/joust/engine/<file>` | the runtime engine, streamed with an ETag (a reload revalidates instead of downloading 20 MB) |
+| `/joust/engine/<file>` | the runtime engine, streamed with an ETag (a reload revalidates instead of downloading about 25 MB) |
 | `POST /joust/service/prepare` | the engine in this process as a prepare service, for `httpService('/joust/service')`; a contract's refusal answers 422 with `{ error }` |
 | `POST /dev/topup` | `{ address, ada? }` (default 1000 ADA) from DevKit's faucet; DevKit only |
+| `/playground/` | on a DevKit network, [the playground](/apps/playground/#with-joust-dev) in DevKit mode (not for an Aiken project) |
 | anything else | the page: through Vite when the project has `vite` and `page/index.html`, else the page directory's files |
 
 The page directory is the config's `page`, else `page/` if it exists, else the project root. With Vite, the dev server
@@ -228,8 +353,6 @@ port, so two dev servers do not collide.
 The deploys, the prepare service and the page's `/chain` share **one upstream session**: Blockfrost's load-balancer
 affinity cookie is kept, so the page verifies against the chain state the engine built from.
 
-### Logging
-
 `joust dev` logs its own steps (attach, build, deploy, serve). Vite's messages are hidden below `warn`; set
 `JOUST_VITE_LOG=info` to see dependency bundling and page reloads:
 
@@ -237,35 +360,78 @@ affinity cookie is kept, so the page verifies against the chain state the engine
 JOUST_VITE_LOG=info npx joust dev
 ```
 
-## `joust serve`
-
-```sh
-joust serve [--network <name>] [--dir <dir>] [--port <port>]
-```
+### `joust serve`
 
 Serves a built page (`vite build`, default `dist/`) as a static host would, plus what a static page cannot carry
 itself: the chain API at `/chain` and, on DevKit, the faucet at `/dev/topup`. Nothing is built, deployed or bundled, and
 there is no engine route or prepare service: the page brings the engine, with its integrity hashes, and prepares its
 own transactions. It refuses to start without `<dir>/index.html`.
 
-## `joust version`
+### `joust version`
 
 ```sh
-joust version      # or joust --version
+npx joust version      # joust <version> (npm); also joust --version
 ```
 
-Prints the package's version, the one recorded in `contracts.json` and `joust.lock.json`.
+Prints the package's version, the one recorded in `contracts.json` and `joust.lock.json`. Compare it with the newest
+release on the [releases page](https://github.com/bloxbean/joust/releases).
 
-## The template's scripts
+## A Gradle project
 
-The template's `package.json` maps npm scripts onto these commands; the npm quick start lists them for the
-[node](/start/quick-start/#the-project) and [web](/start/quick-start/#a-browser-page) templates. Use `npx joust ...` for anything the scripts do not cover, such as `npx joust deploy --network mynet`.
+The native `joust` writes a Gradle project that applies JOUST's Gradle plugin `org.julclang.joust`:
+
+```sh
+joust new my-app -l jsc     # the contract in .jsc, at src/main/jsc/app/Counter.jsc
+joust new my-app -l java    # the contract in Java, at src/main/java/app/Counter.java
+```
+
+| Option | Values |
+|---|---|
+| `-t`, `--template` | `gradle` (the default): a Gradle project. `node`, `web`: the npm projects [above](#an-npm-project) |
+| `-l`, `--lang` | `jsc` or `java`. Always give it: the default depends on the template, and may change |
+| `-p`, `--package` | the Java package of a Gradle project (default `app`) |
+
+<FileTree>
+
+- my-app/
+  - settings.gradle the plugin's repository
+  - build.gradle the plugin, at the version of the joust that wrote it
+  - gradle.properties
+  - gradlew and gradle/wrapper/
+  - src/
+    - main/jsc/app/ with -l jsc
+      - Counter.jsc
+      - Counter.abi.json
+    - main/java/app/
+      - Counter.java with -l java
+      - CounterMain.java the counter on Yaci DevKit: ./gradlew run
+      - Devnet.java
+    - test/java/app/
+      - CounterTest.java
+  - README.md
+
+</FileTree>
+
+The Java code (`CounterMain`, `CounterTest`) is the same for both languages: a `.jsc` contract generates the same
+`CounterClient` as its Java twin.
+
+| Command | Runs |
+|---|---|
+| `joust build` | `./gradlew build`: the validator, the client, the description, and the tests |
+| `joust test` | `./gradlew test` |
+| `joust run` | `./gradlew run`: the counter on Yaci DevKit |
+| `joust playground`, `joust visualize`, `joust scenario` | the `@julclang/joust` of this `joust`'s own version, installed once into `~/.joust/playground/<version>` (needs Node 22), over `./gradlew build joustHostSpec` |
+
+`joust deploy`, `dev` and `serve` are npm commands: in a Gradle project, deploy from Java (`./gradlew run` runs the
+DevKit demo). Any other Gradle task, you run with `./gradlew`. The plugin, its tasks and the build files are in
+[Gradle builds](/apps/gradle-builds/); calling contracts from Java is in [the Java off-chain runtime](/apps/java-runtime/).
+[JOUST for Java](/java/) is the starting point for Java developers.
 
 ## Next steps
 
 <CardGrid>
-  <LinkCard title="@julclang/joust reference" href="/reference/joust-cli/" description="Every command, flag, route and environment variable." />
+  <LinkCard title="The joust CLI reference" href="/reference/joust-cli/" description="Every command, flag, route and environment variable." />
   <LinkCard title="joust.config.json" href="/reference/config/" description="Every key, its default and the merge rule." />
+  <LinkCard title="Testing" href="/contracts/testing/" description="Offline tests, the attack suite, scenarios and coverage." />
   <LinkCard title="Pages: worker, Vite, static builds" href="/apps/pages/" description="What the dev server and joust serve are serving." />
-  <LinkCard title="Networks and chain providers" href="/apps/networks-and-providers/" description="Networks, providers, clocks and TTLs." />
 </CardGrid>

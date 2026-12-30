@@ -1,94 +1,118 @@
 ---
 title: Security model
-description: What JOUST's generated validator enforces on chain, how the attack suite tests it, and what clients, pages, services and MerkleMap mirrors are trusted with.
+description: What JOUST's generated validator enforces on chain, how the attack suite and the backend parity tests check it, and what clients, pages, services and BigMap mirrors are trusted with.
 ---
 
 import { Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
-JOUST's security rests on one rule: **the chain only accepts what the generated validator checks**. Your method
-decides the next state and the payouts; the validator re-runs it on chain and enforces a fixed set of invariants
-around it. Everything off chain (the Java client, the npm engine, a prepare service, a page) is there to build
-transactions that pass, and to refuse early those that would not. None of it can make the chain accept a transaction
-the validator refuses.
+JOUST's security rests on one rule: **the chain only accepts what the generated validator checks**. Your code decides
+the next state and the payouts; the validator re-runs it on chain and enforces a fixed set of checks around it.
+Everything off chain (the npm engine, the Java client, a prepare service, a page) is there to build transactions that
+pass, and to refuse early those that would not. None of it can make the chain accept a transaction the validator
+refuses.
 
-This page lists what is enforced, how it is tested, and what each off-chain part is trusted with.
+This page lists what is enforced, how it is tested, and what each off-chain part is trusted with. It holds the same
+for `.jsc` and Java contracts, and under both on-chain backends (JuLC and Aiken).
+
+<Aside type="caution" title="Experimental">
+JOUST is an experimental, pre-release research project: not for production. `.jsc` is a preview: an independent
+security review of how `.jsc` compiles to the validator is pending, and the Aiken backend is a preview too. The
+checks below are tested heavily, but they have not been audited.
+</Aside>
 
 ## Trust at a glance
 
 | Part | Trusted for | Not trusted for |
 |---|---|---|
 | The generated validator (on chain) | every state transition, every lovelace moved | |
-| Your contract methods | the business rules you write | nothing else: the invariants below hold whatever they return |
-| The client or engine (JVM or Wasm) | building a transaction that passes, early refusals | correctness on chain: the validator checks again |
+| Your contract code | the business rules you write | nothing else: the checks below hold whatever it returns |
+| The compiler (JuLC, or the pinned Aiken compiler under the Aiken backend) | turning the generated validator into the script | |
+| The client or engine (npm engine or JVM) | building a transaction that passes, early refusals | correctness on chain: the validator checks again |
 | A prepare service | nothing a page signs: the page verifies every transaction | |
 | A chain API | availability | data: answers feeding a transaction are checked by the verifier and the ledger |
-| A governor script (`@AuthorizedBy`) | its own approvals | anything beyond the approval it names |
-| The deployer | choosing `@Init` arguments and `@Params` | |
+| A governor script (`authorized`, `@AuthorizedBy`) | its own approvals | anything beyond the approval it names |
+| The deployer | choosing creation arguments and params | |
 
 ## What the generated validator enforces
 
-The invariants come from [ADR-0001](https://github.com/bloxbean/joust/blob/main/docs/adr/0001-option-a-single-utxo-state-machine.md)
-§4 (I1 to I14) and the later ADRs. Each is a check you could write by hand, emitted around your method.
+Each of these is a check you could write by hand, emitted around your code.
 
 ### Identity: one-shot thread tokens
 
-| ID | Invariant |
-|---|---|
-| I1 | One seed gives one instance: the seed is consumed, exactly one token is minted under the policy, named `blake2b_256(seed)` |
-| I9 | The burn redeemer only burns |
-| I10 | A UTxO at the script address without exactly one thread token of the policy is never spendable (junk is inert) |
-| I12 | State outputs sit at the contract's own script address, with no reference script attached |
+- One seed gives one instance: the seed is consumed, and exactly one token is minted under the policy, named
+  `blake2b_256(seed)`.
+- The burn redeemer only burns.
+- A UTxO at the script address without exactly one thread token of the policy is never spendable (junk is inert).
+- State outputs sit at the contract's own script address, with no reference script attached.
 
-Because the token can only be minted once per seed, and only leaves a state UTxO through the contract's own SPEND
+Because the token can only be minted once per seed, and only leaves a state UTxO through the contract's own spend
 checks, holding the token proves a UTxO is a genuine instance. Other dApps authenticate an instance by its
 `(policy, id)` pair.
 
 ### Exact state and value
 
-| ID | Invariant |
-|---|---|
-| I2 | The initial datum equals `init(args, ctx)` |
-| I3 | Exact value accounting: the continuing output holds exactly `{lovelace: in + received − payouts, token: 1}`. No token dust can be added, no lovelace skimmed |
-| I4 | Exactly one continuing output carries the token, at the same address, with an inline datum equal to the method's result |
-| I13 | The serialised state never exceeds `maxDatumBytes`, so no call can make the instance outgrow its deposit |
-| I14 | Actions never spend the deposit: the continuing lovelace is at least `minAda` |
+- The initial datum equals the result of `init`.
+- Exact value accounting: the continuing output holds exactly `{lovelace: in + received − payouts, token: 1}`. No
+  token dust can be added, no lovelace skimmed.
+- Exactly one continuing output carries the token, at the same address, with an inline datum equal to the method's
+  result.
+- The serialised state never exceeds `maxDatumBytes`, so no call can make the instance outgrow its deposit.
+- Actions never spend the deposit: the continuing lovelace is at least `minAda`.
 
-Asset-aware contracts generalise I3 to full multi-asset values (`out = in + received + accepted + mint − payouts −
-sends`), and the reserved tokens of the contract's own policy never move (ADR-0007).
+Asset-aware contracts generalise the value check to full multi-asset values
+(`out = in + received + accepted + mint − payouts − sends`), and the reserved tokens of the contract's own policy
+never move ([Native assets](/contracts/assets-mints-sends/)).
 
-### Verified `Ctx`
+### A verified transaction context
 
-| ID | Invariant |
-|---|---|
-| I5 | `ctx.caller` signed the transaction |
-| I6 | `received`, `balance`, `validFrom` and `validTo` match the transaction; the interval is finite on both sides and at most `maxValidityMs` wide |
-| I11 | `@SignedBy`, `@ValidAfter` and `@ValidBefore` hold against the **current** state, with finite bounds |
+- The caller (`caller`, `ctx.caller()`) signed the transaction.
+- `received`, `balance`, `validFrom` and `validTo` match the transaction; the interval is finite on both sides and at
+  most `maxValidityMs` wide.
+- `only`, `after` and `before` (`@SignedBy`, `@ValidAfter`, `@ValidBefore`) hold against the **current** state, with
+  finite bounds.
 
-Your method can trust every `Ctx` field: a client that lies about one is refused. See
+Your code can trust every one of these values: a client that lies about one is refused. See
 [Ctx, funds and payouts](/contracts/ctx-and-funds/).
 
 ### Payouts and destroy
 
-| ID | Invariant |
-|---|---|
-| I7 | Every payout is paid: for each recipient, outputs to its key **tagged** with this instance's input reference add up to at least what is owed |
-| I8 | A destroy burns the token and its payouts allocate the whole balance, deposit included |
+- Every payout is paid: for each recipient, outputs to its key **tagged** with this instance's input reference add up
+  to at least what is owed.
+- A destroy burns the token, and its payouts allocate the whole balance, deposit included.
 
 The tag (the payout output's inline datum is the spent state UTxO's reference) prevents **double satisfaction**: two
 instances spent in one transaction, of this or any other JOUST contract, can never count the same payout output.
 
-### Later invariants
+### Later features
 
-Each later layer adds its own, specified in its ADR. Among them: map claims checked against the root (ADR-0002, the
-shared MerkleMap verifier), owned objects and their kinds (ADR-0003, ADR-0012), batched intents (ADR-0004), assets,
-sends and the output-claim registry (ADR-0007, I26 to I31), quorum, script approval, invariants and events (ADR-0009,
-I32 to I35), reads, deposits and migration (ADR-0011, I39 to I41).
+Each later feature adds its own checks, described on its page: BigMap claims checked against the root by the shared
+map verifier ([BigMaps](/contracts/merklemaps/)), owned and keyed objects and their token kinds, batched intents,
+assets, sends and the output-claim registry, quorums, script approval, invariants and events, reads, deposits and
+migration.
+
+### What `.jsc` adds
+
+`.jsc` contracts get every check above, plus rules the language enforces before anything is compiled:
+
+- **Checked inputs.** Every value that crosses into the contract from a caller (an `init` argument or an action's
+  parameter), and every read state, deposit memo and params record, is checked by generated code before your code
+  sees it: every `Key` and `Hash` is 28 bytes, every `Map` has unique keys in canonical order. A failing check is a
+  located `require` failure.
+- **An audience for every payment.** A method that can reach a `pay`, `send`, `mint`, `burn` or `deposit` must say who
+  may call it, `only <field>` or `open` (`JSC0408`).
+- **Time cannot decide silently.** A value that depends on the validity window cannot be a condition of `if`, `?:`
+  or `require`; the only comparisons with time are `after(t)` and `before(t)`, which hold for the whole window. Time
+  that flows into amounts or state warns with the bias it carries.
+- **Equality is structural.** `==` on bytes compares bytes, and on records, lists and maps it uses generated helpers,
+  never a reference comparison (in Java, the most common divergence between the JVM and the chain).
+
+See the [.jsc guide](/languages/jsc/) for the full rules.
 
 ## How it is tested: the attack suite
 
-Every example runs **the attack suite** (`Attacks` in `julc-state-testkit`, ADR-0001 D16). Given a transaction the
-harness accepts, it lists every mutation the invariants forbid that applies to it, evaluates each against the compiled
-validator, and fails if any is accepted:
+Every example runs **the attack suite**. Given a transaction the validator accepts, it applies every mutation the
+checks forbid that applies to it, evaluates each against the compiled validator, and fails if any is accepted. The
+JVM testkit's `Attacks` ([Testing with StateHarness](/java/testing/)) has the full suite:
 
 - a wrong datum; an extra token in the output; one lovelace skimmed or added;
 - the thread token missing, sent elsewhere, or two continuing outputs;
@@ -97,26 +121,68 @@ validator, and fails if any is accepted:
 - a destroy without a burn; spending a junk UTxO;
 - for creations: the seed not consumed, two tokens minted, a wrong token name;
 - a stake credential added to the state address, a reference script attached, a datum hash instead of an inline datum;
-- a validity bound not equal to `Ctx`, an unbounded side, a window wider than `maxValidityMs`;
+- a validity bound not equal to the context's, an unbounded side, a window wider than `maxValidityMs`;
 - payouts exceeding the balance, a state grown past `maxDatumBytes`.
 
 On top of these, composed transactions: two instances sharing one payout output (double satisfaction), duplicate
 payouts to one recipient, a create and a burn under one policy.
 
-```java title="examples/vault/src/test/java/org/julclang/state/examples/vault/VaultTest.java"
-var tx = h.act(live, new VaultValidator.Deposit(ctx), Vault.deposit(live.state(), ctx), BOB, ctx);
-System.out.println("[deposit] " + h.assertAccepted(tx) + "  attacks rejected: " + Attacks.assertAllRejected(h, tx));
-```
+`joust test` runs part of the suite on every script transaction of an offline test, with no JDK: the state datum
+replaced or hashed, one lovelace skimmed, token dust added, the output sent to a key address or given a stake
+credential, the output dropped, the required signer replaced, the validity bounds moved or removed. See
+[Testing](/contracts/testing/).
 
-Run it on every transaction your tests accept. See [Testing](/contracts/testing/).
+`.jsc` has further differential tests: every call of the test contracts runs through a reference interpreter written
+independently in JavaScript, a second interpreter, the JVM, the transition program and the validator, and all of them
+must agree on the outcome. Generated programs are fuzzed the same way.
+
+## Under the Aiken backend
+
+With the [Aiken backend](/languages/aiken-backend/), a `.jsc` contract's validator is generated as Aiken and compiled
+by the pinned Aiken compiler. Everything else stays the same: the same `.jsc` source, the same Java lowering for the
+JVM method, the transition program and the client, the same transactions, and the same generated checks. The shared
+verifiers (the output verifier, the BigMap verifier) stay JuLC-built and are referred to by the same hashes. Java
+contracts always build with JuLC.
+
+Since no off-chain check would notice an Aiken validator that accepts more than the JuLC one, the rule is strict: **the
+Aiken validator must never accept what the JuLC validator refuses**, on any transaction data, hand-built data
+included. How it is tested:
+
+- **The Aiken script is a leg of every existing test.** A twin build compiles the same `.jsc` contracts with Aiken,
+  and every transaction the harness evaluates (scenarios, attacks, the four-way differential vectors) is evaluated by
+  both scripts; the verdicts must be equal. The five-way fuzzing gets an Aiken script for each generated contract.
+- **Ill-typed and malformed data.** The vectors gain ill-typed redeemers and datums (an unused field of the wrong
+  type, a trailing field, an unknown constructor). A raw-context differential replaces each element of the
+  transaction's lists and maps with malformed data, puts constructor tags out of range and reorders or repeats value
+  keys, and evaluates every such context with both validators: whenever Aiken accepts, JuLC must accept.
+- **Mutation testing.** Every check in the Aiken support library and every generated check has a mutant (the check
+  replaced by `True`, or dropped), and some attack or vector must kill each one. A mutant may survive only as a listed
+  equivalent, with its reason, confirmed by a reviewer who did not write it.
+- **Wire compatibility.** For every type, Aiken's blueprint and JOUST's contract description agree on constructor
+  indices, field order and data types.
+- **On a real ledger.** Each feature family runs end to end on DevKit with the Aiken script, including compositions
+  with one contract on each backend.
+
+Aiken may **refuse more** than JuLC in a few named cases, each pinned by a test of its direction (Aiken refuses, JuLC
+accepts), and never on data an honest client builds:
+
+- params and read states are checked in full where a transition starts, including fields the method never reads (the
+  params are the deployer's own data, and a read state is written by a JOUST validator);
+- the own state, the redeemer and object states are decoded with their full type, so an unused field of the wrong
+  type or a trailing field is refused (only a non-canonical builder produces one).
+
+As measured, Aiken accepts nothing JuLC refuses, in any of these tests. The trust base is larger under Aiken: the
+pinned Aiken compiler, the vendored Aiken standard library and JOUST's hand-written Aiken support library are trusted
+too. JOUST checks the compiler's version and records the SHA-256 of the binary it ran; it does not download
+compilers.
 
 ## Off chain: the client runs the method first
 
-The Java client (and the npm engine, which runs the same Java code compiled to WebAssembly) does, for every call:
+The npm engine (the runtime compiled to WebAssembly) and the Java client do, for every call:
 
 1. read the current state from the chain;
-2. check the policy annotations (`@SignedBy`, time) against it;
-3. run your method on the JVM with the real `Ctx`: a failing rule refuses the call here;
+2. check the modifiers (signers, time) against it;
+3. run your code with the real transaction context: a failing `require` refuses the call here;
 4. check the result: datum size, canonical maps, invariants, payouts within the funds;
 5. build and balance the transaction, evaluate every script, and verify that the balanced transaction still has
    exactly the expected state output and payouts;
@@ -131,13 +197,13 @@ A browser page signs with the user's CIP-30 wallet. Whoever builds the transacti
 in the page's worker) chooses what the user signs, and wallets show transactions poorly. A malicious builder could add
 an output draining the wallet, a certificate delegating the user's stake, or a collateral return it controls.
 
-So the page **verifies every transaction before the wallet is asked to sign** (ADR-0015 I5). The verifier in
+So the page **verifies every transaction before the wallet is asked to sign**. The verifier in
 `@julclang/state-client` works from the contract description bundled in the page, never from values the builder
 sends. It checks, among other things:
 
 - the inputs are the wallet's own UTxOs and the target instance; the redeemer is exactly the call the page asked for,
   on the pinned script and thread token;
-- `ctx.caller` is a wallet key and `ctx.received` the payment;
+- the caller is a wallet key and `received` the payment;
 - the wallet's net outflow is at most the expected payment plus the fee;
 - no certificates, votes, proposals or donation; no withdrawals except JOUST's verifiers' (and a named governor's);
   no mint except the expected one;
@@ -156,11 +222,11 @@ engine's sha384 hashes, and the worker fetches the engine with Subresource Integ
 whose bytes differ, wherever it is served from. Even so, the engine is not trusted with the user's funds: its output
 goes through the verifier like a service's. See [Pages](/apps/pages/).
 
-## MerkleMaps: proofs are checked, mirrors are rebuilt
+## BigMaps: proofs are checked, mirrors are rebuilt
 
-A [MerkleMap](/contracts/merklemaps/) keeps only a 32-byte root in the state. Every read and write a call makes comes
-with a proof, and the shared map verifier checks each against the root on chain, so a wrong value or a forged proof
-fails the transaction.
+A [BigMap](/contracts/merklemaps/) (a MerkleMap) keeps only a 32-byte root in the state. Every read and write a call
+makes comes with a proof, and the shared map verifier checks each against the root on chain, so a wrong value or a
+forged proof fails the transaction.
 
 Off chain, the proofs come from a **mirror** of the map. Mirrors are untrusted too:
 
@@ -170,7 +236,7 @@ Off chain, the proofs come from a **mirror** of the map. Mirrors are untrusted t
   write's proof and each new root, and is accepted only if the final root equals the on-chain datum's. A history
   source that drops, alters or invents anything stops matching.
 
-See [MerkleMap mirrors](/apps/map-mirrors/).
+See [BigMap mirrors](/apps/map-mirrors/).
 
 ## What JOUST does not protect against
 
@@ -178,11 +244,14 @@ See [MerkleMap mirrors](/apps/map-mirrors/).
 
 - **Your rules.** If a method lets anyone withdraw, the validator enforces exactly that. Review who can call each
   method, especially those that pay out.
-- **Hostile `@Init` arguments.** Anyone can create an instance with any arguments (for example naming a victim as
+- **A miscompile.** A wrong lowering or compiler bug would produce a validator that then enforces the wrong rule
+  faithfully. The differential tests and the generated checks are the defence; read the generated code (Java, or Aiken
+  under the Aiken backend) of any contract that holds real value.
+- **Hostile creation arguments.** Anyone can create an instance with any arguments (for example naming a victim as
   an escrow's seller). Front ends should show who created an instance and with what arguments.
 - **Junk at the script address.** UTxOs sent there without a thread token can never be spent, by anyone.
-- **Parameterised clones.** Anyone can deploy your contract with other `@Params`. Pin the expected policy id.
-- **Governor scripts and admins.** `@AuthorizedBy` trusts the script's rules; a `@MigrateTo` field set by an admin
+- **Parameterised clones.** Anyone can deploy your contract with other params. Pin the expected policy id.
+- **Governor scripts and admins.** A script governor is trusted for its rules; a migration successor set by an admin
   trusts the admin.
 - **Foreign validators.** A non-JOUST script in the same transaction that ignores JOUST's tags can still be
   double-satisfied by a JOUST output.
@@ -192,18 +261,17 @@ See [MerkleMap mirrors](/apps/map-mirrors/).
 
 ## Reference
 
-- [ADR-0001](https://github.com/bloxbean/joust/blob/main/docs/adr/0001-option-a-single-utxo-state-machine.md) §4 (invariants), D16 (attack suite), §10 (limits)
-- [ADR-0013](https://github.com/bloxbean/joust/blob/main/docs/adr/0013-option-m-wallets-and-js.md) D2 and §9 (the page verifier)
-- [ADR-0015](https://github.com/bloxbean/joust/blob/main/docs/adr/0015-option-n-javascript-developer-experience.md) §5 (threat model), I5, §13.12 (mirrors)
 - Sources: [`Attacks.java`](https://github.com/bloxbean/joust/blob/main/julc-state-testkit/src/main/java/org/julclang/state/testkit/Attacks.java),
   [`verify.js`](https://github.com/bloxbean/joust/blob/main/js/state-client/src/verify.js),
   [`ValidatorGenerator.java`](https://github.com/bloxbean/joust/blob/main/julc-state-processor/src/main/java/org/julclang/state/processor/gen/ValidatorGenerator.java)
+- The threat models, the full list of checks and the Aiken parity rules:
+  [Architecture decisions](/project/architecture-decisions/)
 
 ## Next steps
 
 <CardGrid>
-<LinkCard title="Testing" href="/contracts/testing/" description="Run the harness and the attack suite." />
+<LinkCard title="Testing" href="/contracts/testing/" description="Run the offline ledger and the attack suite." />
 <LinkCard title="Wallets" href="/apps/wallets/" description="CIP-30 signing and the page verifier." />
 <LinkCard title="Authorization" href="/contracts/authorization/" description="Who may call each method." />
-<LinkCard title="Architecture decisions" href="/project/architecture-decisions/" description="The ADRs behind each invariant." />
+<LinkCard title="On-chain backends: JuLC and Aiken" href="/languages/aiken-backend/" description="What the Aiken backend changes, and what it does not." />
 </CardGrid>

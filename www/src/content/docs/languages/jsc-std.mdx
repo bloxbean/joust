@@ -19,15 +19,18 @@ module to import it from); a name imported from the wrong module is `JSC0702`; a
 `JSC0703`.
 
 <Aside type="note" title="A preview">
-`.jsc` is a preview ([ADR-0018](https://github.com/bloxbean/joust/blob/main/docs/adr/0018-jsc-2-immutable-contract-language.md)).
+`.jsc` is a preview: the same file may compile to a different script hash in a later JOUST, and an independent
+security review of how `.jsc` compiles to the validator is pending.
 </Aside>
 
 ## How a row is bound
 
 Each `std` function is a row of a binding table
-([`Std.java`](https://github.com/bloxbean/joust/blob/main/julc-state-dsl/src/main/java/org/julclang/state/dsl/v2/Std.java),
-ADR-0018 D8): a `.jsc` signature, a Java target, a conversion policy and a domain. The generated Java calls the target,
-so the same function runs on the JVM and, compiled by JuLC, on chain.
+([`Std.java`](https://github.com/bloxbean/joust/blob/main/julc-state-dsl/src/main/java/org/julclang/state/dsl/v2/Std.java)):
+a `.jsc` signature, a target, a conversion policy and a domain. The generated code calls the target, so the same
+function runs off chain (in your app) and on chain. The target is a JuLC standard library function or a JOUST adapter,
+which JuLC compiles. The [Aiken backend](/languages/aiken-backend/) has its own twin of each row
+([below](#under-the-aiken-backend)).
 
 | Policy | Meaning |
 |---|---|
@@ -39,7 +42,7 @@ so the same function runs on the JVM and, compiled by JuLC, on chain.
 **Domain:** the arguments a function accepts. Outside it the call fails, on the JVM before anything is submitted and on
 chain alike. **A time value as an argument:** whether a value that depends on `validFrom` or `validTo` may reach the
 function. Only functions that are total and whose cost does not depend on the window accept one
-([the time rule](/languages/jsc-reference/#time-d11)); passing a time value to any other is an error at the call
+([the time rule](/languages/jsc-reference/#time)); passing a time value to any other is an error at the call
 (`JSC0509`).
 
 A test (`JscV2BindingTest` in `julc-state-toolchain`) resolves every row's Java target with javac and compares it with
@@ -59,7 +62,12 @@ No import needed.
 | `asHash` | `asHash(Bytes): Hash` | The same, to a 28-byte script hash or policy id |
 | `range` | `range(a, b)` | The `Int`s from `a` up to `b`, exclusive; empty when `b <= a`. Only the receiver of `any`, `all`, `fold`, `filter` or `map`, or the list of a `for` loop: no list is built (`JSC1009`). A bound cannot be a time value (`JSC0516`) |
 | `Some` | `Some(x): Option<T>` | A present `Option`; `None` is the absent one. `Some(None)` is refused (`JSC0322`) |
-| `after`, `before` | `after(Int): Bool` | The whole validity window is after (before) the time. Only at the top of a `require`, alone or under `&&` or `\|\|` ([time](/languages/jsc-reference/#time-d11)). Also importable from `std/time` |
+| `after`, `before` | `after(Int): Bool` | The whole validity window is after (before) the time. Only at the top of a `require`, alone or under `&&` or `\|\|` ([time](/languages/jsc-reference/#time)). Also importable from `std/time` |
+| `keyCred`, `scriptCred` | `keyCred(Key): Credential`, `scriptCred(Hash): Credential` | A key's or a script's credential |
+| `wallet`, `script` | `wallet(Key): Address`, `wallet(Key, Key): Address` | The address paid to a key (`wallet`) or a script (`script(Hash)`), optionally with a staking key as the second argument (`JSC0325` for any other arity) |
+
+`Value.none()`, `Value.lovelace(n)`, `Value.asset(policy, name, n)`, `Map.empty()` and `BigMap.empty()` belong to
+their types: see the [reference](/languages/jsc-reference/#values-and-funds).
 
 ## The modules
 
@@ -156,10 +164,23 @@ structural equality of `==`.
 
 {/* std:end */}
 
+## Under the Aiken backend
+
+{/* unreleased: the Aiken backend */}
+<Aside type="note" title="In the next release">
+The Aiken backend is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet.
+</Aside>
+
+A contract built with the Aiken backend calls an Aiken twin of each function, in JOUST's Aiken support library, with
+the same signature, domain and failures. One function has no twin: `std/math`'s `expMod`. Aiken v1.1.23 has no
+builtin for it, and a loop would cost one step per exponent bit, so a contract that calls it is refused with `JSC1400`:
+build that contract with JuLC.
+
 ## Not bound
 
 - `keccak_256`, ECDSA and Schnorr signatures, RIPEMD-160: the JVM's crypto provider lacks them, and a function is
-  bound only when every runtime fails exactly where the ledger's builtin fails (ADR-0018 D8, F18).
+  bound only when every runtime fails exactly where the ledger's builtin fails.
 - `integerToByteString` and `writeBits`: their domains need checks `.jsc` does not have yet.
 - Functions over raw `PlutusData`, and JuLC's transaction libraries (`ContextsLib`, `OutputLib`): the processor owns
   the transaction checks.

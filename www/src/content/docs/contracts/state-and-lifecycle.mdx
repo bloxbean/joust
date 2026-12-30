@@ -1,13 +1,13 @@
 ---
 title: State and lifecycle
-description: The state record, @StateContract options, the @Init/@Action/@View/@Destroy method shapes, instance ids, datum size limits and maps kept canonical.
+description: A contract's state, its options, the init, action, destroy and view members, instance ids, datum size limits and maps kept canonical.
 ---
 
 import { Tabs, TabItem, Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
-A JOUST contract is a **state record** plus **pure static methods** that create, change, read and end it. This page
-covers that core: the `@StateContract` options, the four method kinds and their exact signatures, how an instance is
-identified, how big the state may grow, and how to keep maps and lists in the state so the chain and the JVM agree.
+A JOUST contract is a **state** plus **pure functions** that create, change, read and end it. This page covers that
+core: the contract's options, the four kinds of member and their rules, how an instance is identified, how big the
+state may grow, and how lists and maps in the state stay identical on chain and off chain.
 
 Every other feature (payments, authorisation, time, maps, objects) builds on what is here.
 
@@ -19,21 +19,65 @@ data called a **datum**. A script guards the UTxOs at its address; spending one 
 
 JOUST maps your contract onto that model:
 
-- An **instance** of your contract is one UTxO at the contract's script address. Its inline datum is your state
-  record, as is (no envelope), and it holds one **thread token** that names the instance.
-- `@Init` creates an instance: the transaction mints the thread token and creates the state UTxO.
-- `@Action` spends the state UTxO and creates the next one, with the new state.
-- `@Destroy` spends the state UTxO, burns the token and pays everything out. The instance is gone.
-- `@View` reads the current state. It runs only off chain and builds no transaction.
+- An **instance** of your contract is one UTxO at the contract's script address. Its inline datum is your state, as
+  is (no envelope), and it holds one **thread token** that names the instance.
+- `init` creates an instance: the transaction mints the thread token and creates the state UTxO.
+- An `action` spends the state UTxO and creates the next one, with the new state.
+- A `destroy` spends the state UTxO, burns the token and pays everything out. The instance is gone.
+- A `view` reads the current state. It runs only off chain and builds no transaction.
 
 ![An instance's life on chain: create, actions, destroy](../../../assets/diagrams/lifecycle.svg)
 
-The same method runs twice: on the JVM (or in the npm engine) to compute the next state and build the transaction,
-and on chain, where the generated validator re-runs it and checks that the output datum equals its result.
+The same code runs twice: off chain (in the npm engine, or on the JVM) to compute the next state and build the
+transaction, and on chain, where the generated validator runs it again and checks that the output datum equals its
+result.
 
 ## A complete contract
 
-<Tabs syncKey="lang">
+This is the counter that `npm create joust` writes for you.
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="js/create-joust/variants/jsc/contracts/app/Counter.jsc (the header comment left out)"
+jsc 1
+package app
+
+contract Counter(maxDatumBytes = 128) {
+  // The state, stored as the inline datum of the state UTxO.
+  state { count: Int, owner: Key }
+
+  // The deployer becomes the owner; the count starts at 0.
+  init() {
+    return { count: 0, owner: caller }
+  }
+
+  // Anyone can increment by a positive amount (it never reads caller: no signature needed, cheaper).
+  action increment(by: Int) {
+    require(by > 0, "increment must be positive")
+    return { ...state, count: count + by }
+  }
+
+  // Only the owner can reset.
+  action reset() only owner {
+    return { ...state, count: 0 }
+  }
+
+  // Only the owner can close the counter; the deposit goes back to them.
+  destroy close() only owner {
+    pay(owner, balance)
+  }
+
+  // A read-only view (off-chain, no transaction).
+  view count(): Int = count
+}
+```
+
+`state { … }` declares the state's fields, in order. `init` returns the first state, every field given; an action
+returns the next one, `{ ...state, … }` keeping the fields it does not change. Inside a method a bare field name
+(`count`, `owner`) reads the current state. See [.jsc](/languages/jsc/).
+
+</TabItem>
 <TabItem label="Java">
 
 ```java title="examples/counter/src/main/java/org/julclang/state/examples/counter/Counter.java"
@@ -78,78 +122,57 @@ public class Counter {
 }
 ```
 
-</TabItem>
-<TabItem label=".jsc">
-
-```jsc title="Counter.jsc"
-jsc 1
-package org.example.counter
-
-// A counter anyone can increment and only its owner can reset or close.
-contract Counter(maxDatumBytes = 128) {
-  state { count: Int, owner: Key }
-
-  init() {
-    return { count: 0, owner: caller }
-  }
-
-  action increment(by: Int) {
-    require(by > 0, "increment must be positive")
-    return { ...state, count: count + by }
-  }
-
-  action reset() only owner {
-    return { ...state, count: 0 }
-  }
-
-  destroy close() only owner {
-    pay(owner, balance)
-  }
-
-  view current(): Int = count
-}
-```
-
-`state { … }` declares the components of the generated `State` record, in order. `init` returns the first state,
-every field given; an action returns the next one, `{ ...state, … }` keeping the fields it does not change.
-`only owner` lowers to `@SignedBy("owner")`. See [.jsc](/languages/jsc/).
-
-</TabItem>
-<TabItem label="JavaScript">
-
-```js title="test/counter.test.js (from the create-joust template)"
-import { Counter } from '../build/joust/Counter.js';   // generated by joust-gen from the contract description
-
-const counter = new Counter(rt.options('app.Counter')); // or new Counter({ service, chain, deployment })
-const { instance } = await counter.deploy(wallet, {});   // @Init
-await instance.increment(wallet, { by: 5n });            // @Action
-await instance.increment(wallet, { by: 2n });
-(await instance.state()).count;                          // 7n
-await instance.close(wallet);                            // @Destroy
-await instance.state();                                  // null: the instance is gone
-```
-
-See [JavaScript clients](/apps/javascript-clients/) for `service`, `chain` and `deployment`.
+A Java contract is a `@StateContract` class: the state is a record, and each member is a `public static` method with
+an annotation (`@Init`, `@Action`, `@Destroy`, `@View`). The JOUST annotation processor generates `CounterValidator`
+(compiled to UPLC by JuLC) and `CounterClient` (the typed Java client) in the same package. A `.jsc` file is lowered
+to exactly such a class first, so the two forms behave alike.
 
 </TabItem>
 </Tabs>
 
-From this one file the JOUST annotation processor generates `CounterValidator` (compiled to UPLC by JuLC) and
-`CounterClient` (the typed Java client) in the same package.
+Calling it:
 
-## `@StateContract` options
+<Tabs syncKey="client">
+<TabItem label="JavaScript">
 
-`@StateContract` marks the class. The class must be top-level and public. JuLC treats
-`@StateContract` exactly like its own `@OnchainLibrary` (a fixed alias), so JuLC compiles the class for on-chain use
-without a second annotation.
+```js title="js/create-joust/template/test/devkit/counter.test.js (excerpt)"
+const counter = new Counter(rt.options('app.Counter'));   // generated by joust build from the contract
+const { instance } = await counter.deploy(wallet, {});      // init
+await instance.increment(wallet, { by: 5n });               // an action
+await instance.increment(wallet, { by: 2n });
+assert.equal((await instance.state()).count, 7n);
+await instance.close(wallet);                               // the destroy
+assert.equal(await instance.state(), null);                 // the instance is gone
+```
 
-| Element | Default | Meaning |
+See [JavaScript clients](/apps/javascript-clients/) for the runtime and its options.
+
+</TabItem>
+<TabItem label="Java">
+
+```java title="examples/counter/src/main/java/org/julclang/state/examples/counter/CounterApp.java (excerpt)"
+CounterClient counter = CounterClient.deploy(runtime, alice);   // @Init
+counter.increment(bob, BigInteger.valueOf(5));                  // an @Action
+counter.reset(alice);
+var closed = counter.close(alice);                              // the @Destroy
+```
+
+</TabItem>
+</Tabs>
+
+## Contract options
+
+Options follow the contract's name in `.jsc` (`contract Counter(maxDatumBytes = 128)`) and are elements of
+`@StateContract` in Java (`@StateContract(maxDatumBytes = 128)`). Values are integer literals; `.jsc` also accepts
+`ada` (`minAda = 3 ada`).
+
+| Option | Default | Meaning |
 |---|---|---|
 | `maxDatumBytes` | `512` | Largest serialised state the validator accepts, between 16 and 8192. A transition whose result is larger is rejected, so no call can grow the state UTxO beyond what `minAda` covers. |
-| `minAda` | `0` (derived) | Lovelace locked in the state UTxO as its min-ADA deposit, on top of the contract's funds. `0` derives it: `4310 × (160 + 200 + maxDatumBytes + 80 × assetSlots)`, rounded up to 0.1 ADA. An explicit value below that is a compile error. |
-| `maxValidityMs` | `3_600_000` (1 h) | Widest validity interval, in POSIX milliseconds, that a call reading `Ctx` may use. At least 60,000. See [Time](/contracts/time/). |
-| `assetSlots` | `-1` | Native assets a state UTxO may hold, for the deposit (about 80 bytes each). `-1` means 4 for contracts that handle native assets, 0 otherwise. Between 0 and 64. See [native assets](/contracts/assets-mints-sends/). |
-| `stakeSelf` | `false` | Stake the state UTxOs to the contract's own script. Needs `@Withdraw` and `@Certify` handlers. See [staking](/contracts/staking-and-governance/). |
+| `minAda` | derived | Lovelace locked in the state UTxO as its min-ADA deposit, on top of the contract's funds. Left out (or `0` in Java), it is derived: `4310 × (160 + 200 + maxDatumBytes + 80 × assetSlots)`, rounded up to 0.1 ADA. An explicit value below that is a compile error. |
+| `maxValidityMs` | `3600000` (1 h) | Widest validity interval, in POSIX milliseconds, that a call reading the transaction may use. At least 60,000. See [Time](/contracts/time/). |
+| `assetSlots` | 4 for contracts that handle native assets, else 0 | Native assets a state UTxO may hold, for the deposit (about 80 bytes each). Between 0 and 64 (`-1`, Java's default, means "derive it"). See [native assets](/contracts/assets-mints-sends/). |
+| `stakeSelf` | off | Stake the state UTxOs to the contract's own script. In `.jsc` a flag without a value (`contract StakedVault(stakeSelf)`); in Java `stakeSelf = true`. Needs a `withdraw` and a `certify` handler. See [staking](/contracts/staking-and-governance/). |
 
 Derived deposits for lovelace-only contracts (`assetSlots` 0), as the generated clients record them:
 
@@ -161,20 +184,39 @@ Derived deposits for lovelace-only contracts (`assetSlots` 0), as the generated 
 | 640 | 4,400,000 (4.4 ADA) | treasury |
 | 1024 | 6,000,000 (6.0 ADA) | crowdfund |
 
-The deposit stays in the state UTxO for the instance's whole life. Actions cannot spend it; a `@Destroy` pays it out.
+The deposit stays in the state UTxO for the instance's whole life. Actions cannot spend it; a destroy pays it out.
 
-## The state record
+## The state
 
-The state type is defined by the return type of the `@Init` method. It must be a record. Its components can be any
-type JuLC can encode as Plutus data:
+The state is the contract's data. In `.jsc` it is the `state { … }` block (exactly one per contract, at least one
+field); in Java it is the record the `@Init` method returns. Its fields can be any type with a fixed on-chain
+encoding:
 
-- `BigInteger`, `byte[]` and `boolean`;
-- records and sealed interfaces declared in the contract;
-- `JulcList<T>`, `JulcMap<K, V>` and `Optional<T>`;
-- `MerkleMap` for unbounded maps (top-level components only; see [MerkleMaps](/contracts/merklemaps/)).
+| `.jsc` | Java | Notes |
+|---|---|---|
+| `Int` | `BigInteger` | unbounded on both sides |
+| `Bool` | `boolean` | |
+| `Bytes`, `Key`, `Hash` | `byte[]` | a `Key` (a key hash) and a `Hash` (a script hash or policy id) are 28 bytes |
+| `List<T>` | `JulcList<T>` | |
+| `Option<T>` | `Optional<T>` | |
+| `Map<K, V>` | `JulcMap<K, V>` | an inline map, kept in canonical key order (below) |
+| `type R = { … }`, `enum E { … }` | a record, a sealed interface | declared in the contract |
+| `Value`, `Address`, `Credential` | the ledger's types | see [native assets](/contracts/assets-mints-sends/) |
+| `BigMap<K, Int>`, `BigMap<K, Bytes>` | `MerkleMap` | unbounded maps, top-level fields only; see [BigMaps](/contracts/merklemaps/) |
 
-The datum on chain is the record itself, readable with the contract's CIP-57 schema. Framework data (the instance
-id, the deposit) comes from the UTxO (its token name and value), not from the datum.
+The datum on chain is the state itself, readable with the contract's CIP-57 schema, and a `.jsc` contract and a Java
+contract with the same state encode it identically. Framework data (the instance id, the deposit) comes from the UTxO
+(its token name and value), not from the datum.
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+`.jsc` has no fixed-width numbers, no `null` and no mutable values: a name is bound once with `const`, and `==`
+compares by value everywhere. So the code computes the same result on the JVM, in the engine and on chain without any
+rule for you to remember. The [.jsc guide](/languages/jsc/) lists what the language refuses and why.
+
+</TabItem>
+<TabItem label="Java">
 
 <Aside type="caution" title="The JuLC subset">
 
@@ -186,7 +228,30 @@ never `==` or `.equals`. See [Java](/languages/java/).
 
 </Aside>
 
-## Method kinds and signatures
+</TabItem>
+</Tabs>
+
+## Members and their rules
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+| Member | Form | Rules |
+|---|---|---|
+| `init` | `init(params) [payable] { … }` | Exactly one, without a name. Returns the first state, every field given. Cannot pay. |
+| `action` | `action name(params) modifiers { … }` | Returns the next state, or `state` when nothing changes. |
+| `destroy` | `destroy name(params) modifiers { … }` | Returns nothing. Must pay out what the instance holds (`pay(owner, balance)`). A contract may have several (escrow has `release` and `refund`). Cannot be `payable`. |
+| `view` | `view name(params): T = expr`, or a block | A value computed off chain. Reads no transaction built-in (`caller`, `received`, …) and cannot pay. |
+
+A method reads the transaction (`caller`, `received`, `balance`, `validFrom`, `validTo`) only when it names them, and
+only then does the call need a signature and a validity interval: the counter's `increment` reads none, so anyone can
+call it cheaply. Effects (`pay`, `send`, `emit`, …) are statements in the body; the generated code collects them, in
+source order, into what the method returns. Method names are unique, and members may come in any order.
+
+The full grammar and every diagnostic are in the [.jsc reference](/languages/jsc-reference/).
+
+</TabItem>
+<TabItem label="Java">
 
 `S` is the state type. Arguments are any encodable types (as above). `Ctx` is optional, and when present it is the
 last parameter (or the last before `Funds`). Every method is `public static` and not generic, and names are unique
@@ -196,16 +261,14 @@ among the annotated methods (no overloading).
 |---|---|---|
 | `@Init` | `public static S name(args… [, Ctx])` | Exactly one per contract. Its return type is the state type. Parameter names `seed`, `ctx` and `instance` are reserved. |
 | `@Action` | `public static S name(S s, args… [, Ctx])` or `public static R name(S s, args… [, Ctx])` | `R` is a result record (below) with a `state` component. |
-| `@Destroy` | `public static JulcList<Payout> name(S s, args…, Ctx ctx)` | `Ctx` is required: it must pay out `ctx.balance()`. May also return a result record without `state`. A contract may have several (escrow has `release` and `refund`). |
+| `@Destroy` | `public static JulcList<Payout> name(S s, args…, Ctx ctx)` | `Ctx` is required: it must pay out `ctx.balance()`. May also return a result record without `state`. A contract may have several. |
 | `@View` | `public static T name(S s, args…)` | No `Ctx`. Runs only off chain; becomes a client getter. Must return a value. |
 
 A method that takes deploy-time parameters declares the `@Params` record right after the state (first in `@Init`);
 see [Params, invariants and events](/contracts/params-invariants-events/).
 
-### Result records
-
-JuLC rejects generic records, so there is no `Result<S>`. A method that returns more than the next state declares
-its own record, and the processor recognises it **by its component names**:
+**Result records.** JuLC rejects generic records, so there is no `Result<S>`. A method that returns more than the next
+state declares its own record, and the processor recognises it **by its component names**:
 
 ```java title="examples/vault/src/main/java/org/julclang/state/examples/vault/Vault.java"
 /** An action that pays out returns the next state and its payouts. */
@@ -223,21 +286,25 @@ public record Result(State state, JulcList<Payout> payouts) {}
 | `events` | `JulcList<E>` | authenticated events ([events](/contracts/params-invariants-events/)) |
 
 Any other component name is a compile error. A destroy's record needs at least one of `payouts`, `sends`, `mint`
-or `deposits`.
+or `deposits`. (`.jsc` generates these records for you from the effects in the body.)
+
+</TabItem>
+</Tabs>
 
 ### Names
 
-Each action or destroy becomes a redeemer variant named after the method, capitalised (`increment` →
-`Increment`). The processor reports a compile error when a method or parameter name clashes with something it
-generates: the client's members (`deploy`, `at`, `contract`, `state`, `instance`, `instanceId`, `lovelace`,
-`fullValue`, `params`, `policyIdFor`, …), the parameter names `ctx` and `maps`, or the generated types.
+Each action or destroy becomes a redeemer variant named after the method, capitalised (`increment` → `Increment`).
+Names that clash with what JOUST generates are compile errors: the client's members (`deploy`, `at`, `state`,
+`instance`, …), the parameter names `ctx` and `maps`, and the generated types. In `.jsc`, a method's parameters and
+`const`s may also not take a state field's name or a built-in's (`caller`, `balance`, …), so `goal` always means the
+state's `goal`; an `init`'s parameters may share the names of the fields it creates (`init(goal: Int)` then
+`{ goal }`).
 
 ## Instances and their ids
 
-There is **one script per contract type**, not one per instance. The validator is a JuLC `@MultiValidator` with a
-MINT and a SPEND side, and its hash is at once the policy id of the thread tokens and the payment credential of the
-address. All instances of a contract live at that one **enterprise** script address (no stake credential, unless
-`stakeSelf`).
+There is **one script per contract type**, not one per instance. The validator has a MINT and a SPEND side, and its
+hash is at once the policy id of the thread tokens and the payment credential of the address. All instances of a
+contract live at that one **enterprise** script address (no stake credential, unless `stakeSelf`).
 
 An instance is named by its thread token:
 
@@ -248,7 +315,18 @@ instanceId = blake2b_256(seedTxId ‖ seedIndex as 2 bytes)
 The **seed** is any UTxO the deployer spends in the creating transaction. Each UTxO can be spent once, so each seed
 gives one instance, forever. The id is 32 bytes, shown as hex.
 
-<Tabs syncKey="lang">
+<Tabs syncKey="client">
+<TabItem label="JavaScript">
+
+```js
+const { instance, txHash } = await vault.deploy(wallet, { unlockAt }, { lovelace: 10_000_000n });
+const id = instance.id;                          // hex thread-token name
+
+const again = vault.at(id);                      // reconnect later, from anywhere
+const { state, lovelace } = await again.read();  // null once destroyed
+```
+
+</TabItem>
 <TabItem label="Java">
 
 ```java
@@ -256,20 +334,9 @@ var vault = VaultClient.deploy(runtime, alice, BigInteger.valueOf(unlockAt), ADA
 String id = vault.instanceId();                 // 64 hex characters
 
 var again = VaultClient.at(runtime, id);        // reconnect later, from anywhere
-BigInteger total = again.total();               // a @View: no transaction
+BigInteger total = again.total();               // a view: no transaction
 Vault.State s = again.state();                  // the decoded datum
 BigInteger held = again.lovelace();             // what the UTxO holds, deposit included
-```
-
-</TabItem>
-<TabItem label="JavaScript">
-
-```js
-const { instance, txHash } = await vault.deploy(wallet, { unlockAt }, { lovelace: 10_000_000n });
-const id = instance.id;                          // hex thread-token name
-
-const again = vault.at(id);
-const { state, lovelace } = await again.read();  // null once destroyed
 ```
 
 </TabItem>
@@ -279,17 +346,17 @@ const { state, lovelace } = await again.read();  // null once destroyed
 
 Ids are unique per policy only: one seed can create one instance of each contract type in the same transaction. A
 dApp that trusts an instance must check both the policy id (the contract) and the instance id. Anyone can also create
-an instance of your contract with any `@Init` arguments (for example naming a victim as the seller of an escrow), so a
+an instance of your contract with any `init` arguments (for example naming a victim as the seller of an escrow), so a
 front end should show who created an instance and with what arguments.
 
 </Aside>
 
-A contract without a `@Destroy` compiles with a warning: an instance can never end, so its deposit is locked forever.
+A contract without a destroy compiles with a warning: an instance can never end, so its deposit is locked forever.
 
 ## Datum size and capacity
 
 `maxDatumBytes` bounds the serialised state. The validator checks it on every state it accepts as an output: the
-initial state and every action's result. The runtime checks it first and refuses the call with a `RequireException` of this form:
+initial state and every action's result. The runtime checks it first and refuses the call with a message of this form:
 
 ```text
 <Contract>.<method>: the new state is <n> bytes, over <Contract>'s maxDatumBytes (<max>)
@@ -300,29 +367,68 @@ what that deposit covers, the next state UTxO would be below the ledger's minimu
 
 The cap creates a capacity limit. An action anyone can call that grows a collection lets anyone fill it: about 13
 entries of `key hash → amount` fit in the default 512 bytes. Size `maxDatumBytes` for your use, and add an economic
-floor. Crowdfund sets `maxDatumBytes = 1024` and a minimum contribution of at least 2 ADA; its harness test fills the
-campaign (27 backers with 2 ADA each) and checks that a refund still succeeds at capacity. Make sure the paths that
+floor. Crowdfund sets `maxDatumBytes = 1024` (about 20 backers) and a minimum contribution of at least 2 ADA; its
+harness test fills the campaign to capacity and checks that a refund still succeeds there. Make sure the paths that
 **shrink** the state (refunds, claims, destroys) always remain possible.
 
-For maps without a practical bound, use a [MerkleMap](/contracts/merklemaps/): only a 32-byte root lives in the datum.
+For maps without a practical bound, use a [BigMap](/contracts/merklemaps/): only a 32-byte root lives in the datum.
 
 ## Lists and maps in the state
 
-`JulcList` and `JulcMap` are JuLC's immutable collections. They work in the state, with a few rules that come from
-how they behave on chain.
+Lists and inline maps work in the state, with rules that come from how the chain stores them.
 
-### `JulcList`
+**Lists.** The treasury keeps its council as a list of key hashes. Order is part of the data: two lists with the same
+elements in a different order are different states.
 
-The treasury keeps its council as a list of key hashes:
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Treasury.jsc (excerpt)"
+  state { council: List<Key>, quorum: Int, frozen: Bool }
+```
+
+Build lists with literals (`[a, b]`, `[x, ...rest]`) and change them with `filter`, `map`, `concat` and the other
+[list members](/languages/jsc/).
+
+</TabItem>
+<TabItem label="Java">
 
 ```java title="examples/treasury/src/main/java/org/julclang/state/examples/treasury/Treasury.java"
 public record State(JulcList<byte[]> council, BigInteger quorum, boolean frozen) {}
 ```
 
-Build lists with `JulcList.empty()` and `prepend`, and iterate with `for (var x : list)`. Order is part of the data:
-two lists with the same elements in a different order are different states.
+Build lists with `JulcList.empty()` and `prepend`, and iterate with `for (var x : list)`.
 
-### `JulcMap` and `SortedMaps`
+</TabItem>
+</Tabs>
+
+**Maps.** cardano-client-lib writes inline datums in **canonical CBOR**, which sorts map keys (shorter key first, then
+byte-wise). If a state map is not in that order, the datum written on chain differs from the state the validator
+recomputes, and the call fails on chain. So a state map must always be in canonical order.
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+A `.jsc` `Map<K, V>` is always canonical: `m.set(k, v)` and `m.delete(k)` return new maps in canonical key order, on
+every side, and a map that arrives as an argument is checked to be canonical before your code sees it. Keys are
+`Bytes`, `Key` or `Hash`, at most 64 bytes. The crowdfund keeps its backers in one:
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Crowdfund.jsc (excerpt)"
+contract Crowdfund(maxDatumBytes = 1024) {
+  state { creator: Key, goal: Int, deadline: Int, minContribution: Int, raised: Int, backers: Map<Key, Int> }
+
+  action contribute() payable {
+    require(before(deadline), "the campaign has ended")
+    require(received >= minContribution, "below the minimum contribution")
+    const prior = backers.get(caller) ?? 0
+    return { ...state, raised: raised + received, backers: backers.set(caller, prior + received) }
+  }
+```
+
+`m.get(k)` is an `Option` (`?? 0` gives the default), so a missing key never aborts a call.
+
+</TabItem>
+<TabItem label="Java">
 
 A `JulcMap` is an ordered association list:
 
@@ -331,10 +437,7 @@ A `JulcMap` is an ordered association list:
 - `get` aborts on chain when the key is missing: check `containsKey` first.
 - `getOrDefault` has no on-chain form.
 
-There is one more trap. cardano-client-lib writes inline datums in **canonical CBOR**, which sorts map keys (shorter
-key first, then byte-wise). If a state map is not already in that order, the datum written on chain differs from the
-state the validator recomputes, and the call fails on chain. So keep state maps in canonical order. For the common
-`JulcMap<byte[], BigInteger>`, `SortedMaps` does it on the JVM and on chain alike:
+For the common `JulcMap<byte[], BigInteger>`, `SortedMaps` keeps canonical order on the JVM and on chain alike:
 
 | Method | Does |
 |---|---|
@@ -355,7 +458,9 @@ public static State contribute(State s, Ctx ctx) {
 }
 ```
 
-The runtime refuses to submit a state whose maps are out of order, before anything reaches the chain:
+`SortedMaps` covers `byte[]` keys and `BigInteger` values. For other maps in the state, insert in canonical key order
+yourself, or use a MerkleMap. The runtime refuses to submit a state whose maps are out of order, before anything
+reaches the chain:
 
 ```text
 Crowdfund.contribute: the new Crowdfund state contains a map whose keys are not in canonical order, so the datum
@@ -363,25 +468,20 @@ written on chain would differ from the one the validator recomputes. Keep state 
 org.julclang.state.api.SortedMaps
 ```
 
-<Aside type="tip">
-
-`SortedMaps` covers `byte[]` keys and `BigInteger` values. For other maps in the state, insert in canonical key order
-yourself, or use a MerkleMap. In `.jsc`, a `Map<K, V>` is an inline map that the generated code keeps canonical, and a `BigMap<K, V>`
-is a MerkleMap.
-
-</Aside>
+</TabItem>
+</Tabs>
 
 ## What the generated validator checks
 
-The validator wraps your methods with the invariants of [ADR-0001](https://github.com/bloxbean/joust/blob/main/docs/adr/0001-option-a-single-utxo-state-machine.md) §4. For the lifecycle:
+The validator wraps your code with a fixed set of checks. For the lifecycle:
 
 **Create (MINT):**
 - the seed named in the redeemer is spent by the transaction;
 - exactly one token is minted under the policy, named `blake2b_256(seed)`, with quantity 1, and nothing else;
 - exactly one output carries it, at the contract's enterprise script address, with no reference script;
-- its inline datum equals `init(args, ctx)` and fits `maxDatumBytes`;
+- its inline datum equals what `init` returns for these arguments and fits `maxDatumBytes`;
 - its value is exactly the deposit plus what the caller paid in, plus the token;
-- `Ctx` matches the transaction, with `balance` 0.
+- the transaction facts the method read (caller, payment, window) match the transaction, with `balance` 0.
 
 **Action (SPEND):**
 - the spent UTxO holds exactly one thread token of the policy (UTxOs without one are junk and can never be spent);
@@ -395,28 +495,32 @@ The validator wraps your methods with the invariants of [ADR-0001](https://githu
 - the payouts add up to **everything** the UTxO holds, deposit included;
 - the burn redeemer only burns.
 
-The checks for `Ctx`, payouts, authorisation and time are on their own pages. [Security model](/contracts/security-model/)
-lists them all.
+The checks for the transaction facts, payouts, authorisation and time are on their own pages.
+[Security model](/contracts/security-model/) lists them all.
 
 ## Pitfalls
 
-- **Forgetting `Ctx` in a destroy.** It is a compile error: a destroy must pay out `ctx.balance()`.
+- **A destroy that does not pay everything.** A destroy must pay out `balance`, the deposit included, or every call
+  is rejected. In `.jsc` a destroy that never pays does not compile, and one that never reads `balance` warns; in Java
+  a destroy without `Ctx` is a compile error.
 - **Growing the state without a floor.** Anyone-callable growth plus `maxDatumBytes` is a griefing vector. Add a
   minimum amount or a signer.
-- **Map order.** A `JulcMap` built with plain `insert` fails on chain as soon as keys arrive out of order. Use
-  `SortedMaps`.
-- **Comparing bytes.** `a == b` and `a.equals(b)` compare references on the JVM and bytes on chain. Use
-  `ByteStringLib.equals(a, b)`.
-- **Reading `count` from a view in a transaction.** Views never run on chain. A method that needs a value computes it
-  from the state itself.
+- **Reading a view in a transaction.** Views never run on chain. A method that needs a value computes it from the
+  state itself (in `.jsc`, a `fn` both can call).
+- **Java only: map order.** A `JulcMap` built with plain `insert` fails on chain as soon as keys arrive out of order.
+  Use `SortedMaps`.
+- **Java only: comparing bytes.** `a == b` and `a.equals(b)` compare references on the JVM and bytes on chain. Use
+  `ByteStringLib.equals(a, b)`. (`.jsc`'s `==` is always by value.)
 
 ## Reference
 
-- [Annotations](/reference/annotations/) and [State API](/reference/state-api/)
+- [.jsc reference](/languages/jsc-reference/): contract options, types, members and their diagnostics
+- Java: [Annotations](/reference/annotations/) and [State API](/reference/state-api/)
 - Sources: [`StateContract.java`](https://github.com/bloxbean/joust/blob/main/julc-state-api/src/main/java/org/julclang/state/api/StateContract.java),
   [`SortedMaps.java`](https://github.com/bloxbean/joust/blob/main/julc-state-api/src/main/java/org/julclang/state/api/SortedMaps.java),
   [`ContractReader.java`](https://github.com/bloxbean/joust/blob/main/julc-state-processor/src/main/java/org/julclang/state/processor/ContractReader.java) (every rule the processor enforces)
-- ADR-0001: D1 (annotations), D2 (method shapes), D6 (the datum), D8 (instance identity), §10 (capacity), §15 F13 (canonical maps)
+- The design behind the single-UTxO state machine, the datum, instance identity and capacity:
+  [Architecture decisions](/project/architecture-decisions/)
 
 ## Next steps
 
@@ -424,5 +528,5 @@ lists them all.
 <LinkCard title="Ctx, funds and payouts" href="/contracts/ctx-and-funds/" description="Receive lovelace, pay it out, and close an instance." />
 <LinkCard title="Authorization" href="/contracts/authorization/" description="Decide who may call each method." />
 <LinkCard title="Vault tutorial" href="/tutorials/vault/" description="A contract that holds funds, end to end." />
-<LinkCard title="MerkleMaps" href="/contracts/merklemaps/" description="Maps with any number of entries." />
+<LinkCard title="BigMaps (MerkleMaps)" href="/contracts/merklemaps/" description="Maps with any number of entries." />
 </CardGrid>

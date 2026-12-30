@@ -1,27 +1,80 @@
 ---
 title: Staking and governance
-description: Stake a contract's funds to its own script and govern rewards, certificates, DRep votes and proposals with @Withdraw, @Certify, @Votes and @Propose.
+description: Stake a contract's funds to its own script and govern rewards, certificates, DRep votes and proposals with withdraw, certify, vote and propose handlers.
 ---
 
 import { Tabs, TabItem, Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
 A Plutus V3 script can run for six *purposes*: minting, spending, rewarding (withdrawals), certifying (stake and DRep
 certificates), voting and proposing. Every JOUST contract uses the first two. This page covers the other four, and
-`stakeSelf`, which lets the funds a contract locks earn staking rewards (ADR-0010).
+`stakeSelf`, which lets the funds a contract locks earn staking rewards.
 
 By default a state UTxO sits at an *enterprise address*: a payment credential with no stake part, so the ADA it holds
-earns nothing and carries no delegation. With `@StateContract(stakeSelf = true)`, state and object UTxOs sit at a
-*base address* whose stake credential is the contract's own script, and four handlers decide what happens to that
-credential.
+earns nothing and carries no delegation. With `stakeSelf` (a contract option in `.jsc`,
+`@StateContract(stakeSelf = true)` in Java), state and object UTxOs sit at a *base address* whose stake credential is
+the contract's own script, and four handlers decide what happens to that credential.
 
-| Handler | Purpose | Shape | Decides |
+| `.jsc` | Java | Purpose | Decides |
 |---|---|---|---|
-| `@Withdraw` | Rewarding | `(Params cfg, BigInteger amount, args... [, Ctx])` returns `JulcList<Send>` | Where withdrawn rewards go |
-| `@Certify` | Certifying | `(Params cfg, TxCert cert)` returns `boolean` | Which certificates of the credential are allowed |
-| `@Votes` | Voting | `(Params cfg, Voter voter, GovernanceActionId action, Vote vote)` returns `boolean` | How the script votes as a DRep |
-| `@Propose` | Proposing | `(Params cfg, ProposalProcedure p)` returns `boolean` | Whether a proposal complies (a constitution guardrail) |
+| `withdraw f(amount: Int, …)` | `@Withdraw` | Rewarding | Where withdrawn rewards go (its sends) |
+| `certify f(cert: TxCert) = …` | `@Certify` | Certifying | Which certificates of the credential are allowed |
+| `vote f(voter: Voter, action: GovernanceActionId, choice: Vote) = …` | `@Votes` | Voting | How the script votes as a DRep |
+| `propose f(p: ProposalProcedure) = …` | `@Propose` | Proposing | Whether a proposal complies (a constitution guardrail) |
 
 ## A staked vault
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/StakedVault.jsc"
+import { isRegistration, delegatesOnlyTo, isDRepLifecycle } from "std/certs"
+
+contract StakedVault(stakeSelf) {
+  params { council: List<Key>, quorum: Int, pool: Bytes, payee: Key, cap: Int }
+  state { deposits: Int }
+
+  init() payable {
+    return { deposits: received }
+  }
+
+  action deposit() payable {
+    require(received > 0, "deposit some ADA")
+    return { deposits: deposits + received }
+  }
+
+  destroy close() quorum params.council params.quorum {
+    pay(params.payee, balance)
+  }
+
+  // Rewards go only to the payee.
+  withdraw collect(amount: Int) quorum params.council params.quorum {
+    if amount > 0 {
+      send(wallet(params.payee), Value.lovelace(amount))
+    }
+  }
+
+  // Registration, and delegation of stake only (no vote delegation) to the pool in the params; nothing else.
+  certify certificate(cert: TxCert) quorum params.council params.quorum =
+    isRegistration(cert) || delegatesOnlyTo(cert, params.pool) || isDRepLifecycle(cert)
+
+  // The council votes as the script DRep: a quorum signing is the decision.
+  vote vote(voter: Voter, action: GovernanceActionId, choice: Vote) quorum params.council params.quorum = true
+
+  // Guardrail: no treasury withdrawal above the cap in total.
+  propose proposal(p: ProposalProcedure) = match p.governanceAction {
+    TreasuryWithdrawals { withdrawals } => withdrawals.values.sum() <= params.cap,
+    _ => true
+  }
+}
+```
+
+The purposes' data (`TxCert`, `Voter`, `Vote`, `GovernanceActionId`, `ProposalProcedure`, `GovernanceAction`) is the
+ledger's, read by a field or an exhaustive `match`; it is never stored, passed by a caller, encoded or compared
+(`JSC1320` to `JSC1325`). A withdraw handler's sends are `Value.lovelace(n)` written as such (`JSC1340`). A handler
+reads no `funds` (`JSC1315`).
+
+</TabItem>
+<TabItem label="Java">
 
 ```java title="examples/staking/src/main/java/org/julclang/state/examples/staking/StakedVault.java"
 @StateContract(stakeSelf = true)
@@ -78,22 +131,33 @@ public class StakedVault {
 }
 ```
 
-The council is a list of key hashes in the params; [`@Quorum`](/contracts/authorization/) requires `quorum` of them to
+| Handler | Shape |
+|---|---|
+| `@Withdraw` | `(Params cfg, BigInteger amount, args... [, Ctx])` returns `JulcList<Send>` |
+| `@Certify` | `(Params cfg, TxCert cert)` returns `boolean` |
+| `@Votes` | `(Params cfg, Voter voter, GovernanceActionId action, Vote vote)` returns `boolean` |
+| `@Propose` | `(Params cfg, ProposalProcedure p)` returns `boolean` |
+
+</TabItem>
+</Tabs>
+
+The council is a list of key hashes in the params; a [quorum](/contracts/authorization/) requires `quorum` of them to
 sign. The staking tutorial runs it: [Staked vault and governance](/tutorials/staked-vault/).
 
 ## Handlers are governed by params
 
 These purposes spend no input of the contract, so a handler sees no instance state. It sees the deploy-time
-[`@Params`](/contracts/params-invariants-events/), which must be its first parameter. Every instance of a deployment
-shares one reward account, governed by rules fixed at deploy.
+[params](/contracts/params-invariants-events/) (in Java, its first parameter). Every instance of a deployment shares
+one reward account, governed by rules fixed at deploy.
 
-- `@Withdraw`, `@Certify` and `@Votes` **must** carry `@Quorum` or `@AuthorizedBy`, naming `params.*` fields. An open
-  handler would let anyone drain the rewards, redelegate the stake or cast the script's votes; the processor refuses
-  it. `@Propose` is a predicate and needs none.
-- At most one handler per purpose; a handler cannot also be `@Init`, `@Action`, `@View` or an owned method.
+- Withdraw, certify and vote handlers **must** carry `quorum params.k params.t` or `authorized params.g`
+  (`@Quorum` or `@AuthorizedBy` naming `params.*` fields in Java; `JSC1312`, `JSC1313`). An open handler would let
+  anyone drain the rewards, redelegate the stake or cast the script's votes; the build refuses it. A propose handler is
+  a predicate and needs none.
+- At most one handler per purpose.
 - A purpose without a handler fails. So no certificate can touch the script's credential, and no vote can be cast,
   unless a handler allows it.
-- `stakeSelf = true` requires both `@Withdraw` and `@Certify`, or the rewards and the credential would be
+- `stakeSelf` requires both a withdraw and a certify handler, or the rewards and the credential would be
   unreachable.
 
 <Aside type="note" title="One reward account, shared">
@@ -102,61 +166,86 @@ multi-owner contract. Per-instance rewards would need one stake credential per i
 give.
 </Aside>
 
-## `@Withdraw`: rewards
+## Withdrawals: rewards
 
 The ledger only allows withdrawing a reward account's whole balance. The generated validator:
 - requires `amount` to equal the transaction's withdrawal from the script's credential;
-- requires the sends your method returns to total exactly `amount`;
+- requires the sends your handler makes to total exactly `amount`;
 - claims each send in the shared [output registry](/contracts/assets-mints-sends/#the-output-verifier) by
-  `RewardRef(own)` (a reference no real input can have), so no other payout or send can count the same output (I37).
+  `RewardRef(own)` (a reference no real input can have), so no other payout or send can count the same output.
 
-The redeemer starts with an integer marker, so it can never be read as an `Approvals` list. Inside a withdrawal,
-`Ctx.caller` must sign, the validity bounds are checked, `ctx.balance()` is the amount and `ctx.received()` is 0. Make
-the sends depend only on the params and the amount: the reward account can also receive proposal deposit refunds and
-treasury withdrawals.
+The redeemer starts with an integer marker, so it can never be read as an `Approvals` list. Inside a withdrawal the
+caller must sign, the validity bounds are checked, `balance` is the amount and `received` is 0. Make the sends depend
+only on the params and the amount: the reward account can also receive proposal deposit refunds and treasury
+withdrawals.
 
-## `@Certify`: certificates
+## Certificates
 
-Before your method runs, the generated code requires that the certificate is for the script's own credential and is
+Before your handler runs, the generated code requires that the certificate is for the script's own credential and is
 one of: stake registration (with or without a deposit), stake delegation, registration with delegation, DRep
 registration, DRep update. Unregistration (stake or DRep), committee and pool certificates are refused outright: an
 unregistration refund would enter the transaction with no destination the script could pin.
 
-Your method then decides, with the exact helpers in
-[`Certs`](https://github.com/bloxbean/joust/blob/main/julc-state-api/src/main/java/org/julclang/state/api/Certs.java):
+Your handler then decides, with the exact tests in `std/certs` (`.jsc`) or
+[`Certs`](https://github.com/bloxbean/joust/blob/main/julc-state-api/src/main/java/org/julclang/state/api/Certs.java)
+(Java):
 
-| Helper | True for |
-|---|---|
-| `Certs.isRegistration(cert)` | A stake registration |
-| `Certs.delegatesOnlyTo(cert, pool)` | A stake delegation (alone or with registration) to exactly `pool`, with no vote delegation |
-| `Certs.delegatesVoteTo(cert, drep)` | A vote delegation (alone or with registration) to exactly `drep`, with no stake delegation |
-| `Certs.isDRepLifecycle(cert)` | A DRep registration or update of the own credential |
+| `.jsc` (`std/certs`) | Java | True for |
+|---|---|---|
+| `isRegistration(cert)` | `Certs.isRegistration(cert)` | A stake registration |
+| `delegatesOnlyTo(cert, pool)` | `Certs.delegatesOnlyTo(cert, pool)` | A stake delegation (alone or with registration) to exactly `pool`, with no vote delegation |
+| a `match` over the delegatee | `Certs.delegatesVoteTo(cert, drep)` | A vote delegation (alone or with registration) to exactly `drep`, with no stake delegation |
+| `isDRepLifecycle(cert)` | `Certs.isDRepLifecycle(cert)` | A DRep registration or update of the own credential |
 
 Prefer these to matching certificate variants yourself: a delegation that also moves the vote is easy to miss.
 
-## `@Votes`: the script as a DRep
+## Votes: the script as a DRep
 
-The contract can register as a DRep (through `@Certify` with `isDRepLifecycle`) and vote. The generated code takes
-exactly this script's entry among the transaction's votes, fails if there is none, and calls your method for every
-`(action id, vote)` pair: each must be allowed. The method sees the governance action's id, not its content, so the
-decision is usually the quorum's signatures, as above.
+The contract can register as a DRep (through its certify handler, with `isDRepLifecycle`) and vote. The generated
+code takes exactly this script's entry among the transaction's votes, fails if there is none, and calls your handler
+for every `(action id, vote)` pair: each must be allowed. The handler sees the governance action's id, not its
+content, so the decision is usually the quorum's signatures, as above.
 
-## `@Propose`: a guardrail
+## Proposals: a guardrail
 
 A constitution can name a script as its *guardrail*. The ledger then runs it for parameter-change and
-treasury-withdrawal proposals. `@Propose` gets the proposal procedure and returns whether it complies. This is meant
-for a standalone guardrail contract; the vault's cap is an example of the shape.
+treasury-withdrawal proposals. A propose handler gets the proposal procedure and returns whether it complies. This is
+meant for a standalone guardrail contract; the vault's cap is an example of the shape.
 
-## `@AuthorizedBy` outside spends
+<Aside type="note" title="A guardrail over parameter changes needs Java">
+In the ledger, `ParameterChange.parameters` is untyped data, and `.jsc` never reads it (`JSC1320`). A guardrail that
+inspects proposed parameter changes stays in Java. A `.jsc` guardrail can still decide on treasury withdrawals and
+on the kind of action, as above.
+</Aside>
 
-When a purpose handler uses `@AuthorizedBy` with a script governor, the approval is bound to exactly this certificate,
-vote, proposal or withdrawal: its `target` is `blake2b_224` of the serialised script info, and its `action` is
-1000 plus the purpose's tag. One approval can never authorise a different certificate or purpose. See
+## Authorised by a governor outside spends
+
+When a purpose handler is authorised by a script governor (`authorized`, `@AuthorizedBy`), the approval is bound to
+exactly this certificate, vote, proposal or withdrawal: its `target` is `blake2b_224` of the serialised script info,
+and its `action` is 1000 plus the purpose's tag. One approval can never authorise a different certificate or purpose.
+`examples/dsl`'s `Steward.jsc` shows withdraw and certify handlers authorised this way. See
 [Authorization](/contracts/authorization/).
 
 ## Using it
 
-<Tabs syncKey="lang">
+<Tabs syncKey="client">
+<TabItem label="JavaScript">
+
+```js title="js/joust-runtime/test/examples.test.js (StakedVault)"
+const params = { council: council.map((m) => m.keyHash), quorum: 2n, pool, payee: payee.keyHash, cap: 1000n * ADA };
+const vault = await contract('StakedVault', a, params);
+const v = vault.at((await vault.deploy(a, {}, { lovelace: 100n * ADA })).instance);
+
+await vault.registerStake(a);
+await vault.delegate(a, pool, { cosigners: [b] });          // the certify handler, by quorum
+const amount = await rt.chain.rewards(vault.rewardAddress);
+await vault.collect(a, { amount, cosigners: [c] });         // the withdraw handler
+```
+
+`delegate` takes a pool id as 28 bytes of hex or `pool1…` bech32. `collect` reads the balance itself when `amount` is
+left out.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java title="examples/staking/src/test/java/org/julclang/state/examples/staking/StakingDevnetTest.java"
@@ -175,68 +264,57 @@ vault.close(council[1], council[2]);
 `handle.rewardAddress()` and `handle.rewardBalance()` read the reward account.
 
 </TabItem>
-<TabItem label="JavaScript">
-
-```js title="js/joust-runtime/test/examples.test.js (StakedVault)"
-const params = { council: council.map((m) => m.keyHash), quorum: 2n, pool, payee: payee.keyHash, cap: 1000n * ADA };
-const vault = await contract('StakedVault', a, params);
-const v = vault.at((await vault.deploy(a, {}, { lovelace: 100n * ADA })).instance);
-
-await vault.registerStake(a);
-await vault.delegate(a, pool, { cosigners: [b] });          // @Certify by quorum
-const amount = await rt.chain.rewards(vault.rewardAddress);
-await vault.collect(a, { amount, cosigners: [c] });         // @Withdraw
-```
-
-`delegate` takes a pool id as 28 bytes of hex or `pool1…` bech32. `collect` reads the balance itself when `amount` is
-left out.
-
-</TabItem>
 </Tabs>
 
-The clients cover registration, delegation and reward withdrawal. Votes and proposals are exercised in the harness
-(`StakingTest`): on DevKit they need an enacted constitution and live governance actions.
+The clients cover registration, delegation and reward withdrawal. Votes and proposals are exercised in the JVM harness
+(`StakingTest`): on DevKit they need an enacted constitution and live governance actions. The offline ledger of
+`joust test` models stake registration and deregistration only; it refuses delegations, votes and proposals as not
+modelled, so test those on DevKit or with the harness.
 
 ## Build and network notes
 
-<Aside type="caution" title="-Ajulc.blueprint=false for @Votes and @Propose">
-JuLC's pinned CIP-57 (blueprint) revision has no vocabulary for the vote and propose purposes yet. A contract with
-`@Votes` or `@Propose` compiles with the blueprint off:
+<Aside type="caution" title="Gradle: -Ajulc.blueprint=false for vote and propose handlers">
+JuLC's pinned CIP-57 (blueprint) revision has no vocabulary for the vote and propose purposes yet. In a Gradle build,
+a contract with a vote or propose handler, in `.jsc` or Java, compiles with the blueprint off (every validator's own
+`<Name>Validator.plutus.json` is still written). `npx joust build` needs no flag.
 
 ```groovy title="examples/staking/build.gradle"
 tasks.named('compileJava') { options.compilerArgs += ['-Ajulc.blueprint=false'] }
 ```
 </Aside>
 
+- **Not yet beside owned objects:** `stakeSelf` and a withdraw handler (`JSC1305`).
 - **Registration on Yaci Store.** Yaci Store answers the same for registered and unknown stake credentials, so a client
   cannot tell whether registration is needed. Register anyway and treat "already registered" as success: the JS
   `registerStake` resolves to `null` in that case.
-- **Rewards on DevKit** take epochs to accrue, so a test collects a zero balance. That still runs `@Withdraw`.
+- **Rewards on DevKit** take epochs to accrue, so a test collects a zero balance. That still runs the withdraw
+  handler.
 - **Addresses.** A staked contract's state address is a base address (`addr_test1x…` on a test network). Its min-ADA
   deposit includes the 28 extra bytes. `stakeSelf` changes the script hash and every address of the contract.
 
-| Invariant | Meaning (ADR-0010 D3) |
-|---|---|
-| I36 | A state UTxO's address is exactly (own script, the configured stake credential) |
-| I37 | A withdrawal is fully allocated by `@Withdraw`'s sends, each claimed in the output registry |
-| I38 | Every certificate, vote and proposal the script runs for passes its handler (after the built-in certificate filter); a purpose without a handler fails |
+What the validator guarantees:
+
+- A state UTxO's address is exactly (own script, the configured stake credential).
+- A withdrawal is fully allocated by the withdraw handler's sends, each claimed in the output registry.
+- Every certificate, vote and proposal the script runs for passes its handler (after the built-in certificate
+  filter); a purpose without a handler fails.
 
 ## Cost
 
-StakedVault's validator is 12 KB with all six purposes. From the harness (ADR-0010 §6): a 5 ADA withdrawal by quorum
-81.3M CPU / 278k memory; a delegation 18.6M / 80k; a vote 25.9M / 97k; the guardrail 12.0M / 40k; a deposit at the
-staked address 117.8M / 377k.
+Measured with the compiler of the next release, StakedVault's validator, with all six purposes, is 8,440 bytes in
+Java and 8,549 bytes as `.jsc`.
 
 ## Reference
 
+- [.jsc reference](/languages/jsc-reference/), [.jsc standard library: `std/certs`](/languages/jsc-std/)
 - [Annotations](/reference/annotations/), [State API: `Certs`](/reference/state-api/)
-- ADR-0010: [Architecture decisions](/project/architecture-decisions/)
+- The design and its reasons: [Architecture decisions](/project/architecture-decisions/)
 
 ## Next steps
 
 <CardGrid>
   <LinkCard title="Tutorial: staked vault and governance" href="/tutorials/staked-vault/" description="Deploy, register, delegate and collect on DevKit." />
-  <LinkCard title="Authorization" href="/contracts/authorization/" description="@Quorum and @AuthorizedBy." />
-  <LinkCard title="Params, invariants and events" href="/contracts/params-invariants-events/" description="The @Params record handlers read." />
+  <LinkCard title="Authorization" href="/contracts/authorization/" description="Quorums and script governors." />
+  <LinkCard title="Params, invariants and events" href="/contracts/params-invariants-events/" description="The params handlers read." />
   <LinkCard title="Networks and chain providers" href="/apps/networks-and-providers/" description="What each provider can tell you." />
 </CardGrid>

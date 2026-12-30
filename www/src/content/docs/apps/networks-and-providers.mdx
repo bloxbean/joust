@@ -5,14 +5,14 @@ description: Configure networks for JOUST's npm tooling, read the chain through 
 
 import { Aside, Tabs, TabItem, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
-<Aside type="caution" title="Experimental">
-The npm path runs JOUST's toolchain and runtime as WebAssembly built with GraalVM Web Image, which is itself experimental. Java with Gradle and cardano-client-lib is the supported, first-class path: see [Quick start: Java](/start/quick-start-java/).
-</Aside>
-
 Everything JOUST does off chain reads the chain: the engine fetches the UTxOs and parameters a transaction needs, the
 page verifier reads the outputs a transaction spends, and `joust deploy` looks for reference scripts. A **network**
 in `joust.config.json` says where that chain is and how its time works. A **chain provider** is the JavaScript object
 that reads it.
+
+This page is about npm projects: `joust.config.json` and the JavaScript providers. A Java app chooses its network in
+code, with `StateRuntime.builder(backend)` over a cardano-client-lib backend (Yaci Store or Blockfrost); see
+[Configure a StateRuntime](/apps/java-runtime/#configure-a-stateruntime).
 
 ## Networks
 
@@ -32,7 +32,8 @@ networks: {
 },
 ```
 
-The config's `network` (default `devkit`) is the default for every command; `--network <name>` picks another.
+The config's `network` (default `devkit`) is the default for `joust deploy`, `joust dev`, `joust serve` and
+`joust playground --mode devkit`; `--network <name>` picks another.
 
 ### Custom networks
 
@@ -100,7 +101,7 @@ provider never sees either format. It is defined in
 
 A `Utxo` is `{ txHash, index, address, value: [{ unit, quantity }], datumHash, inlineDatum, referenceScriptHash }`,
 with `unit` either `"lovelace"` or the policy id followed by the asset name (hex), `quantity` a decimal string, and
-absent fields `null`. `assetHistory` and `redeemers` rebuild [MerkleMap mirrors](/apps/map-mirrors/) from the chain.
+absent fields `null`. `assetHistory` and `redeemers` rebuild [BigMap mirrors](/apps/map-mirrors/) from the chain.
 
 ### Using a provider
 
@@ -153,7 +154,7 @@ the ledger's "already registered" refusal as success.
 - Scripts are known by their hash from the reference-script outputs it has served.
 - A transaction is on chain once its first output is.
 - `account()` tells registration exactly, from `rewardAccountSummaries`.
-- It has no history (`assetHistory`, `redeemers`), so it cannot rebuild a MerkleMap mirror alone.
+- It has no history (`assetHistory`, `redeemers`), so it cannot rebuild a BigMap mirror alone.
 
 All 14 example flows of `js/joust-runtime/test/examples.test.js` pass over Ogmios on DevKit (`PROVIDER=ogmios`), as
 over Yaci Store.
@@ -225,8 +226,8 @@ prepared transaction from lingering, and the page verifier refuses one that is v
 | a page (`virtual:joust/network`'s `ttlMs`) and `joust dev`'s prepare service | 20 s on a DevKit (a network with `admin`), 180 s elsewhere; the config's `dev.ttlMs` overrides both |
 | `joustRuntime` / `engineService` in Node | the `ttlMs` option; 120 s if not given |
 
-DevKit's time horizon is only minutes ahead, so a long TTL there fails with a `PastHorizon` error; the template's test
-passes `ttlMs: 20_000`. On a public network the TTL must also cover the time the user takes to read the review and sign
+DevKit's time horizon is only minutes ahead, so a long TTL there fails with a `PastHorizon` error; the template's
+`index.js` and its DevKit test pass `ttlMs: 20_000`. On a public network the TTL must also cover the time the user takes to read the review and sign
 in the wallet.
 
 ## Next steps
@@ -234,6 +235,6 @@ in the wallet.
 <CardGrid>
   <LinkCard title="joust.config.json" href="/reference/config/" description="Every key, its default and the merge rule." />
   <LinkCard title="Deploy to preview" href="/tutorials/deploy-preview/" description="Blockfrost, a deployer key and a real wallet." />
-  <LinkCard title="MerkleMap mirrors" href="/apps/map-mirrors/" description="Why maps need chain history, and how it is checked." />
+  <LinkCard title="BigMap mirrors" href="/apps/map-mirrors/" description="Why maps need chain history, and how it is checked." />
   <LinkCard title="@julclang/state-client reference" href="/reference/state-client/" description="blockfrostProvider, ogmiosProvider, chainOf and the rest." />
 </CardGrid>

@@ -8,17 +8,17 @@
   </defs>
   <rect width="1020" height="612" rx="18" fill="#f7f8fc"/>
   <text x="28" y="40" font-size="17" font-weight="800" fill="#151729">What JOUST generates from one contract</text>
-  <text x="28" y="60" font-size="12.5" fill="#5b6074">Java with Gradle: the JOUST annotation processor runs inside javac</text>
+  <text x="28" y="60" font-size="12.5" fill="#5b6074">From .jsc or Java: npm and Gradle build the same outputs</text>
   <circle cx="92" cy="216" r="14" fill="#eceeff" stroke="#b9b8f6" stroke-width="1.5"/>
   <path d="M64 264 q0 -30 28 -30 q28 0 28 30 z" fill="#eceeff" stroke="#b9b8f6" stroke-width="1.5"/>
   <text x="92" y="284" text-anchor="middle" font-size="14" font-weight="700" fill="#151729">You</text>
   <text x="92" y="301" text-anchor="middle" font-size="12" fill="#5b6074">write one class</text>
   <g filter="url(#shadow)"><rect x="170" y="175" width="220" height="150" rx="12" fill="#eceeff" stroke="#b9b8f6" stroke-width="1.5"/></g>
-  <text x="280" y="201" text-anchor="middle" font-size="15" font-weight="700" fill="#151729" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace">Counter.java</text>
-  <text x="280" y="220" text-anchor="middle" font-size="11.5" font-weight="600" fill="#4f4ce0">[Java, or .jsc lowered to Java]</text>
-  <text x="280" y="245" text-anchor="middle" font-size="12.5" fill="#5b6074">A state record plus pure</text>
-  <text x="280" y="262" text-anchor="middle" font-size="12.5" fill="#5b6074">static methods: @Init,</text>
-  <text x="280" y="279" text-anchor="middle" font-size="12.5" fill="#5b6074">@Action, @View, @Destroy</text>
+  <text x="280" y="201" text-anchor="middle" font-size="15" font-weight="700" fill="#151729" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace">Counter.jsc</text>
+  <text x="280" y="220" text-anchor="middle" font-size="11.5" font-weight="600" fill="#4f4ce0">[.jsc, or the same contract in Java]</text>
+  <text x="280" y="245" text-anchor="middle" font-size="12.5" fill="#5b6074">A state and the actions that</text>
+  <text x="280" y="262" text-anchor="middle" font-size="12.5" fill="#5b6074">change it: init, actions,</text>
+  <text x="280" y="279" text-anchor="middle" font-size="12.5" fill="#5b6074">views, destroy</text>
   <polyline points="128,248 166,248" fill="none" stroke="#3a3f5c" stroke-width="1.6" marker-end="url(#arrow)"/>
   <g filter="url(#shadow)"><rect x="440" y="175" width="200" height="150" rx="12" fill="#eef0f6" stroke="#c3c7da" stroke-width="1.5"/></g>
   <text x="540" y="201" text-anchor="middle" font-size="15" font-weight="700" fill="#151729">JOUST processor</text>
@@ -28,17 +28,17 @@
   <text x="540" y="279" text-anchor="middle" font-size="12.5" fill="#5b6074">follows</text>
   <polyline points="390,250 436,250" fill="none" stroke="#3a3f5c" stroke-width="1.6" marker-end="url(#arrow)"/>
   <rect x="390.25" y="210" width="45.5" height="23" rx="6" fill="#f7f8fc" stroke="#d4d7ef"/>
-  <text x="413" y="225" text-anchor="middle" font-size="11.5" font-weight="600" fill="#3a3f5c">javac</text>
+  <text x="413" y="225" text-anchor="middle" font-size="11.5" font-weight="600" fill="#3a3f5c">build</text>
   <g filter="url(#shadow)"><rect x="700" y="80" width="232" height="120" rx="12" fill="#fff4e2" stroke="#f2c47c" stroke-width="1.5"/></g>
   <text x="816" y="106" text-anchor="middle" font-size="15" font-weight="700" fill="#151729" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace">CounterValidator</text>
-  <text x="816" y="125" text-anchor="middle" font-size="11.5" font-weight="600" fill="#c46a06">[JuLC: UPLC, Plutus V3]</text>
+  <text x="816" y="125" text-anchor="middle" font-size="11.5" font-weight="600" fill="#c46a06">[JuLC or Aiken: UPLC, Plutus V3]</text>
   <text x="816" y="150" text-anchor="middle" font-size="12.5" fill="#5b6074">Re-runs your method on chain and</text>
   <text x="816" y="167" text-anchor="middle" font-size="12.5" fill="#5b6074">enforces the result</text>
   <g filter="url(#shadow)"><rect x="700" y="220" width="232" height="110" rx="12" fill="#ffffff" stroke="#d4d7ef" stroke-width="1.5"/></g>
   <text x="816" y="246" text-anchor="middle" font-size="15" font-weight="700" fill="#151729">Description</text>
   <text x="816" y="265" text-anchor="middle" font-size="11.5" font-weight="600" fill="#3a3f5c">[CIP-57 + x-joust JSON]</text>
-  <text x="816" y="290" text-anchor="middle" font-size="12.5" fill="#5b6074">For typed JavaScript clients</text>
-  <text x="816" y="307" text-anchor="middle" font-size="12.5" fill="#5b6074">(npm, experimental)</text>
+  <text x="816" y="290" text-anchor="middle" font-size="12.5" fill="#5b6074">For the typed TypeScript client</text>
+  <text x="816" y="307" text-anchor="middle" font-size="12.5" fill="#5b6074">and pages</text>
   <g filter="url(#shadow)"><rect x="700" y="360" width="232" height="120" rx="12" fill="#e6f6ef" stroke="#9fd9c0" stroke-width="1.5"/></g>
   <text x="816" y="386" text-anchor="middle" font-size="15" font-weight="700" fill="#151729" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace">CounterClient</text>
   <text x="816" y="405" text-anchor="middle" font-size="11.5" font-weight="600" fill="#0f7a55">[Java on cardano-client-lib]</text>
@@ -49,7 +49,7 @@
   <polyline points="640,300 670,300 670,420 696,420" fill="none" stroke="#3a3f5c" stroke-width="1.6" marker-end="url(#arrow)"/>
   <g filter="url(#shadow)"><rect x="440" y="380" width="200" height="80" rx="12" fill="#eceeff" stroke="#b9b8f6" stroke-width="1.5"/></g>
   <text x="540" y="406" text-anchor="middle" font-size="15" font-weight="700" fill="#151729">Your app</text>
-  <text x="540" y="425" text-anchor="middle" font-size="11.5" font-weight="600" fill="#4f4ce0">[Java]</text>
+  <text x="540" y="425" text-anchor="middle" font-size="11.5" font-weight="600" fill="#4f4ce0">[TypeScript or Java]</text>
   <text x="540" y="450" text-anchor="middle" font-size="12.5" fill="#5b6074">Calls the generated client</text>
   <polyline points="640,440 696,440" fill="none" stroke="#3a3f5c" stroke-width="1.6" marker-end="url(#arrow)"/>
   <rect x="645.25" y="450" width="45.5" height="23" rx="6" fill="#f7f8fc" stroke="#d4d7ef"/>

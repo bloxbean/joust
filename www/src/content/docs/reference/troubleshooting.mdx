@@ -7,21 +7,178 @@ import { Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
 Each entry gives a **symptom** (often the exact message), its **cause** and the **fix**. Messages in quotes are copied
 from the JOUST sources; `...` stands for the part that varies. The entries are grouped by where the problem shows up:
-the build, the contract's logic, transactions, JavaScript pages, and Yaci DevKit.
+npm projects and the `joust` CLI, `.jsc`, the Aiken backend, Gradle and Java builds, the contract's logic,
+transactions, JavaScript pages, and Yaci DevKit.
 
 <Aside type="tip">
-Two habits catch most problems early. Run the contract's methods as plain Java (or through the harness) before you
-touch a network, and read the whole message: JOUST's errors name the call, the rule and usually the fix.
+Two habits catch most problems early. Run `npx joust test` before you touch a network (the offline ledger and the
+attack suite, no DevKit; in a Gradle project, the JVM tests and the harness), and read the whole message: JOUST's
+errors name the call, the rule and usually the fix.
 </Aside>
 
-## Build and compiler
+## npm projects and the joust CLI
+
+### "joust: '...' needs a JOUST project, and none was found from ..."
+
+**Cause.** A project command (`build`, `test`, `dev`, ...) runs at the nearest directory above with a
+`joust.config.json`, or a `package.json` that depends on `@julclang/joust`, and it found none. It also does not enter
+directories owned by another user, as git's `safe.directory` does: a container or CI job running as root over a mounted
+checkout finds no project.
+
+**Fix.** Run it inside the project (`npm create joust@latest my-app` makes one). In a container, run as the checkout's
+owner, or list the project's directories (absolute, each one exactly) in `JOUST_SAFE_DIRS`, `:`-separated. See
+[the native joust](/reference/joust-cli/#the-native-joust).
+
+### "joust: ... is an npm project without @julclang/joust installed; run npm install first"
+
+**Cause.** The project chooses its own `@julclang/joust`, and a global copy never acts in its place.
+
+**Fix.** Run `npm install` in the project, then `npx joust ...` or `npm run <script>`.
+
+### "joust: ... is a Gradle build; this is the npm joust"
+
+**Cause.** In a Gradle project the npm `joust` runs only `playground`, `visualize` and `scenario`.
+
+**Fix.** Use `./gradlew` or the native `joust` (`brew install bloxbean/tap/joust`), which hands `build`, `test` and
+`run` to the build's wrapper.
+
+### "no .java or .jsc contracts under ..."
+
+**Cause.** The build found no contract source under the `contracts` folder (`joust.config.json`), or under `--src`.
+
+**Fix.** Put your `.jsc` (or `.java`) files under `contracts/`, in a folder per package (`contracts/app/Counter.jsc`),
+or point `contracts` at where they are. See [`joust.config.json`](/reference/config/).
+
+### "joust test: no test/*.test.js"
+
+**Cause.** `joust test` (and so `npm test`) builds, then runs the files `test/*.test.js`; there were none.
+
+**Fix.** Add a test; the template's `test/counter.test.js` is one. Tests in subfolders (such as `test/devkit/`) are not
+run by `joust test`: run them with `node --test`.
+
+### "the toolchain engine did not finish within ... s (JOUST_ENGINE_TIMEOUT_S): its worker was stopped"
+
+Also: a build that fails with the engine's stack or heap exhausted, or "JOUST_ENGINE_...=... is not a whole number from
+... to ...".
+
+**Cause.** The toolchain engine runs in a worker with a stack, a heap and a time limit (8 MB, 4096 MB and 600 s by
+default). A very large contract, or a slow machine, can exceed one.
+
+**Fix.** Raise the limit for the run: `JOUST_ENGINE_TIMEOUT_S`, `JOUST_ENGINE_MEMORY_MB` or `JOUST_ENGINE_STACK_MB`,
+each a whole number in its range (see [environment variables](/reference/joust-cli/#environment-variables)).
+
+### "joust playground: the dev host reads build/joust; this project builds into ..."
+
+Also "The offline dev host reads build/joust" from `joust scenario`.
+
+**Cause.** The playground and scenario replays read the build from `build/joust`.
+
+**Fix.** Keep `out` at its default, `build/joust`, in `joust.config.json`.
+
+### `npm create joust ... -- --onchain aiken` fails with "Unknown option '--onchain'", or `"onchain": "aiken"` has no effect
+
+**Cause.** The Aiken backend is on `main` and comes with the next JOUST release. The newest release's `create-joust`
+has no `--onchain`, and its `joust` does not read the `onchain` key: it builds with JuLC.
+
+**Fix.** Wait for the next release, or build JOUST from a checkout. Check the version you have with `npx joust version`.
+
+## .jsc
+
+### "error[JSC0003]: no ABI manifest ...: the encoding of its datum and redeemers must be committed"
+
+Also "error[JSC0002]: the ABI manifest ... differs from the committed one at ...".
+
+**Cause.** Every `.jsc` contract has an ABI manifest (`<Name>.abi.json`, beside the file) that fixes how its datum and
+redeemers are encoded. A change to it strands instances already deployed, so the build refuses a manifest that is
+missing or changed.
+
+**Fix.** If the change is intended, review it with `npx joust abi diff <Contract>`, then accept exactly that change
+with the `joust build --accept-abi=<Contract>@<old>..<new>` it prints (or `--accept-abi` for every changed manifest),
+and commit the new manifest. See [the ABI manifest](/languages/jsc/#the-abi-manifest).
+
+### "error[JSC0731]: the library ... is not pinned in joust.lock" or "error[JSC0732]: the library ... has other on-chain sources than joust.lock pins"
+
+**Cause.** A library from outside the project's sources (a `.jsc` library from an npm package, a `java:` library) must
+be pinned by its hash in a committed `joust.lock`, so that an updated dependency cannot change your validator unseen.
+
+**Fix.** Review the library, then run `npx joust build --accept-lock` and commit `joust.lock`. See
+[library packages](/languages/jsc-reference/#library-packages-and-joustlock).
+
+### "warning[JSC9015]: ...: the script is ... bytes (before its params are applied), over the runtime's 15000-byte reference-script limit"
+
+**Cause.** The contract builds, but its script can never be deployed: a reference script must fit a 16 KB
+transaction.
+
+**Fix.** Split the contract, or drop a feature it does not need. See [Fees and script size](/contracts/fees-and-size/).
+
+## The Aiken backend
+
+{/* unreleased: aiken backend */}
+<Aside type="note" title="In the next release">
+The Aiken backend is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet.
+</Aside>
+
+### "error[JSC1401]: no Aiken compiler: add the compiler and the Aiken engine as dev dependencies ..."
+
+Also "error[JSC1401]: ... reports "...", but JOUST runs only Aiken v..." and "the project's @aiken-lang/aiken is ...,
+but JOUST runs only Aiken v...".
+
+**Cause.** An `"onchain": "aiken"` build needs the Aiken compiler at exactly the version JOUST pins (each version gives
+other script hashes): the project's `@aiken-lang/aiken` dev dependency, else `aiken` on `PATH`. It was missing, or
+another version.
+
+**Fix.** Add the pinned compiler as a dev dependency, as `npm create joust@latest my-app -- --onchain aiken` does (the
+message names the version), or install that version with aikup (`aikup install v<version>`). In Gradle, the build
+looks in `-Pjoust.aiken=<path>`, `JOUST_AIKEN`, `aiken` on `PATH` and `~/.aiken/bin/aiken`.
+
+### "error[JSC1401]: the project's @julclang/joust-aiken is ..., but this joust is ...: install @julclang/joust-aiken@..."
+
+**Cause.** The Aiken engine, `@julclang/joust-aiken`, must be exactly your `@julclang/joust`'s version. An unpinned
+`npm i -D @julclang/joust-aiken` installs the package's `latest` tag, which is a placeholder with no engine until the
+next release.
+
+**Fix.** Install it at your `@julclang/joust` version:
+`npm i -D @julclang/joust-aiken@<version>`, with `<version>` from `npx joust version`.
+
+### "error[JSC1401]: ... is a script (an npm launcher such as @aiken-lang/aiken's ...)" or "... has no compiler binary at ...: its install script did not run"
+
+**Cause.** `@aiken-lang/aiken`'s install script fetches the real compiler. Installed with `--ignore-scripts`, the
+package has only its launcher, which would download the compiler on first use; JOUST never runs it.
+
+**Fix.** Run `npm rebuild @aiken-lang/aiken`, and do not install the project with `--ignore-scripts`.
+
+### "error[JSC1400]: the Aiken script of ... is ... bytes as deployed (before its params are applied), over the runtime's 15000-byte reference-script limit"
+
+**Cause.** Aiken's script for a contract is often larger than JuLC's. A contract whose JuLC script fits the
+reference-script limit can be over it as Aiken, and an Aiken build refuses a script that could never be deployed.
+
+**Fix.** Build it with JuLC (`"onchain": "julc"`, or drop the key), split the contract, or drop a feature.
+
+### "error[JSC1400]: ... is not supported by the Aiken backend ..." or "error[JSC1402]: ... cannot be built by the Aiken backend: a java: library's Java body has no Aiken twin"
+
+**Cause.** A few things build only with JuLC: `std/math`'s `expMod` (Aiken has no builtin for it), `java:` libraries,
+and names the generated Aiken cannot take. Java contracts always build with JuLC.
+
+**Fix.** Build the contract with JuLC. See [On-chain backends](/languages/aiken-backend/).
+
+### "joust playground: this project builds its validators with Aiken ("onchain": "aiken" in joust.config.json), and the playground runs JuLC builds only ..."
+
+**Cause.** A page, a worker and the npm playground have no Aiken compiler, so they refuse an npm project built with
+Aiken. `joust dev` serves no playground for it either.
+
+**Fix.** Test it with `npx joust test` (offline, on the Aiken scripts) or `joust dev` on DevKit; or set
+`"onchain": "julc"` while you use the playground. A Gradle project's playground runs its Aiken contracts, after
+checking that each description and script are one build.
+
+## Gradle and Java builds
 
 ### "Undefined variable: OutputLib" (or any julc-stdlib class)
 
 **Cause.** JuLC compiles the generated validator from source, and finds library sources by scanning the annotation
 processor path. A rebuilt **jar** of `julc-state-api` on that path, in a long-lived Gradle daemon, can make the scan
 silently find nothing (a stale `JarFile` cache, an `IOException` swallowed). JuLC then misses julc-stdlib's sources
-too, so the first stdlib class the validator uses is "undefined" (ADR-0001 F16).
+too, so the first stdlib class the validator uses is "undefined".
 
 **Fix.** Stop the daemon with `./gradlew --stop` and build again. Inside the JOUST repository, put the
 `onchainSources` **directory** artifact on the processor path, not the jar:
@@ -77,8 +234,8 @@ The processor checks the contract before generating anything. The common message
 | "@StateContract(maxDatumBytes) must be between 16 and 8192" | Pick a size in range |
 | "@StateContract(maxValidityMs) must be at least 60000 (one minute)" | Raise `maxValidityMs` |
 | "@Batched actions and MerkleMap state cannot be combined yet ..." | Not supported yet: choose one of the two |
-| "@Owned objects and MerkleMap state cannot be combined yet: a @Shared read has no proof path" | Put the maps inside the owned objects (ADR-0012), or drop one |
-| "an @Into move needs an @Admits action: the destination must consent (ADR-0012 D3)" | Add the `@Admits` action on the destination |
+| "@Owned objects and MerkleMap state cannot be combined yet: a @Shared read has no proof path" | Put the maps inside the owned objects, or drop one |
+| "an @Into move needs an @Admits action: the destination must consent" | Add the `@Admits` action on the destination |
 
 See [Annotations](/reference/annotations/) for each annotation's rules.
 
@@ -109,11 +266,10 @@ tasks.named('compileJava') { options.compilerArgs += ['-Ajulc.blueprint=false'] 
 **Fix.** Compile with the processor option `-Ajoust.traces=true`: each failing generated check then traces its name.
 The scripts grow, so use it only while debugging. `examples/staking` wires it to `-Pjoust.traces`.
 
-### "...: the applied script is ... bytes; a reference script must fit a 16 KB transaction (ADR-0009 r2)"
+### "...: the applied script is ... bytes; a reference script must fit a 16 KB transaction"
 
 **Cause.** Contracts read their script by reference, and the transaction that publishes it is limited to 16 KB. Many
-owned types, moves, MerkleMaps and native assets in one contract add up (ADR-0012 measured 16.7 KB for three owned
-types with moves and maps).
+owned types, moves, MerkleMaps and native assets in one contract add up.
 
 **Fix.** Split the contract, or drop features it does not need. See [Fees and script size](/contracts/fees-and-size/)
 and the sizes in [Examples](/reference/examples/).
@@ -211,7 +367,7 @@ deployment, or the instance was destroyed.
 
 **Fix.** Check the instance id (32 bytes of hex) and the deployment you load.
 
-### "...: a send to the caller's own base address would pay the fee out of it; send to its enterprise address instead (ADR-0007 r2)"
+### "...: a send to the caller's own base address would pay the fee out of it; send to its enterprise address instead"
 
 **Cause.** QuickTx takes the fee from an output at the fee payer's address. A payout or send to that address could
 pay the fee out of the recipient's funds.

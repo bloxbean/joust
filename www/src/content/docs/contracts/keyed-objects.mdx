@@ -1,9 +1,9 @@
 ---
 title: Keyed objects
-description: At most one object per key, each in its own UTxO, kept in a sorted on-chain list. @Owned(key = ...), inserts, removes, retires, cooldowns, the Java client.
+description: At most one object per key, each in its own UTxO, kept in a sorted on-chain list. Keyed types in .jsc and Java, inserts, removes, retires, cooldowns and the clients.
 ---
 
-import { Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
+import { Tabs, TabItem, Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
 A *keyed object* is an [owned object](/contracts/owned-objects/) with a key: one ballot per voter, one name in a
 registry, one position per account. Like any owned object it is its own UTxO, so updates to different keys never
@@ -11,7 +11,7 @@ wait for each other. Unlike a plain owned object, the chain guarantees that an i
 key**, and anyone can find an object by its key without knowing who created it.
 
 Use a keyed type when uniqueness by key matters and the objects are updated independently. Use a
-[MerkleMap](/contracts/merklemaps/) when the entries are small and you want them in the instance's own state (every
+[BigMap](/contracts/merklemaps/) when the entries are small and you want them in the instance's own state (every
 write then goes through the one instance UTxO), and a plain owned type when nothing needs to be unique.
 
 ## Why plain owned objects cannot be unique
@@ -21,7 +21,7 @@ policy cannot see tokens minted in earlier transactions, so no validator can tel
 for a given key. Minting a token whose name is derived from the key does not help either: a second transaction could
 mint the same name again.
 
-Keyed objects solve this with a **sorted linked list on chain** (ADR-0016 §1, the linked-list pattern):
+Keyed objects solve this with a **sorted linked list on chain** (the linked-list pattern):
 
 - Each object is a node: its own UTxO holding one token, whose datum has the object's value and the **next key** in
   the list.
@@ -32,7 +32,7 @@ Keyed objects solve this with a **sorted linked list on chain** (ADR-0016 §1, t
 
 Two objects with one key would need two places in a strictly increasing list, so the neighbours prove uniqueness. The
 minting policy checks every insert and every removal, and the list stays well formed whatever a transaction builder
-tries (ADR-0016 I47; `ListIntegrityTest` checks it with random operations and mutated transactions).
+tries (`ListIntegrityTest` checks it with random operations and mutated transactions).
 
 | | Plain owned object | Keyed object |
 |---|---|---|
@@ -41,13 +41,98 @@ tries (ADR-0016 I47; `ListIntegrityTest` checks it with random operations and mu
 | Token name | `0x4F` + `blake2b_224(seed)` | `0x4B` + `blake2b_224(instance ‖ typeId ‖ key)` (29 bytes) |
 | Creation spends | A seed UTxO of the creator | The predecessor in the list (the anchor) |
 | Updates | Only the object's UTxO | Only the object's UTxO |
-| Leaves by | `@OwnedDestroy`: burns the token | Removing (frees the key) or retiring (keeps it) |
+| Leaves by | An owned destroy: burns the token | Removing (frees the key) or retiring (keeps it) |
 
 ## A registry: one ballot per voter, unique names
 
-The [`registry`](/reference/examples/#registry) example has two keyed types. `Ballot` allows one ballot per voter,
-ever. `Entry` is a name registry: a name can be released (and claimed again) or retired (kept for good), and guardians
-can recover it.
+The registry has two keyed types. `Ballot` allows one ballot per voter, ever. `Entry` is a name registry: a name can
+be released (and claimed again) or retired (kept for good), and guardians can recover it.
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Registry.jsc (from line 11, two comments shortened)"
+contract Registry(maxDatumBytes = 384) {
+  state { admin: Key, isOpen: Bool }
+
+  // One ballot per voter, ever (only a retiring exit).
+  owned Ballot keyed by voter (signed, maxKeyBytes = 28) { voter: Key, choice: Int }
+
+  // A registered name: its owner, the lovelace it holds, a tier (0..3), and guardians who can recover it.
+  owned Entry keyed by name (maxKeyBytes = 64) { name: Bytes, owner: Key, stake: Int, tier: Int, guardians: List<Key>, needed: Int }
+
+  init() {
+    return { admin: caller, isOpen: true }
+  }
+
+  action setOpen(nowOpen: Bool) only admin {
+    return { ...state, isOpen: nowOpen }
+  }
+
+  // ---- ballots
+
+  owned init Ballot.cast(registry: shared, voter: Key, choice: Int) {
+    require(registry.isOpen, "voting is closed")
+    require(choice >= 0 && choice < 10, "choose 0 to 9")
+    return { voter, choice }
+  }
+
+  owned action Ballot.change(pick: Int) only voter {
+    require(pick >= 0 && pick < 10, "choose 0 to 9")
+    return { ...state, choice: pick }
+  }
+
+  // The voter leaves with everything but the deposit; the ballot stays retired, so the voter can never vote again.
+  owned destroy Ballot.leave() only voter retire {
+    pay(voter, balance)
+  }
+
+  // ---- names
+
+  // Claims a free name for the caller, staking what the call pays.
+  owned init Entry.claim(name: Bytes, tier: Int, guardians: List<Key>, needed: Int) payable {
+    return { name, owner: caller, stake: received, tier, guardians, needed }
+  }
+
+  // The admin grants a name to someone, while the registry is open; the owner is its only guardian.
+  owned init Entry.grant(registry: shared, name: Bytes, owner: Key) {
+    require(registry.isOpen, "the registry is closed")
+    require(caller == registry.admin, "only the admin grants names")
+    return { name, owner, stake: 0, tier: 0, guardians: [owner], needed: 1 }
+  }
+
+  // Adds to the stake and sets the tier (the tier invariant is checked on-chain on the result).
+  owned action Entry.upgrade(newTier: Int) payable only owner {
+    return { ...state, stake: stake + received, tier: newTier }
+  }
+
+  owned action Entry.withdraw(amount: Int) only owner {
+    require(amount > 0 && amount <= stake, "withdraw within the stake")
+    pay(owner, amount)
+    return { ...state, stake: stake - amount }
+  }
+
+  // Guardians hand the entry to a new owner (the old owner can still retire or release first).
+  owned action Entry.recover(newOwner: Key) quorum guardians needed {
+    return { ...state, owner: newOwner }
+  }
+
+  // Releases the name: the entry is removed from the list and the name can be claimed again.
+  owned destroy Entry.release() only owner {
+    pay(owner, balance)
+  }
+
+  // Retires the name: the owner leaves with the stake, the name stays taken for good.
+  owned destroy Entry.retire() only owner retire {
+    pay(owner, balance)
+  }
+
+  invariant Entry.tierInRange = tier >= 0 && tier <= 3
+}
+```
+
+</TabItem>
+<TabItem label="Java">
 
 ```java title="examples/registry/src/main/java/org/julclang/state/examples/registry/Registry.java"
 @StateContract(maxDatumBytes = 384)
@@ -131,10 +216,39 @@ public class Registry {
 ```
 
 The full file also has the admin's `setOpen`, an admin-only `grant`, and the owner's `upgrade` and `withdraw`.
-Everything you already know from owned objects applies: `@OwnedInit` creates, `@OwnedAction` updates,
-`@OwnedDestroy` ends, `@Shared` reads the instance's state by reference, `@Invariant` is checked on every result.
+
+</TabItem>
+</Tabs>
+
+Everything you already know from [owned objects](/contracts/owned-objects/) applies: an owned init creates, an owned
+action updates, an owned destroy ends, a `shared` parameter reads the instance's state by reference, and invariants
+are checked on every result.
 
 ## Declaring a keyed type
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+Write `keyed by f` after the type's name, with options in brackets. `f` is a `Bytes`, `Key` or `Hash` field:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `keyed by f` | (not keyed) | The field that keys the object. It never changes for the object's life |
+| `maxKeyBytes = n` | 32 | The longest key, 1 to 64 bytes |
+| `signed` | off | The key is a 28-byte key hash that must sign the insert (needs `maxKeyBytes` of at least 28) |
+| `linkCooldownMs = n` | 60,000 | The least time between two relinks of a node: 0, or 60,000 to 3,600,000 |
+| `linkWindowMs = n` | `min(120,000, maxValidityMs)` | The widest validity window of a transaction that relinks a node: 20,000 to `min(900,000, maxValidityMs)` |
+
+`retire` on an owned destroy marks a retiring exit (`owned destroy Ballot.leave() only voter retire`). A type can set
+every option:
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Keys.jsc (lines 16-17)"
+  owned Seat keyed by code (linkCooldownMs = 0, linkWindowMs = 30000) { holder: Key, code: Bytes, note: Bytes, guard: Credential }
+  owned Pass keyed by holder (signed, maxKeyBytes = 64, linkCooldownMs = 60500, linkWindowMs = 600000) { holder: Bytes, owner: Key, uses: Int }
+```
+
+</TabItem>
+<TabItem label="Java">
 
 Name a `byte[]` component of an `@Owned` record as its key:
 
@@ -150,26 +264,30 @@ Name a `byte[]` component of an `@Owned` record as its key:
 [`Owned.java`](https://github.com/bloxbean/joust/blob/main/julc-state-api/src/main/java/org/julclang/state/api/Owned.java)
 and [`OwnedDestroy.java`](https://github.com/bloxbean/joust/blob/main/julc-state-api/src/main/java/org/julclang/state/api/OwnedDestroy.java).
 
+</TabItem>
+</Tabs>
+
 ## The four kinds of call
 
-**Insert** (`@OwnedInit`). The runtime finds the key's predecessor, the anchor, and builds one transaction that spends
+**Insert** (an owned init). The runtime finds the key's predecessor, the anchor, and builds one transaction that spends
 the anchor, relinks it to the new key and mints the new node's token. The policy checks the anchor's place
 (`anchor.key < key < anchor.next`), the key's length, the anchor's cooldown, that exactly one token is minted, and the
 new node: at the state address, its datum the method's result, its value exactly `minAda` plus what the call paid.
 With `signedKey`, the key must be a signer of the transaction. Every insert variant is its own redeemer
 (`Insert_<method>`), so a type may have several initializers, as `Entry` has `claim` and `grant`.
 
-**Keyed action** (`@OwnedAction`). Spends only the object's UTxO, as a plain owned action does. The validator also
+**Keyed action** (an owned action). Spends only the object's UTxO, as a plain owned action does. The validator also
 checks that the node keeps its token, its instance, its key and its place in the list (`next` and the time of its last
-relink). Every keyed action must be authorized: `@SignedBy`, `@Quorum` or `@AuthorizedBy`.
+relink). Every keyed action must name who may call it: `only`, `quorum` or `authorized` (`@SignedBy`, `@Quorum` or
+`@AuthorizedBy`); `open` is not enough.
 
-**Remove** (`@OwnedDestroy`). Frees the key. The transaction spends the node and its predecessor, burns the node's
+**Remove** (an owned destroy). Frees the key. The transaction spends the node and its predecessor, burns the node's
 token and relinks the predecessor past it. The method must pay out everything the node holds, deposit included, as a
 plain owned destroy does. A removing exit is optional.
 
-**Retire** (`@OwnedDestroy(retire = true)`). Leaves without touching any neighbour. The node stays in the list as a
+**Retire** (an owned destroy marked `retire`; `@OwnedDestroy(retire = true)` in Java). Leaves without touching any neighbour. The node stays in the list as a
 retired node, holding its token and its deposit (`minAda`), so the key stays taken for good. The method sees
-`ctx.balance()` as everything but the deposit, and its payouts must total exactly that. A retired node takes no more
+`balance` (`ctx.balance()`) as everything but the deposit, and its payouts must total exactly that. A retired node takes no more
 calls; it can still be an anchor for inserts next to it.
 
 Every keyed type needs a retiring exit, because it is the one exit nobody else can block (see
@@ -177,15 +295,41 @@ Every keyed type needs a retiring exit, because it is the one exit nobody else c
 does: a voter who leaves can never vote again.
 
 <Aside type="note" title="What the retire may carry">
-The retiring exit must carry `@SignedBy` (unsigned, anyone could retire anyone's object, and its key, for good), and
-nothing a third party controls: `@Shared`, `@Reads`, `@Payable`, `@Quorum`, `@AuthorizedBy`, `@ValidAfter` and
-`@ValidBefore` are errors on it.
+The retiring exit must be signed, `only f` (`@SignedBy`): unsigned, anyone could retire anyone's object, and its
+key, for good. It may carry nothing a third party controls: a `shared` parameter, `reads`, `payable`, `quorum`,
+`authorized`, `after` and `before` are errors on it (in Java `@Shared`, `@Reads`, `@Payable`, `@Quorum`,
+`@AuthorizedBy`, `@ValidAfter` and `@ValidBefore`), and so is a `.jsc` body that decides on time.
 </Aside>
 
-## Calling keyed objects from Java
+## Calling keyed objects
 
-The processor generates, per keyed type, a list accessor, a lookup by key, one insert method per `@OwnedInit`, and an
-object class with the keyed actions, removes and retires. Adapted from the registry's DevKit test,
+The generated clients give each keyed type an insert per initializer, a lookup by key, and a handle per object with
+its actions, removes and retires.
+
+<Tabs syncKey="client">
+<TabItem label="JavaScript">
+
+```js
+// The generated client of Registry.jsc (build/joust/Registry.js); the names follow its methods.
+const registry = new Registry(options);
+const { instance: reg } = await registry.deploy(admin, {});           // the instance and both list heads
+const { object: ballot } = await reg.cast(ann, { voter: ann.keyHash, choice: 2n });   // a Ballot keyed by Ann's key hash
+await ballot.change(ann, { pick: 7n });                                // a keyed action
+const NAME = '6e616d65';                                               // "name", hex
+const { object: entry } = await reg.claim(ann, { name: NAME, tier: 1n, guardians: [ann.keyHash], needed: 1n },
+  { lovelace: 5_000_000n });                                           // an Entry, paying 5 ADA of stake
+await entry.release(ann);                                              // remove: the name is free again
+await reg.entryExists(NAME);                                           // false
+await ballot.leave(ann);                                               // retire: the ballot stays, retired
+```
+
+A page runs keyed calls one at a time and never in a composition; see
+[Keyed objects in JavaScript](/apps/keyed-objects-js/) for what the page checks and how retries survive a reload.
+
+</TabItem>
+<TabItem label="Java">
+
+Adapted from the registry's DevKit test,
 [`RegistrySmokeDevnetTest`](https://github.com/bloxbean/joust/blob/main/examples/registry/src/test/java/org/julclang/state/examples/registry/devnet/RegistrySmokeDevnetTest.java)
 (comments added, assertions shortened):
 
@@ -202,6 +346,14 @@ assertFalse(reg.entryExists(new byte[]{0x62}));
 ballot.leave(ann);                                                   // retire: the ballot stays, retired
 assertTrue(reg.ballot(Keys.pkh(ann)).retired());
 ```
+
+</TabItem>
+</Tabs>
+
+### Calling keyed objects from Java
+
+The processor generates, per keyed type, a list accessor, a lookup by key, one insert method per `@OwnedInit`, and an
+object class with the keyed actions, removes and retires.
 
 | Generated member (for `Entry`) | What it does |
 |---|---|
@@ -250,7 +402,7 @@ endpoints (`Relay.of(backend)` wraps a CCL backend), `relayTimeout` (60 s), `set
 
 ### In a composition
 
-Inserts, removes, retires and keyed actions can run inside [`Compose`](/contracts/reads-and-composition/) with other
+On the JVM, inserts, removes, retires and keyed actions can run inside [`Compose`](/contracts/reads-and-composition/) with other
 calls. The runtime refuses, before building, two structural operations (inserts or removes) of one contract in one
 transaction, a structural operation beside another mint of the same policy, and a call on an input that the insert or
 remove already spends. A composition with a keyed call designates one input and retries as a whole.
@@ -258,7 +410,7 @@ remove already spends. A composition with a keyed call designates one input and 
 ## Cooldown and window
 
 An insert or a remove spends a neighbour, so someone could keep your node busy: insert a throwaway key next to it,
-remove it, insert again, every block. Two rules on every relink (ADR-0016 D9) stop this:
+remove it, insert again, every block. Two rules on every relink stop this:
 
 - **Window.** A transaction that relinks a node has a finite validity window of at most `linkWindowMs` (`W`). The node
   records the window's upper bound as `linkedAt`.
@@ -272,48 +424,52 @@ Throughput follows from it: each gap between two keys takes at most one insert o
 An empty registry has one gap, so a launch fills slowly at first (about one insert per 80 s with `C` = 60 s and a
 20 s window); capacity grows with the number of keys. Keys that grow monotonically (sequence numbers, timestamps)
 always insert at the tail and contend there: key by a hash of the value instead. `linkCooldownMs = 0` removes the
-cooldown, and the processor warns: the retiring exit is then no longer guaranteed against churn.
+cooldown, and the compiler warns: the retiring exit is then no longer guaranteed against churn.
 
 ## What the validator checks
 
-| Invariant | Rule |
-|---|---|
-| I44 | Keyed and head tokens are 29 bytes, `0x4B` + a hash of instance, type and key; the name is reserved |
-| I45 | One head per instance and keyed type, minted only with the instance; heads never burn |
-| I46 | A keyed token is minted only by an insert, alone under the policy, after a `Link`-spent anchor in the right place |
-| I47 | List integrity: from the head, keys strictly increase, and the list holds exactly the type's tokens, each once |
-| I48 | A node is relinked only by the insert or remove that names it; only `next` and `linkedAt` change, and its lovelace never goes down |
-| I49 | A keyed token burns only by a remove, which relinks the predecessor past it |
-| I50 | A keyed action keeps the node's token, instance, key, `next` and `linkedAt` |
-| I51 | A node's token name matches its datum's instance and key |
-| I52 | Token kinds decide arms: keyed tokens take only keyed arms, plain owned and instance tokens never take them |
-| I53 | With `signedKey`, the key signed the insert |
-| I54 | Cooldown and window, on every relink |
-| I55 | A retire keeps the token and the deposit, and pays out exactly the rest |
+- Keyed and head tokens are 29 bytes, `0x4B` + a hash of instance, type and key; the name is reserved.
+- One head per instance and keyed type, minted only with the instance; heads never burn.
+- A keyed token is minted only by an insert, alone under the policy, after a `Link`-spent anchor in the right place.
+- List integrity: from the head, keys strictly increase, and the list holds exactly the type's tokens, each once.
+- A node is relinked only by the insert or remove that names it; only `next` and `linkedAt` change, and its lovelace
+  never goes down.
+- A keyed token burns only by a remove, which relinks the predecessor past it.
+- A keyed action keeps the node's token, instance, key, `next` and `linkedAt`.
+- A node's token name matches its datum's instance and key.
+- Token kinds decide arms: keyed tokens take only keyed arms; plain owned and instance tokens never take them.
+- With a signed key, the key signed the insert.
+- Cooldown and window, on every relink.
+- A retire keeps the token and the deposit, and pays out exactly the rest.
 
-The full list, with the proof that every transaction keeps the list sorted, is ADR-0016 §3 and §3.1. The registry's
-attack suite (`RegistryAttacksTest`) requires each attack to be refused by a script, not by the ledger's first phase.
+The design record, with the proof that every transaction keeps the list sorted, is listed in
+[Architecture decisions](/project/architecture-decisions/). The registry's attack suite (`RegistryAttacksTest`)
+requires each attack to be refused by a script, not by the ledger's first phase.
 
 ## Rules and limits
 
-The processor refuses:
+The compiler refuses:
 
-- keyed types in a contract that handles native assets (any `Funds`, sends, mints, accepted assets, deposits or a
-  `@Withdraw` handler), and keyed types in contracts with MerkleMaps, `@Batched` actions or migration;
-- `@Into` moves of keyed objects;
-- a keyed type without a retiring `@OwnedDestroy(retire = true)` signed by `@SignedBy` and without `@Shared`;
-- a keyed `@OwnedAction` without `@SignedBy`, `@Quorum` or `@AuthorizedBy`;
+- keyed types in a contract that handles native assets (funds, sends, mints, burns, accepted assets, deposits or a
+  withdraw handler), and keyed types in contracts with BigMaps, batched actions or migration;
+- moves (`into`, `@Into`) of keyed objects;
+- a keyed type without a signed retiring exit that reads no shared state;
+- a keyed action without `only`, `quorum` or `authorized` (`@SignedBy`, `@Quorum` or `@AuthorizedBy`);
 - `maxDatumBytes` above 2048 in a contract with keyed types, more than 16 keyed types, two keyed types with one simple
-  name, and contract names that clash with generated ones (`Link`, `Remove_*`, `Insert_*`, `anchor`, `removed`).
+  name, and names that clash with generated ones (`Link`, `Remove_*`, `Insert_*`, `anchor`, `removed`; the
+  [.jsc reference](/languages/jsc-reference/) lists them all).
 
-It warns when a keyed `@OwnedInit` does not bind the key to the caller (neither `signedKey` nor every return being
-`new T(...)` with the key argument `ctx.caller()`): anyone could then take a name someone else wants first. The
-registry's `claim` and `grant` warn, by design: a free name goes to whoever claims it.
+It warns when a keyed initializer does not bind the key to the caller (in `.jsc`, neither `signed` nor a key taken
+from `caller`; in Java, neither `signedKey` nor every return being `new T(...)` with the key argument
+`ctx.caller()`): anyone could then take a name someone else wants first. The registry's `claim` and `grant` warn, by
+design: a free name goes to whoever claims it.
 
 Other limits:
 
-- **Script size.** The registry's validator is 14,717 bytes, close to the 15,000-byte limit for a reference script.
-  About 11 minimal keyed types fit in one contract today, not 16. Traces (`-Pjoust.traces`) push the registry over.
+- **Script size.** The registry's validator is 10,376 bytes from `Registry.jsc` and 10,289 bytes from the Java
+  example, under the 15,000-byte limit for a reference script. All sixteen keyed types fit in one contract: a contract
+  with sixteen minimal keyed types is 13,464 bytes, and `CapacityDevnetTest` creates one on DevKit with its sixteen
+  heads. Traced builds are larger: check a traced registry's size before you deploy it.
 - **Arguments.** The runtime refuses initializer and `@Init` arguments over 4,096 serialised bytes in a keyed
   contract.
 - **Locked deposits.** Heads and retired nodes keep their deposits for good, and retired nodes accumulate: the state
@@ -322,12 +478,16 @@ Other limits:
   next to it are refused.
 - **Pages.** A page runs keyed calls one at a time and never in a composition; see
   [Keyed objects in JavaScript](/apps/keyed-objects-js/).
-- **`.jsc`.** `.jsc` has no owned objects, so no keyed types (`.jsc` gets them in milestone M3); write keyed
-  contracts in Java.
+
+{/* unreleased: the smaller JuLC scripts (sizes measured on main) */}
+<Aside type="note" title="In the next release">
+The script sizes above, and the sixteen keyed types fitting, come with the compiler on `main`, which is in the next
+JOUST release; the newest [release](https://github.com/bloxbean/joust/releases) builds larger scripts.
+</Aside>
 
 ## Costs
 
-Measured on the ledger model with every script of the transaction summed, at the size caps (64-byte keys, datums at
+Measured with an earlier compiler, on the ledger model with every script of the transaction summed, at the size caps (64-byte keys, datums at
 their limit). Limits per transaction: 10,000M CPU and 14M memory on mainnet.
 
 | Transaction | CPU | Memory |
@@ -338,7 +498,7 @@ their limit). Limits per transaction: 10,000M CPU and 14M memory on mainnet.
 | Keyed action (`upgrade`) | 229.2M | 712,127 |
 | Instance creation with two heads | 382.7M | 1,230,285 |
 
-Source: ADR-0016, "Implementation notes (M1)". On Yaci DevKit, an insert with both datums at 2,048 bytes and 4,096
+These figures come from the keyed objects' design record, measured when the feature was built. On Yaci DevKit, an insert with both datums at 2,048 bytes and 4,096
 bytes of arguments makes a 9,142-byte transaction, under the 16,384-byte limit.
 
 ## Testing
@@ -350,10 +510,12 @@ concurrency, contested gaps, hostile neighbours, cooldowns, compositions and sub
 
 ## Reference
 
-- [ADR-0016: Keyed objects](https://github.com/bloxbean/joust/blob/main/docs/adr/0016-keyed-objects.md): the threat
-  model, decisions D1 to D11, the invariants, and the implementation notes of M1 to M3.
-- [Annotations: `@Owned`](/reference/annotations/#owned) and [`@OwnedDestroy`](/reference/annotations/#owneddestroy).
-- [`examples/registry`](https://github.com/bloxbean/joust/tree/main/examples/registry).
+- [.jsc reference](/languages/jsc-reference/): keyed types, `retire` and their diagnostics.
+- Java: [Annotations: `@Owned`](/reference/annotations/#owned) and [`@OwnedDestroy`](/reference/annotations/#owneddestroy).
+- [`Registry.jsc`](https://github.com/bloxbean/joust/blob/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Registry.jsc)
+  and [`examples/registry`](https://github.com/bloxbean/joust/tree/main/examples/registry).
+- The design of keyed objects (the threat model, the invariants and the proof of list integrity):
+  [Architecture decisions](/project/architecture-decisions/).
 
 ## Next steps
 

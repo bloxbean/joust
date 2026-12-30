@@ -10,8 +10,14 @@ import { Aside, LinkCard, Steps } from '@astrojs/starlight/components';
 UTxO, runs your method on the JVM, builds the transaction with cardano-client-lib (CCL) QuickTx, checks it, signs,
 submits, waits for it on chain, and retries if the state moved under it.
 
+The client is the same whether the contract is written in `.jsc` or Java, and whichever on-chain backend built it: a
+`Counter.jsc` in `src/main/jsc/` generates the same `CounterClient` as its Java twin, and the examples below work with
+either. In `.jsc` terms, an `@Init` method is the contract's `init`, an `@Action` an `action`, a `@Destroy` a `destroy`
+and a `@View` a `view`.
+
 This page shows how to use it. Every class and method named here is listed in the
-[Java runtime API reference](/reference/java-runtime-api/).
+[Java runtime API reference](/reference/java-runtime-api/). An app in TypeScript or JavaScript uses the generated
+JavaScript client instead ([Calling contracts from TypeScript](/apps/javascript-clients/)).
 
 ## Configure a StateRuntime
 
@@ -69,7 +75,7 @@ What the options mean:
 | `log(Consumer<String>)` | silent | Progress messages (`submitted ...`, retries) |
 | `referenceScript(Utxo)` | none | A known reference-script UTxO, so contracts skip scanning their address for it |
 | `onBuilt(Consumer<BuiltTx>)` | none | Observes every transaction the runtime builds |
-| `mapStore`, `mapStorePath`, `mapProver` | RocksDB at `./.joust/mpf` | Where [MerkleMap mirrors](/apps/map-mirrors/) keep their nodes |
+| `mapStore`, `mapStorePath`, `mapProver` | RocksDB at `./.joust/mpf` | Where [MerkleMap mirrors](/apps/map-mirrors/) (`BigMap` in `.jsc`) keep their nodes |
 
 ## Deploy and call
 
@@ -120,7 +126,7 @@ Each action and destroy returns a `CallResult<S>`:
 | `txHash()` | The transaction, included on chain |
 | `state()` | The state after the call; `null` after a destroy |
 | `payouts()` | The `Payout`s the contract made |
-| `events()`, `events(Class)` | The events the method emitted ([ADR-0009](/contracts/params-invariants-events/)) |
+| `events()`, `events(Class)` | The events the method emitted ([Params, invariants and events](/contracts/params-invariants-events/)) |
 
 ### Reconnect to an instance
 
@@ -202,7 +208,7 @@ clients expose as typed methods, for example `BankClient.open(...)` returning an
 `PoolClient.donateIntent(...)`, `batch(...)`, `pendingIntents()`. See [Owned objects](/contracts/owned-objects/) and
 [Batched intents](/contracts/batched-intents/).
 
-Keyed objects (ADR-0016) use `KeyedList` and `KeyedObject`: the generated
+[Keyed objects](/contracts/keyed-objects/) use `KeyedList` and `KeyedObject`: the generated
 client offers, for example, `RegistryClient.claim(...)` returning an `EntryObject`, `entry(key)`, `entryExists(key)`
 and `entryKeys()`. Every keyed operation spends one designated wallet input in all its attempts, so a retry can never
 land twice. See [Keyed objects](/contracts/keyed-objects/#calling-keyed-objects-from-java).
@@ -268,7 +274,7 @@ valid slot: sign and submit before it), `plan()` and a copy of the `transaction(
 anything but signatures, a signature by the wrong key or over another transaction, or a missing required signer is
 refused before submission.
 
-Pages should not trust whoever prepared the transaction: [JavaScript clients](/apps/javascript-clients/) verify
+Pages should not trust whoever prepared the transaction: [TypeScript and JavaScript clients](/apps/javascript-clients/) verify
 every prepared transaction against the contract's description before asking the wallet. See [Wallets](/apps/wallets/).
 
 ## The prepare service: julc-state-server
@@ -316,8 +322,8 @@ or a page worker. See [Pages](/apps/pages/).
 - `log(...)` on the builder prints each submission and each retry.
 - `onBuilt(...)` sees every transaction the runtime builds, before it is submitted or returned.
 - `-Djoust.dumpTx=<dir>` writes each submitted transaction's CBOR to `<dir>/<txHash>.cbor`.
-- A contract built with `-Ajoust.traces=true` traces the name of each failing validator check (larger scripts;
-  debugging only).
+- A contract built with `-Pjoust.traces` (the Gradle plugin; `-Ajoust.traces=true` to the processor directly) traces
+  the name of each failing validator check (larger scripts; debugging only).
 
 ## Next steps
 

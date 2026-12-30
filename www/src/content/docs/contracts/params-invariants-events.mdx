@@ -1,28 +1,80 @@
 ---
 title: Params, invariants and events
-description: Fix values at deploy time with @Params, enforce rules on every state with @Invariant, and emit events that indexers can trust.
+description: Fix values at deploy time with params, enforce rules on every state with invariants, and emit events that indexers can trust.
 ---
 
 import { Tabs, TabItem, Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
-Three features from [ADR-0009](https://github.com/bloxbean/joust/blob/main/docs/adr/0009-option-i-params-auth-invariants-events.md)
-that hand-written validators often need:
+Three features that hand-written validators often need:
 
-- **`@Params`**: values fixed when the contract is deployed (a guardian, a fee rate, another contract's policy),
+- **params**: values fixed when the contract is deployed (a guardian, a fee rate, another contract's instance),
   baked into the script itself;
-- **`@Invariant`**: rules every state must satisfy, checked on chain after every transition;
+- **invariants**: rules every state must satisfy, checked on chain after every transition;
 - **events**: records a method emits, carried in the redeemer and checked by the validator, so indexers can trust
   them.
 
-All three appear in [`examples/treasury`](https://github.com/bloxbean/joust/tree/main/examples/treasury), a multisig
-treasury. This page uses it throughout. `.jsc` has none of them yet (`.jsc` gets them in
-milestone M2): write these contracts in Java.
+All three appear in the multisig treasury,
+[`Treasury.jsc`](https://github.com/bloxbean/joust/blob/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Treasury.jsc)
+(its Java twin is [`examples/treasury`](https://github.com/bloxbean/joust/tree/main/examples/treasury)). This page
+uses it throughout.
 
-## `@Params`: deploy-time parameters
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
 
-Mark one nested record with `@Params`:
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Treasury.jsc (from line 8)"
+contract Treasury(maxDatumBytes = 640) {
+  params { guardian: Credential, maxPayout: Int }
+  state { council: List<Key>, quorum: Int, frozen: Bool }
 
-```java title="examples/treasury/src/main/java/org/julclang/state/examples/treasury/Treasury.java"
+  event Paid { to: Key, amount: Int }
+  event CouncilChanged { members: Int, quorum: Int }
+  event Frozen { frozen: Bool }
+
+  init(council: List<Key>, quorum: Int) payable {
+    return { council, quorum, frozen: false }
+  }
+
+  action fund() payable {
+    require(received > 0, "fund with some ADA")
+    return state
+  }
+
+  // Pays amount to to; needs a quorum of the council.
+  action pay(to: Key, amount: Int) quorum council quorum {
+    require(!frozen, "the treasury is frozen")
+    require(amount > 0 && amount <= params.maxPayout, "amount out of range")
+    require(amount <= balance, "not enough funds")
+    pay(to, amount)
+    emit(Paid { to, amount })
+    return state
+  }
+
+  // Replaces the council; needs a quorum of the current one. The new council must keep a reachable quorum.
+  action rotate(newCouncil: List<Key>, newQuorum: Int) quorum council quorum {
+    emit(CouncilChanged { members: newCouncil.length, quorum: newQuorum })
+    return { ...state, council: newCouncil, quorum: newQuorum }
+  }
+
+  // The guardian freezes or unfreezes the treasury.
+  action freeze(on: Bool) authorized params.guardian {
+    emit(Frozen { frozen: on })
+    return { ...state, frozen: on }
+  }
+
+  // Ends the treasury, paying everything to to; needs a quorum.
+  destroy close(to: Key) quorum council quorum {
+    pay(to, balance)
+  }
+
+  // A quorum the council can reach.
+  invariant reachable = quorum > 0 && quorum <= council.length
+}
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java title="examples/treasury/src/main/java/org/julclang/state/examples/treasury/Treasury.java (excerpt)"
 @StateContract(maxDatumBytes = 640)
 public class Treasury {
 
@@ -30,17 +82,39 @@ public class Treasury {
     public record Config(Credential guardian, BigInteger maxPayout) {}
 
     public record State(JulcList<byte[]> council, BigInteger quorum, boolean frozen) {}
+
+    public sealed interface Event permits Paid, CouncilChanged, Frozen {}
+    public record Paid(byte[] to, BigInteger amount) implements Event {}
+    public record CouncilChanged(BigInteger members, BigInteger quorum) implements Event {}
+    public record Frozen(boolean frozen) implements Event {}
     …
 }
 ```
 
-A method receives the parameters by declaring a parameter of that type:
+</TabItem>
+</Tabs>
+
+## Params: deploy-time parameters
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+Declare one `params { … }` block (at most one, at least one field). Every method (`init` included), view and
+invariant reads a field as `params.f`, as `pay` reads `params.maxPayout` above; a `fn` does not (pass it the value).
+`params` fields have the same types as state fields, plus
+`Instance<C>`, another contract's instance (see [Reads and composition](/contracts/reads-and-composition/)).
+
+</TabItem>
+<TabItem label="Java">
+
+Mark one nested record with `@Params` (above). A method receives the parameters by declaring a parameter of that
+type:
 
 - right after the state, in actions, destroys and views;
 - first, in the `@Init` (there is no state yet);
 - right after the `@Shared` state, in [owned methods](/contracts/owned-objects/).
 
-```java
+```java title="examples/treasury/src/main/java/org/julclang/state/examples/treasury/Treasury.java (excerpt)"
 @Init @Payable
 public static State open(Config cfg, JulcList<byte[]> council, BigInteger quorum, Ctx ctx) {
     return new State(council, quorum, false);
@@ -54,18 +128,26 @@ public static Spent pay(State s, Config cfg, byte[] to, BigInteger amount, Ctx c
 }
 ```
 
-The parameter is not part of the redeemer: callers cannot choose it.
+</TabItem>
+</Tabs>
+
+The params are not part of the redeemer: callers cannot choose them.
 
 ### How it works
 
-The parameters are **applied to the script** (JuLC's partial application of `@Param` fields). So:
+The params are **applied to the script** (JuLC's partial application of a validator's parameters). So:
 
-- each set of parameters is a different script, with its own hash, so its own policy id and its own address;
-- the parameters are public and fixed by that hash: nobody can change them for a deployed script;
+- each set of params is a different script, with its own hash, so its own policy id and its own address;
+- the params are public and fixed by that hash: nobody can change them for a deployed script;
 - whoever deploys chooses them, as with any parameterised validator.
 
+When the contract is created, the generated code checks the params as it checks any input (every `Key` and `Hash` 28
+bytes, maps canonical, addresses well formed), so no instance exists under params a reader would refuse.
+
+<Aside type="note" title="Java: the typed-local idiom">
+
 The generated validator declares `@Param static PlutusData PARAMS` and reads it through a **typed local** before any
-accessor:
+accessor, because JuLC needs a typed receiver before an accessor call:
 
 ```java title="TreasuryValidator.java (generated)"
 static boolean onPay(Pay r, Treasury.State current, TxInfo tx, TxInInfo own, byte[] policy, byte[] id, BigInteger inLovelace) {
@@ -74,68 +156,89 @@ static boolean onPay(Pay r, Treasury.State current, TxInfo tx, TxInInfo own, byt
     Treasury.Spent result = Treasury.pay(current, params, r.to(), r.amount(), r.ctx());
 ```
 
-JuLC needs a typed receiver before an accessor call (`params.guardian()`, not `((Config) PARAMS).guardian()`). Your
-contract code never sees `PARAMS`: it gets the typed record as a parameter. Keep the idiom in mind when you write
-plain JuLC validators with `@Param` fields, and for accessors on call results in general (`f(x).field()` needs a
-typed local first).
+Your contract code never sees `PARAMS`. Keep the idiom in mind when you write plain JuLC validators with `@Param`
+fields, and for accessors on call results in general (`f(x).field()` needs a typed local first).
 
-### Naming params in annotations
+</Aside>
 
-Annotations that name a field accept `params.<component>`:
+### Naming params in modifiers
 
-| Annotation | Example |
-|---|---|
-| `@AuthorizedBy` | `@AuthorizedBy("params.guardian")` |
-| `@Quorum` | `@Quorum(keys = "params.council", threshold = "params.quorum")` |
-| `@Reads` | `@Reads("params.oracle") Oracle.State price` ([composition](/contracts/reads-and-composition/)) |
-| `@Migrate` | `@Migrate(from = "params.previous")` ([upgrades](/contracts/upgrades/)) |
-| `@MigrateTo` | `@MigrateTo("params.next")` |
+Modifiers that name a field accept `params.f` too:
+
+| Use | `.jsc` | Java |
+|---|---|---|
+| A credential's approval | `authorized params.guardian` | `@AuthorizedBy("params.guardian")` |
+| A quorum | `quorum params.board params.boardQuorum` | `@Quorum(keys = "params.board", threshold = "params.boardQuorum")` |
+| Another contract's state ([composition](/contracts/reads-and-composition/)) | `price: reads params.oracle` | `@Reads("params.oracle") Oracle.State price` |
+| The version a migration adopts ([upgrades](/contracts/upgrades/)) | `init migrate from params.previous(…)` | `@Migrate(from = "params.previous")` |
+| The version a migration goes to | a state field only: `migrates to successor` | `@MigrateTo("params.next")` or a state field |
 
 Put anything a caller must not be able to change after deployment in the params: a governor credential, an oracle's
-policy, a cap. A state field can be changed by an action; a parameter cannot.
+instance, a cap. A state field can be changed by an action; a param cannot.
 
 ### Clients and pinning
 
-<Tabs syncKey="lang">
+<Tabs syncKey="client">
+<TabItem label="JavaScript">
+
+```js
+// A contract with params is one deployment per params value: its script applied to them
+// (published the first time; the wallet pays). The params are fixed in deployment.policy and address.
+const deployment = await rt.ensureDeployment('app.Treasury', walletA,
+  { guardian: { $variant: 'ScriptCredential', hash: guardian.hash }, maxPayout: 50_000_000n });
+const treasury = new Treasury({ service: rt.service, chain: rt.chain, deployment });
+const { instance } = await treasury.deploy(walletA, { council, quorum: 2n }, { lovelace: 200_000_000n });
+```
+
+</TabItem>
 <TabItem label="Java">
 
-```java title="examples/treasury/src/test/java/org/julclang/state/examples/treasury/TreasuryDevnetTest.java"
+```java title="examples/treasury/src/test/java/org/julclang/state/examples/treasury/TreasuryDevnetTest.java (excerpt)"
 var cfg = new Treasury.Config(new Credential.ScriptCredential(new ScriptHash(guardian.getScriptHash())),
         ADA.multiply(BigInteger.valueOf(50)));
 
 var t = TreasuryClient.deploy(runtime, cfg, a, council, BigInteger.TWO, ADA.multiply(BigInteger.valueOf(200)));
 assertEquals(TreasuryClient.policyIdFor(cfg), t.instance().contract().policyId(), "the params pin the script");
-
-var again = TreasuryClient.at(runtime, cfg, t.instanceId());   // reconnecting needs the params too
 ```
 
-</TabItem>
-<TabItem label="JavaScript">
-
-```js
-// A deployment is one applied script: the params are fixed in deployment.policy and address.
-const treasury = new Treasury({ service, chain, deployment });
-const { instance } = await treasury.deploy(walletA, { council, quorum: 2n }, { lovelace: 200_000_000n });
-```
+Reconnecting needs the params too: `TreasuryClient.at(runtime, cfg, instanceId)`.
 
 </TabItem>
 </Tabs>
 
-**Pin the policy id.** Anyone can deploy the same contract with other parameters, and its types would look the same.
-A front end that trusts a deployment should know its expected policy id (`policyIdFor(params)`) and check it.
+**Pin the policy id.** Anyone can deploy the same contract with other params, and its types would look the same. A
+front end that trusts a deployment should know its expected policy id (`policyIdFor(params)` in the Java client, the
+deployment's `policy` in JavaScript) and check it.
 
 Limits:
 
-- at most one `@Params` record per contract, and it cannot hold MerkleMaps;
-- `@Batched` methods cannot take the params yet;
+- at most one params block per contract, and it cannot hold BigMaps;
+- batched actions cannot read the params yet;
 - the runtime refuses an applied script over 15,000 bytes, which could not be published as a reference script.
 
-## `@Invariant`: rules every state keeps
+## Invariants: rules every state keeps
 
-An invariant is a `public static boolean` method that takes the state (or an owned record), optionally followed by
-the `@Params` record, and nothing else:
+An invariant is a `Bool` over the state and the params, checked on every state the contract accepts.
 
-```java title="examples/treasury/.../Treasury.java"
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Treasury.jsc (excerpt)"
+  // A quorum the council can reach.
+  invariant reachable = quorum > 0 && quorum <= council.length
+```
+
+An invariant is an expression or a block, like a view's body, without `require`. It may read the params, as
+`Council.jsc`'s `invariant withinCap { spent <= params.cap }` does, and `invariant T.name = …` holds for every owned
+object of type `T` (`invariant Item.itemPower = power <= 100` in `Guild.jsc`).
+
+</TabItem>
+<TabItem label="Java">
+
+An invariant is a `public static boolean` method marked `@Invariant` that takes the state (or an owned record),
+optionally followed by the `@Params` record, and nothing else:
+
+```java title="examples/treasury/src/main/java/org/julclang/state/examples/treasury/Treasury.java (excerpt)"
 /** A quorum the council can reach (the generated check also requires distinct, sorted 28-byte keys). */
 @Invariant
 public static boolean reachable(State s) {
@@ -143,11 +246,14 @@ public static boolean reachable(State s) {
 }
 ```
 
+</TabItem>
+</Tabs>
+
 Where it is checked:
 
 - **On chain**, on every state the validator accepts as an output: the initial state, every action's result (plain
   and asset-aware, shared and owned), and every owned object's creation. A destroy has no output to check.
-- **On the JVM**, by the generated client, before anything is built. It throws `RequireException("invariant reachable")`.
+- **Off chain**, by the client, before anything is built. It refuses the call with `invariant reachable`.
 
 So a call that would break the invariant is refused off chain, and could not pass on chain anyway. In the treasury,
 `rotate` to a council of two with a quorum of three is refused both ways.
@@ -158,14 +264,14 @@ boolean quorumShape_1 = quorumWellFormed(next.council(), next.quorum());
 return quorum && continues && paid && invariant_0 && quorumShape_1 && eventsOk;
 ```
 
-The second line is not yours: every contract with `@Quorum` gets a generated well-formedness check (strictly
+The second line is not yours: every contract with a quorum gets a generated well-formedness check (strictly
 ascending, 28-byte keys, `1 ≤ threshold ≤ n`) on the same outputs. See [Authorization](/contracts/authorization/).
 
 Rules and limits:
 
-- an invariant is not also an `@Init`, `@Action`, `@Destroy` or `@View`;
-- not with `@Batched` actions: a batch passes through intermediate states that are not checked;
-- not over MerkleMap state: on chain only the opened entries are visible, so the JVM and the chain would disagree;
+- not with batched actions: a batch passes through intermediate states that are not checked;
+- not over BigMap state: on chain only the opened entries are visible, so the two sides would disagree;
+- in `.jsc`, an invariant never depends on a time value;
 - an instance whose state already breaks an invariant (deployed by an older version, say) can only be destroyed.
 
 <Aside type="tip">
@@ -180,15 +286,32 @@ Invariants cost execution on every call. Keep them to rules that guard against l
 Cardano scripts cannot see transaction metadata, so events written there are unauthenticated: anyone can put anything
 in. JOUST carries events in the **redeemer** instead, where the validator checks them.
 
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+Declare each event with `event Name { fields }` (or `event Name` with no fields), and emit it with `emit(Name { … })`
+in an action or a destroy:
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Treasury.jsc (excerpt)"
+  event Frozen { frozen: Bool }
+
+  // The guardian freezes or unfreezes the treasury.
+  action freeze(on: Bool) authorized params.guardian {
+    emit(Frozen { frozen: on })
+    return { ...state, frozen: on }
+  }
+```
+
+Events are emitted in source order, in a loop in list order (`Council.jsc` emits one per payment), and an `emit` in an
+untaken branch does not happen. An event that carries a time value warns (`JSC9008`).
+
+</TabItem>
+<TabItem label="Java">
+
 A method emits events by returning an `events` component: a `JulcList<E>`, where `E` is a record or a sealed interface
 of the contract.
 
-```java title="examples/treasury/.../Treasury.java"
-public sealed interface Event permits Paid, CouncilChanged, Frozen {}
-public record Paid(byte[] to, BigInteger amount) implements Event {}
-public record CouncilChanged(BigInteger members, BigInteger quorum) implements Event {}
-public record Frozen(boolean frozen) implements Event {}
-
+```java title="examples/treasury/src/main/java/org/julclang/state/examples/treasury/Treasury.java (excerpt)"
 public record Spent(State state, JulcList<Payout> payouts, JulcList<Event> events) {}
 public record Changed(State state, JulcList<Event> events) {}
 
@@ -199,31 +322,34 @@ public static Changed freeze(State s, boolean frozen) {
 }
 ```
 
-The redeemer carries `events` as its last field, and the validator requires it to equal the method's result
+</TabItem>
+</Tabs>
+
+The redeemer carries the events as its last field, and the validator requires it to equal the method's result
 (`listData(redeemer.events) == listData(result.events)`). A client cannot add, drop or alter an event.
 
-Events are allowed on actions and destroys, shared and owned. Not on `@Init` or `@Batched` actions yet. They cost
+Events are allowed on actions and destroys, shared and owned. Not on `init` or batched actions yet. They cost
 redeemer bytes, so size-based fees.
 
 ### Reading events
 
-<Tabs syncKey="lang">
+<Tabs syncKey="client">
+<TabItem label="JavaScript">
+
+```js
+const paid = await treasury.at(id).pay(walletA, { to: bobKeyHash, amount: 10_000_000n }, { cosigners: [walletB] });
+paid.report.events;   // the call's events, decoded: what the validator checked
+```
+
+</TabItem>
 <TabItem label="Java">
 
-```java title="examples/treasury/.../TreasuryDevnetTest.java"
+```java title="examples/treasury/src/test/java/org/julclang/state/examples/treasury/TreasuryDevnetTest.java (excerpt)"
 var paid = t.pay(a, Keys.pkh(bob), ADA.multiply(BigInteger.TEN), b);
 BigInteger amount = paid.events(Treasury.Paid.class).get(0).amount();
 ```
 
 `CallResult.events(Class)` returns the events of a call the client submitted.
-
-</TabItem>
-<TabItem label="JavaScript">
-
-```js
-const paid = await treasury.at(id).pay(walletA, { to: bobKeyHash, amount: 10_000_000n }, { cosigners: [walletB] });
-paid.report.events;   // [{ $variant: 'Paid', to: bobKeyHash, amount: 10000000n }]
-```
 
 </TabItem>
 </Tabs>
@@ -235,7 +361,7 @@ An indexer reading events from the chain must apply the provenance rule. Events 
 - the transaction is phase-2 valid (a transaction with `isValid = false` is on chain, but none of its scripts ran);
 - the redeemer is the **Spending** redeemer of the input holding the `(policy, id)` token of the instance or object
   being followed;
-- `policy` is the expected applied script hash: with `@Params`, every parameter set is its own script, and anyone can
+- `policy` is the expected applied script hash: with params, every params set is its own script, and anyone can
   deploy one, so pin `policyIdFor(params)`;
 - the instance's lineage goes back to a deploy you know.
 
@@ -244,18 +370,19 @@ not built.
 
 ## Reference
 
-- [Annotations](/reference/annotations/): `@Params`, `@Invariant`; [State API](/reference/state-api/)
+- [.jsc reference](/languages/jsc-reference/): `params`, `invariant`, `event` and `emit`
+- Java: [Annotations](/reference/annotations/): `@Params`, `@Invariant`; [State API](/reference/state-api/)
 - Sources: [`Params.java`](https://github.com/bloxbean/joust/blob/main/julc-state-api/src/main/java/org/julclang/state/api/Params.java),
   [`Invariant.java`](https://github.com/bloxbean/joust/blob/main/julc-state-api/src/main/java/org/julclang/state/api/Invariant.java),
   [`CallResult.java`](https://github.com/bloxbean/joust/blob/main/julc-state-runtime/src/main/java/org/julclang/state/runtime/CallResult.java),
-  [`examples/treasury`](https://github.com/bloxbean/joust/tree/main/examples/treasury)
-- ADR-0009: D1 (`@Params`), D4 (`@Invariant`, I34), D5 (events, I35)
+  [`Council.jsc`](https://github.com/bloxbean/joust/blob/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Council.jsc) (params quorums, events in loops, invariants over params)
+- The design of params, invariants and events: [Architecture decisions](/project/architecture-decisions/)
 
 ## Next steps
 
 <CardGrid>
 <LinkCard title="Multisig treasury tutorial" href="/tutorials/multisig-treasury/" description="All three features in one contract, end to end." />
-<LinkCard title="Authorization" href="/contracts/authorization/" description="@Quorum and @AuthorizedBy in detail." />
+<LinkCard title="Authorization" href="/contracts/authorization/" description="quorum and authorized in detail." />
 <LinkCard title="Upgrades and migration" href="/contracts/upgrades/" description="Params that pin a previous version." />
 <LinkCard title="Reads and composition" href="/contracts/reads-and-composition/" description="Read another contract pinned in params." />
 </CardGrid>

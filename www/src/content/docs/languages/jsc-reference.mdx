@@ -1,32 +1,34 @@
 ---
 title: ".jsc reference"
-description: "The precise .jsc language: lexical rules, grammar, types and encodings, names, operators, effects, the time rule, BigMaps, the ABI manifest and diagnostics."
+description: "The precise .jsc language: lexical rules, grammar, types and encodings, names, members, modifiers, effects, the time rule, BigMaps, libraries, the ABI manifest and diagnostics."
 ---
 
 import { Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
-This page defines `.jsc`, as the front end in `julc-state-dsl` implements it
+This page defines `.jsc` as the compiler in `julc-state-dsl` implements it
 ([`v2/Lexer.java`](https://github.com/bloxbean/joust/blob/main/julc-state-dsl/src/main/java/org/julclang/state/dsl/v2/Lexer.java),
 [`v2/Parser.java`](https://github.com/bloxbean/joust/blob/main/julc-state-dsl/src/main/java/org/julclang/state/dsl/v2/Parser.java),
 [`v2/Checker.java`](https://github.com/bloxbean/joust/blob/main/julc-state-dsl/src/main/java/org/julclang/state/dsl/v2/Checker.java),
-[`v2/JavaEmitter.java`](https://github.com/bloxbean/joust/blob/main/julc-state-dsl/src/main/java/org/julclang/state/dsl/v2/JavaEmitter.java))
-and [ADR-0018](https://github.com/bloxbean/joust/blob/main/docs/adr/0018-jsc-2-immutable-contract-language.md) states
-it. For a guided introduction, read the [.jsc guide](/languages/jsc/); for the functions, the
-[standard library](/languages/jsc-std/).
+[`v2/JavaEmitter.java`](https://github.com/bloxbean/joust/blob/main/julc-state-dsl/src/main/java/org/julclang/state/dsl/v2/JavaEmitter.java)).
+For a guided introduction, read the [.jsc guide](/languages/jsc/); for the functions, the
+[standard library](/languages/jsc-std/); for the reasons behind the design,
+[Architecture decisions](/project/architecture-decisions/).
+
+Each `.jsc` contract is lowered to a Java `@StateContract` class, which the JOUST processor turns into the validator
+and the client. The tables below give, last, the Java each construct becomes: you never write it, but it is what you
+read in the generated code, and what a Java contract writes by hand.
 
 <Aside type="caution" title="A preview">
-`.jsc` is a preview: the core language of milestone M1, M2a's values and native assets (`Value`, `Address`,
-`Credential`, `funds`, `send`, `mint`, `burn`, `accept`), and M2b's params, invariants, events, `quorum` and
-`authorized`, M2c's composition (other contracts' instances and states, deposits made and received, send datums,
-stored values), `.jsc` and Java libraries (M4, below), and M3's owned and keyed objects, script purposes and
-migration.
+`.jsc` is a preview: the same file may compile to a different script hash in a later JOUST, and an independent
+security review of how `.jsc` compiles to the validator is pending. Use it on DevKit and testnets, and don't deploy it
+to hold value.
 </Aside>
 
 ## Lexical rules
 
 | Element | Rule |
 |---|---|
-| Header | Optional: when the first word of the file, after whitespace and comments, is `jsc`, it is followed by `1`. A file without a header is version 1. Any other version is refused (`JSC0113`), `jsc 2` included: it was the header of the previews, and there is no alias |
+| Header | Optional: when the first word of the file, after whitespace and comments, is `jsc`, it is followed by `1`. A file without a header is `jsc 1`. Any other version is refused (`JSC0113`), `jsc 2` included: it was the header of early previews, and there is no alias |
 | Line ends | LF or CRLF only. A lone CR, NEL, U+2028, U+2029, VT and FF are refused (`JSC0147`): some editors break lines there and a `//` comment could hide the code after them |
 | Format characters | No Unicode format character (category Cf: the bidirectional controls, zero-width characters) anywhere in the file, comments and strings included (`JSC0145`); a leading byte-order mark is allowed |
 | Comments | `//` to the end of the line, and `/* … */` |
@@ -40,9 +42,9 @@ migration.
 
 ```text
 file      = [ "jsc" "1" ] "package" seg { "." seg } { import | type | enum | fn } contract { import | type | enum | fn }
-library   = [ "jsc" "1" ] "library" seg { "." seg } { import | type | enum | fn }     ("jsc 2" is reserved and refused)
-import    = "import" "{" Ident { "," Ident } "}" "from" String     (String: "std/…", a relative "./x.jsc", or "java:<class>")
-          | "import" "contract" "{" Name "}" "from" String          (M2c: another contract, "./Name.jsc"; not in a library)
+library   = [ "jsc" "1" ] "library" seg { "." seg } { import | type | enum | fn }
+import    = "import" "{" Ident { "," Ident } "}" "from" String     (String: "std/…", a relative "./x.jsc", a package's library, or "java:<class>")
+          | "import" "contract" "{" Name "}" "from" String          (another contract, "./Name.jsc"; not in a library)
 type      = "type" Name "=" "{" { field [","] } "}"
 enum      = "enum" Name "{" { Name [ "{" { field [","] } "}" ] [","] } "}"
 field     = Ident ":" typeRef
@@ -50,29 +52,27 @@ typeRef   = Ident [ "." Name ] [ "<" typeRef { "," typeRef } ">" ]      (Oracle.
 fn        = "fn" Ident params ":" typeRef ( "=" expr | block )
 contract  = "contract" Name [ "(" option { "," option } ")" ] "{" { member } "}"
 option    = ( "minAda" | "maxDatumBytes" | "maxValidityMs" | "assetSlots" ) "=" Int [ "ada" ]
-          | "stakeSelf"                                                             (M3c: a flag, no value)
+          | "stakeSelf"                                                             (a flag, no value)
 member    = "state" "{" { field [","] } "}"          (exactly once)
           | "params" "{" { field [","] } "}"          (at most once)
           | "event" Name [ "{" { field [","] } "}" ]
-          | "invariant" [ Name "." ] Ident ( "=" expr | block )                    (T.name: M3a3)
-          | "verify" "invariant" Ident [ "=" expr ]
-          | "verify" "action" Ident "{" "ensures" Ident "=" expr { "ensures" Ident "=" expr } "}"
+          | "invariant" [ Name "." ] Ident ( "=" expr | block )                    (Name.: an owned type's invariant)
           | "init" params [ "payable" ] block
           | ( "action" | "destroy" ) Ident params { modifier } block
           | "view" Ident params ":" typeRef ( "=" expr | block )
-          | "owned" Name "{" { field [","] } "}"                                    (M3a)
-          | "owned" Name "keyed" "by" Ident [ "(" keyOpt { "," keyOpt } ")" ] "{" { field [","] } "}"   (M3b)
+          | "owned" Name "{" { field [","] } "}"
+          | "owned" Name "keyed" "by" Ident [ "(" keyOpt { "," keyOpt } ")" ] "{" { field [","] } "}"
           | "owned" ( "init" | "action" | "destroy" ) Name "." Ident params { modifier } block
-          | "withdraw" Ident params { modifier } block                              (M3c: the handlers)
+          | "withdraw" Ident params { modifier } block
           | ( "certify" | "vote" ) Ident params { modifier } ( "=" expr | block )
           | "propose" Ident params ( "=" expr | block )
-          | "init" "migrate" "from" "params" "." Ident params block                  (M3c: the adoption)
+          | "init" "migrate" "from" "params" "." Ident params block
           | fn | type | enum
 keyOpt    = "signed" | ( "maxKeyBytes" | "linkCooldownMs" | "linkWindowMs" ) "=" Int
 params    = "(" [ param { "," param } ] ")";   param = Ident ":" ( typeRef | "reads" "params" "." Ident | "shared" | "into" )
 modifier  = "payable" | "open" | "batched" [ "only" ] | ( "only" | "after" | "before" ) Ident
-          | "quorum" fieldRef fieldRef | "authorized" fieldRef | "receives" [ typeRef ] | "admits" Name   (admits: M3a3)
-          | "retire" | "migrates" "to" Ident                                          (retire: M3b; migrates to: M3c)
+          | "quorum" fieldRef fieldRef | "authorized" fieldRef | "receives" [ typeRef ] | "admits" Name
+          | "retire" | "migrates" "to" Ident
 fieldRef  = Ident | "params" "." Ident
 block     = "{" { stmt } [ [ "return" ] expr ] "}"
 stmt      = "const" Ident [ ":" typeRef ] "=" expr
@@ -95,39 +95,40 @@ Members may come in any order. A block's last expression is its value; a stateme
 
 ## Contract options
 
-| Option | Java element | Default | Meaning |
+| Option | Meaning | Default | Java element |
 |---|---|---|---|
-| `minAda` | `long minAda()` | derived from `maxDatumBytes` | Lovelace locked as the state UTxO's min-ADA deposit; below the derived value is a compile error |
-| `maxDatumBytes` | `int maxDatumBytes()` | `512` | Largest serialised state the validator accepts |
-| `maxValidityMs` | `long maxValidityMs()` | `3600000` | Widest validity interval a call that reads the transaction may use |
-| `assetSlots` | `int assetSlots()` | `4` when a method moves native assets, else `0` | Native assets the state UTxO's deposit is sized for (ADR-0007 D2); 0 to 64 |
-| `stakeSelf` | `boolean stakeSelf() = true` | off | M3c (ADR-0010 D2): a flag, written without a value (`JSC1301`). The state's address is staked to the contract's own script, so its funds earn rewards; needs a `withdraw` and a `certify` handler (`JSC1302`) |
+| `minAda` | Lovelace locked as the state UTxO's min-ADA deposit; below the derived value is a compile error | derived from `maxDatumBytes` | `long minAda()` |
+| `maxDatumBytes` | Largest serialised state the validator accepts | `512` | `int maxDatumBytes()` |
+| `maxValidityMs` | Widest validity interval a call that reads the transaction may use | `3600000` | `long maxValidityMs()` |
+| `assetSlots` | Native assets the state UTxO's deposit is sized for; 0 to 64 | `4` when a method moves native assets, else `0` | `int assetSlots()` |
+| `stakeSelf` | A flag, written without a value (`JSC1301`). The state's address is staked to the contract's own script, so its funds earn rewards; needs a `withdraw` and a `certify` handler (`JSC1302`) | off | `boolean stakeSelf() = true` |
 
 Values are non-negative integer literals (`ada` allowed); anything else is `JSC0402` or `JSC0403`.
 
 ## Types and their encodings
 
 The encoding is fixed and is what the [ABI manifest](#the-abi-manifest) states. It is JuLC's encoding of the generated
-Java, so a `.jsc` contract and a Java contract with the same state agree on chain.
+Java, so a `.jsc` contract and a Java contract with the same state agree on chain, and the Aiken backend writes the same
+data.
 
-| `.jsc` | Java | On-chain data (manifest `data`) | Notes |
+| `.jsc` | On-chain data (manifest `data`) | Notes | Java |
 |---|---|---|---|
-| `Int` | `BigInteger` | integer (`int`) | unbounded on both sides |
-| `Bool` | `boolean` | `Constr 0 []` false, `Constr 1 []` true (`bool`) | |
-| `Bytes` | `byte[]` | bytes (`bytes`) | `<`, `<=`, `>`, `>=` compare bytes |
-| `Key` | `byte[]` | bytes, 28 of them (`bytes28`) | a `Key` is a `Bytes`; the reverse only through `asKey` |
-| `Hash` | `byte[]` | bytes, 28 of them | a script hash or policy id; `asHash` |
-| `List<T>` | `JulcList<T>` | list (`list<…>`) | |
-| `Option<T>` | `Optional<T>` | `Constr 0 [x]` / `Constr 1 []` (`option<…>`) | `Option<Option<T>>` is refused (`JSC0305`) |
-| `Map<K, V>` | `JulcMap<K, V>` | map with unique keys in canonical order (`map<…>`) | `K` is `Bytes`, `Key` or `Hash`, at most 64 bytes (`JSC0308`) |
-| `BigMap<K, Int>`, `BigMap<K, Bytes>` | `MerkleMap` | the `MerkleMap` record: its root, and the reads and writes of the call (`merkleMap<…>`) | a state field only (`JSC0803`) |
-| `type R = { f: T, … }` | a generated record | `Constr 0` with the fields in declaration order | no generic records |
-| `enum E { A, B { x: Int } }` | a generated sealed interface and one record per variant | `Constr i`, `i` the variant's declaration index, then its fields | |
-| `Credential` | the ledger's `Credential` | `Constr 0 [key hash]` (`KeyCred`) / `Constr 1 [script hash]` (`ScriptCred`) | built with `keyCred(k)`, `scriptCred(h)`; read with `match c { KeyCred { key } => …, ScriptCred { hash } => … }` |
-| `Address` | the ledger's `Address` | `Constr 0 [credential, staking option]` | built with `wallet(k)`, `wallet(k, stakeKey)`, `script(h)`, `script(h, stakeKey)`; `a.payment` is its credential |
-| `Value` | the ledger's `Value` | a map of maps, each policy's token names in canonical order (shorter first: its *wire form*) | a local's, a `fn`'s, `funds`' and the effects'; M2c: a field of the state, the params, a record or a variant, never in a `List`, `Option` or `Map` (wrap it in a record) nor a method parameter (`JSC0341`) |
-| `Instance<C>` | the API's `ForeignInstance` | `Constr 0 [policy, instance id]` (`ForeignInstance`) | M2c: another contract's instance, `C` imported (`import contract`); a `params` field only (`JSC0445`), used whole as a deposit's target and by `reads` |
-| `C.State`, `C.T` | the imported contract's own records (`Oracle.State`) | as that contract encodes them | M2c: read, not stored: a `const`'s, a `fn`'s or a lambda's type, never a field, a method parameter, a memo or a datum (`JSC0446`); not matched (`JSC0446`) |
+| `Int` | integer (`int`) | unbounded | `BigInteger` |
+| `Bool` | `Constr 0 []` false, `Constr 1 []` true (`bool`) | | `boolean` |
+| `Bytes` | bytes (`bytes`) | `<`, `<=`, `>`, `>=` compare bytes | `byte[]` |
+| `Key` | bytes, 28 of them (`bytes28`) | a `Key` is a `Bytes`; the reverse only through `asKey` | `byte[]` |
+| `Hash` | bytes, 28 of them | a script hash or policy id; `asHash` | `byte[]` |
+| `List<T>` | list (`list<…>`) | | `JulcList<T>` |
+| `Option<T>` | `Constr 0 [x]` / `Constr 1 []` (`option<…>`) | `Option<Option<T>>` is refused (`JSC0305`) | `Optional<T>` |
+| `Map<K, V>` | map with unique keys in canonical order (`map<…>`) | `K` is `Bytes`, `Key` or `Hash`, at most 64 bytes (`JSC0308`) | `JulcMap<K, V>` |
+| `BigMap<K, Int>`, `BigMap<K, Bytes>` | the Merkle map record: its root, and the reads and writes of the call (`merkleMap<…>`) | a state field only (`JSC0803`) | `MerkleMap` |
+| `type R = { f: T, … }` | `Constr 0` with the fields in declaration order | no generic records | a generated record |
+| `enum E { A, B { x: Int } }` | `Constr i`, `i` the variant's declaration index, then its fields | | a generated sealed interface and one record per variant |
+| `Credential` | `Constr 0 [key hash]` (`KeyCred`) / `Constr 1 [script hash]` (`ScriptCred`) | built with `keyCred(k)`, `scriptCred(h)`; read with `match c { KeyCred { key } => …, ScriptCred { hash } => … }` | the ledger's `Credential` |
+| `Address` | `Constr 0 [credential, staking option]` | built with `wallet(k)`, `wallet(k, stakeKey)`, `script(h)`, `script(h, stakeKey)`; `a.payment` is its credential | the ledger's `Address` |
+| `Value` | a map of maps, each policy's token names in canonical order (shorter first: its *wire form*) | a local's, a `fn`'s, `funds`' and the effects'; a field of the state, the params, a record or a variant, never in a `List`, `Option` or `Map` (wrap it in a record) nor a method parameter (`JSC0341`) | the ledger's `Value` |
+| `Instance<C>` | `Constr 0 [policy, instance id]` | another contract's instance, `C` imported (`import contract`); a `params` field only (`JSC0445`), used whole as a deposit's target and by `reads` | the API's `ForeignInstance` |
+| `C.State`, `C.T` | as that contract encodes them | read, not stored: a `const`'s, a `fn`'s or a lambda's type, never a field, a method parameter, a memo or a datum (`JSC0446`); not matched (`JSC0446`) | the imported contract's own records (`Oracle.State`) |
 
 There are no strings at run time, no implicit conversions, no `null` and no generic user types. Type, enum and variant
 names start with a capital (`JSC0205`), have no `_` (`JSC0206`), share one namespace (`JSC0910`), and may not be a
@@ -136,9 +137,18 @@ name the processor generates (`Lifecycle`, `Calls`, `Step`, `Funds`, … : `JSC0
 ### Checked inputs
 
 Every `init` argument and every action and destroy parameter (the redeemer) is checked by generated code before the
-method's body runs, recursively through records, enums, lists and options: every `Key` and `Hash` is 28 bytes, and
-every `Map` has unique keys of at most 64 bytes in strictly ascending canonical order; every `Credential` holds a 28-byte
-hash, and every `Address` the ledger's encoding with a well-formed payment credential and, if it has one, a staking hash (an address with a staking pointer is refused). A checked address may still be your contract's own script, and `send` to it always fails (`#send:`). If you store an address you will send to later (a refund list, a beneficiary), refuse it when you take it: `require(paymentScript(a) == None || asHash(paymentScript(a) ?? #00) != funds.policy, "not this contract")`. A failure is a located `require` failure. View parameters are not checked: a view runs off chain on your own inputs.
+method's body runs, recursively through records, enums, lists and options:
+
+- every `Key` and `Hash` is 28 bytes;
+- every `Map` has unique keys of at most 64 bytes in strictly ascending canonical order;
+- every `Credential` holds a 28-byte hash;
+- every `Address` has the ledger's encoding, with a well-formed payment credential and, if it has one, a staking hash
+  (an address with a staking pointer is refused).
+
+A failure is a located `require` failure. A checked address may still be your contract's own script, and `send` to it
+always fails (`#send:`). If you store an address you will send to later (a refund list, a beneficiary), refuse it when
+you take it: `require(paymentScript(a) == None || asHash(paymentScript(a) ?? #00) != funds.policy, "not this contract")`.
+View parameters are not checked: a view runs off chain on your own inputs.
 
 ## Names and scope
 
@@ -157,62 +167,66 @@ hash, and every `Address` the ledger's encoding with a well-formed payment crede
 
 ## Members
 
-| Member | Generated Java | Rules |
+| Member | Rules | Generated Java |
 |---|---|---|
-| `state { … }` | `public record State(...)`, components in order | at least one field (`JSC0303`) |
-| `init(params) [payable] { … }` | `@Init public static State init(params[, Ctx ctx])` | returns the first state (`JSC0410`); only `payable` (`JSC0405`); cannot pay (`JSC0404`) |
-| `action name(params) mods { … }` | `@Action public static State name(State s__, params[, Ctx ctx])`, or a record of the state and its payouts when it pays | returns the next state (`JSC0410`) |
-| `destroy name(params) mods { … }` | `@Destroy public static JulcList<Payout> name(State s__, params, Ctx ctx)` | no result (`JSC0411`); must pay at least once (`JSC0409`); cannot be `payable` (`JSC0406`) |
-| `view name(params): T = expr` | `@View public static T name(State s__, params)` | no transaction built-ins (`JSC0415`), no `pay` |
-| `fn name(params): T = expr` | a `static` method of the contract class | pure: no state, no built-ins, no `pay` |
-| `params { … }` | `@Params public record Config(...)` | once (`JSC0431`), at least one field (`JSC0432`); read as `params.f` in methods, views and invariants, never in a `fn` (`JSC0433`) |
-| `event Name { … }` | a variant of `public sealed interface Event` | the contract's events; emitted with `emit(Name { … })` |
-| `invariant name = expr` | `@Invariant public static boolean name(State s__[, Config params__])` | a `Bool` over the state and the params, like a view's body, without `require` (`JSC0441`); not with `BigMap` state (`JSC0435`) or `batched` actions (`JSC0436`) |
-| `owned T { … }` | `@Owned public record T(...)` | M3a (ADR-0003): an owned object's record; each object is its own UTxO. Its fields follow the state's rules (no built-in name, `JSC0208`; a `BigMap` at the top, M3a2). It needs an owned init (`JSC1208`) and an escape hatch, an owned destroy without `shared`, `before` or `after` (`JSC1209`; warned, `JSC9016`, when every hatch needs the deployment's parties: `authorized params.f` or a quorum over params); a contract with owned types destroys no instance (`JSC1210`) and keeps no `BigMap` state (`JSC1211`); an owned type is no field or parameter of another value (`JSC1207`) |
-| `owned init T.m(params) [payable] { … }` | `@OwnedInit public static T m([@Shared State s, ]params[, Ctx ctx])` | returns the new object; only `payable` (`JSC0405`); cannot pay, send, mint or deposit (`JSC0404`) |
-| `owned action T.m(params) mods { … }` | `@OwnedAction public static T m(T s__[, @Shared State s], params[, Ctx ctx])`, or `TOutcome` when it has effects | its input is the object: bare names and `state` read it, and so do `only`, `after`, `before`, `quorum`; returns the next object |
-| `owned destroy T.m(params) mods { … }` | `@OwnedDestroy public static JulcList<Payout> m(T s__, …, Ctx ctx)` (or `Settled`) | pays out what the object holds (`JSC0409`) |
-| `owned T keyed by f (opts) { … }` | `@Owned(key = "f", maxKeyBytes = n, …) public record T(...)` | M3b (ADR-0016): a keyed type, one object per key per instance, in a sorted on-chain list. `f` is a `Bytes`, `Key` or `Hash` field (`JSC1241`); the options are `signed`, `maxKeyBytes = 1…64` (default 32; at least 28 with `signed`, `JSC1242`), `linkCooldownMs = 0 or 60000…3600000` (default 60,000) and `linkWindowMs = 20000…min(900000, maxValidityMs)` (default min(120,000, maxValidityMs), `JSC1243`) |
-| `owned destroy T.m() only f retire { … }` | `@OwnedDestroy(retire = true)` | M3b: a keyed type's retiring exit, its escape hatch (`JSC1245`): the node stays retired, its key taken for good; signed by `only f` and needing nobody else |
-| `withdraw m(amount: Int, args…) aud { … }` | `@Withdraw public static JulcList<Send> m(Config params__, BigInteger amount, args…[, Ctx ctx])` | M3c (ADR-0010): the contract's rewards withdrawn; its only effect is `send`, and its sends allocate the amount exactly in lovelace. `aud` is `quorum` or `authorized` over `params.*` (`JSC1312`, `JSC1313`); no state (`JSC1318`), no `received` or `balance` (`JSC1315`); its redeemer is `Rewards(74, amount, args…)` |
-| `certify m(cert: TxCert) aud = expr` | `@Certify public static boolean m(Config params__, TxCert cert)` | M3c: decides a certificate the processor's filter admits (a script credential's registration, delegation, DRep registration or update); a Bool, no effects (`JSC1319`, `JSC1341`) |
-| `vote m(voter: Voter, action: GovernanceActionId, vote: Vote) aud = expr` | `@Votes public static boolean m(Config params__, Voter voter, GovernanceActionId action, Vote vote)` | M3c: runs once per vote the voter (a script DRep or committee member) casts in the transaction; all must be allowed |
-| `propose m(p: ProposalProcedure) = expr` | `@Propose public static boolean m(Config params__, ProposalProcedure p)` | M3c: a guardrail on a proposal; no modifiers (`JSC1313`) |
-| `init migrate from params.p(old: V.State, args…) { … }` | `@Migrate(from = "params.p") public static State migrate(Config params__, V.State old, args…[, Ctx ctx])` | M3c (ADR-0011 D4): adopts an instance of the previous version `V` (an imported contract), whose policy `params.p` pins (a `Hash` or `Bytes`, `JSC1335`). No modifiers (`JSC1339`), nothing received and no effects (`JSC1338`): the new instance holds exactly the old one's lovelace. `old` is a checked input. One per contract; not beside owned objects, BigMap state or native assets (`JSC1334`) |
-| `import contract { C } from "./C.jsc"` | `import <C's package>.C;` | M2c (ADR-0018 D9): another `.jsc` contract of the build, checked on its own; its state is `C.State` and its instances `Instance<C>`. One name, the file's contract (`JSC0740`, `JSC0742`); no cycle (`JSC0743`); not twice, nor its name for another declaration (`JSC0744`); `java:` contracts not yet (`JSC0741`). Not yet: a contract whose state, declared types, events or memos use a `.jsc` or `java:` library's type cannot be imported (`JSC0746`); a library type in its methods' parameters and results is fine. |
+| `state { … }` | at least one field (`JSC0303`) | `public record State(...)`, components in order |
+| `init(params) [payable] { … }` | returns the first state (`JSC0410`); only `payable` (`JSC0405`); cannot pay (`JSC0404`) | `@Init public static State init(params[, Ctx ctx])` |
+| `action name(params) mods { … }` | returns the next state (`JSC0410`) | `@Action public static State name(State s__, params[, Ctx ctx])`, or a record of the state and its payouts when it pays |
+| `destroy name(params) mods { … }` | no result (`JSC0411`); must pay at least once (`JSC0409`); cannot be `payable` (`JSC0406`) | `@Destroy public static JulcList<Payout> name(State s__, params, Ctx ctx)` |
+| `view name(params): T = expr` | no transaction built-ins (`JSC0415`), no `pay` | `@View public static T name(State s__, params)` |
+| `fn name(params): T = expr` | pure: no state, no built-ins, no `pay` | a `static` method of the contract class |
+| `params { … }` | once (`JSC0431`), at least one field (`JSC0432`); read as `params.f` in methods, views and invariants, never in a `fn` (`JSC0433`) | `@Params public record Config(...)` |
+| `event Name { … }` | the contract's events; emitted with `emit(Name { … })` | a variant of `public sealed interface Event` |
+| `invariant name = expr` | a `Bool` over the state and the params, like a view's body, without `require` (`JSC0441`); not with `BigMap` state (`JSC0435`) or `batched` actions (`JSC0436`) | `@Invariant public static boolean name(State s__[, Config params__])` |
+| `owned T { … }` | an owned object's record; each object is its own UTxO. Its fields follow the state's rules (no built-in name, `JSC0208`; a `BigMap` at the top level only). It needs an owned init (`JSC1208`) and an escape hatch, an owned destroy without `shared`, `before` or `after` (`JSC1209`; warned, `JSC9016`, when every hatch needs the deployment's parties: `authorized params.f` or a quorum over params); a contract with owned types destroys no instance (`JSC1210`) and keeps no `BigMap` state (`JSC1211`); an owned type is no field or parameter of another value (`JSC1207`) | `@Owned public record T(...)` |
+| `owned init T.m(params) [payable] { … }` | returns the new object; only `payable` (`JSC0405`); cannot pay, send, mint or deposit (`JSC0404`) | `@OwnedInit public static T m([@Shared State s, ]params[, Ctx ctx])` |
+| `owned action T.m(params) mods { … }` | its input is the object: bare names and `state` read it, and so do `only`, `after`, `before`, `quorum`; returns the next object | `@OwnedAction public static T m(T s__[, @Shared State s], params[, Ctx ctx])`, or `TOutcome` when it has effects |
+| `owned destroy T.m(params) mods { … }` | pays out what the object holds (`JSC0409`) | `@OwnedDestroy public static JulcList<Payout> m(T s__, …, Ctx ctx)` (or `Settled`) |
+| `owned T keyed by f (opts) { … }` | a keyed type: one object per key per instance, in a sorted on-chain list. `f` is a `Bytes`, `Key` or `Hash` field (`JSC1241`); the options are `signed`, `maxKeyBytes = 1…64` (default 32; at least 28 with `signed`, `JSC1242`), `linkCooldownMs = 0 or 60000…3600000` (default 60,000) and `linkWindowMs = 20000…min(900000, maxValidityMs)` (default min(120,000, maxValidityMs), `JSC1243`) | `@Owned(key = "f", maxKeyBytes = n, …) public record T(...)` |
+| `owned destroy T.m() only f retire { … }` | a keyed type's retiring exit, its escape hatch (`JSC1245`): the node stays retired, its key taken for good; signed by `only f` and needing nobody else | `@OwnedDestroy(retire = true)` |
+| `withdraw m(amount: Int, args…) aud { … }` | the contract's rewards withdrawn; its only effect is `send`, and its sends allocate the amount exactly in lovelace. `aud` is `quorum` or `authorized` over `params.*` (`JSC1312`, `JSC1313`); no state (`JSC1318`), no `received` or `balance` (`JSC1315`); its redeemer is `Rewards(74, amount, args…)` | `@Withdraw public static JulcList<Send> m(Config params__, BigInteger amount, args…[, Ctx ctx])` |
+| `certify m(cert: TxCert) aud = expr` | decides a certificate the processor's filter admits (a script credential's registration, delegation, DRep registration or update); a `Bool`, no effects (`JSC1319`, `JSC1341`) | `@Certify public static boolean m(Config params__, TxCert cert)` |
+| `vote m(voter: Voter, action: GovernanceActionId, vote: Vote) aud = expr` | runs once per vote the voter (a script DRep or committee member) casts in the transaction; all must be allowed | `@Votes public static boolean m(Config params__, Voter voter, GovernanceActionId action, Vote vote)` |
+| `propose m(p: ProposalProcedure) = expr` | a guardrail on a proposal; no modifiers (`JSC1313`) | `@Propose public static boolean m(Config params__, ProposalProcedure p)` |
+| `init migrate from params.p(old: V.State, args…) { … }` | adopts an instance of the previous version `V` (an imported contract), whose policy `params.p` pins (a `Hash` or `Bytes`, `JSC1335`). No modifiers (`JSC1339`), nothing received and no effects (`JSC1338`): the new instance holds exactly the old one's lovelace. `old` is a checked input. One per contract; not beside owned objects, BigMap state or native assets (`JSC1334`) | `@Migrate(from = "params.p") public static State migrate(Config params__, V.State old, args…[, Ctx ctx])` |
+| `import contract { C } from "./C.jsc"` | another `.jsc` contract of the build, checked on its own; its state is `C.State` and its instances `Instance<C>`. One name, the file's contract (`JSC0740`, `JSC0742`); no cycle (`JSC0743`); not twice, nor its name for another declaration (`JSC0744`); `java:` contracts not yet (`JSC0741`). Not yet: a contract whose state, declared types, events or memos use a `.jsc` or `java:` library's type cannot be imported (`JSC0746`); a library type in its methods' parameters and results is fine | `import <C's package>.C;` |
 
 Method names are unique, and a `fn` may not share one (`JSC0202`); nor may an invariant (`JSC0224`). A method gets
-`Ctx ctx` when it is a destroy, has a modifier other than `open`, `only`, `quorum` and `authorized`, or mentions
-`caller`, `received`, `balance`, `validFrom`, `validTo`, `after` or `before`.
+the transaction context (`Ctx ctx` in the generated Java) when it is a destroy, has a modifier other than `open`,
+`only`, `quorum` and `authorized`, or mentions `caller`, `received`, `balance`, `validFrom`, `validTo`, `after` or
+`before`.
 
-**Params** (ADR-0009 D1) are fixed when the contract is deployed: the script is applied to them, so each set of params is
-its own script (pin `policyIdFor(params)`), and they are in no redeemer. An `init` takes them (first) whenever the
-contract declares them; any other method or view takes them (directly after the state) when it reads them. `Config` is
-then a reserved type name, as `Event` is in a contract with events (`JSC0225`). A batched action does not read them yet
-(`JSC0437`). M2c: the init checks them as a checked input (`#params:`: every `Key` and `Hash` 28 bytes, maps canonical,
+**Params** are fixed when the contract is deployed: the script is applied to them, so each set of params is its own
+script (pin `policyIdFor(params)`), and they are in no redeemer. An `init` takes them (first) whenever the contract
+declares them; any other method or view takes them (directly after the state) when it reads them. `Config` is then a
+reserved type name, as `Event` is in a contract with events (`JSC0225`). A batched action does not read them yet
+(`JSC0437`). The init checks them as a checked input (`#params:`: every `Key` and `Hash` 28 bytes, maps canonical,
 addresses the ledger's, every `Value` of lovelace's or 28-byte policies), so no instance is made under params whose
 values a reader would refuse.
 
-**Owned objects** (ADR-0003, M3a). An owned method names its type, `owned action Account.deposit()`. A parameter
-`bank: shared` is the instance's state, read through a reference input (never spent, so owners do not queue behind each
-other), and comes first (`JSC1205`, `JSC1206`); read its fields as `bank.paused`. In an owned action or destroy,
-`received` is what the call pays into the object and `balance` what the object holds. A method with a `shared` parameter
-takes `Ctx`, as the Java examples' owned methods do. An owned action or destroy without an audience warns (`JSC9010`:
-anyone could call it on anyone's object); say `open` when that is meant. A contract may declare several owned types
-(M3a2): each type's objects have their own datum constructor (`Holding_T`), so a method only ever runs on its own type's
-objects, and each type needs its own owned init and escape hatch (`JSC1208`, `JSC1209`, at the type). An owned type may
-keep `BigMap`s (the instance then keeps none, `JSC1211`), and an owned init may write them and `accept` native assets;
-an owned destroy may be `payable`. An instance's `init` does not accept native assets (`JSC0426`). An owned action
-with a parameter `to: into` moves its object to another instance, which consents with an action `admits T` in the same
-transaction (first parameter the object's id, then optionally the arriving object, `obj: T`). Each half reads the
-other's input, never its outcome; each half is its own call, with its own refusal class; the transaction is accepted
-only if both halves are, and `Compose` reports the first refusal in the order its calls were added. An admission's
-conditions hold for the object as it arrives (its input), not for the object that lands: if the move changes what the
-admission reads, check it on the move's side too. A destination admits one object per transaction (it has one
-redeemer), and an object that keeps a `BigMap` cannot move yet (`JSC1212`). `invariant T.name = …` holds for every
-object of type `T`.
+**Owned objects.** An owned method names its type, `owned action Account.deposit()`. A parameter `bank: shared` is the
+instance's state, read through a reference input (never spent, so owners do not queue behind each other), and comes
+first (`JSC1205`, `JSC1206`); read its fields as `bank.paused`. In an owned action or destroy, `received` is what the
+call pays into the object and `balance` what the object holds. A method with a `shared` parameter reads the
+transaction. An owned action or destroy without an audience warns (`JSC9010`: anyone could call it on anyone's
+object); say `open` when that is meant.
 
-```text
+A contract may declare several owned types: each type's objects have their own datum constructor (`Holding_T`), so a
+method only ever runs on its own type's objects, and each type needs its own owned init and escape hatch (`JSC1208`,
+`JSC1209`, at the type). An owned type may keep `BigMap`s (the instance then keeps none, `JSC1211`), and an owned init
+may write them and `accept` native assets; an owned destroy may be `payable`. An instance's `init` does not accept
+native assets (`JSC0426`).
+
+An owned action with a parameter `to: into` moves its object to another instance, which consents with an action
+`admits T` in the same transaction (first parameter the object's id, then optionally the arriving object, `obj: T`).
+Each half reads the other's input, never its outcome; each half is its own call, with its own refusal class; the
+transaction is accepted only if both halves are, and `Compose` reports the first refusal in the order its calls were
+added. An admission's conditions hold for the object as it arrives (its input), not for the object that lands: if the
+move changes what the admission reads, check it on the move's side too. A destination admits one object per
+transaction (it has one redeemer), and an object that keeps a `BigMap` cannot move yet (`JSC1212`).
+`invariant T.name = …` holds for every object of type `T`.
+
+```jsc
 contract Bank(maxDatumBytes = 160) {
   state { admin: Key, paused: Bool, withdrawLimit: Int }
   owned Account { owner: Key, saved: Int }
@@ -230,10 +244,10 @@ contract Bank(maxDatumBytes = 160) {
 }
 ```
 
-**Keyed objects** (ADR-0016, M3b). `owned Entry keyed by name (maxKeyBytes = 64) { name: Bytes, owner: Key, … }`
-makes `Entry` unique by `name` within an instance: each key is its own UTxO, a node of a sorted list whose head the
-instance's creation makes. An owned init inserts after the node whose gap the key falls into (the runtime finds it);
-the key cannot be one already taken, live or retired. A keyed type's methods are an owned type's, with its rules:
+**Keyed objects.** `owned Entry keyed by name (maxKeyBytes = 64) { name: Bytes, owner: Key, … }` makes `Entry`
+unique by `name` within an instance: each key is its own UTxO, a node of a sorted list whose head the instance's
+creation makes. An owned init inserts after the node whose gap the key falls into (the runtime finds it); the key
+cannot be one already taken, live or retired. A keyed type's methods are an owned type's, with its rules:
 
 - **The key is fixed** for the object's life (`JSC1248`): an action returns `{ ...state, … }` without it, or with it
   unchanged. To change a key, retire or remove the object and insert another.
@@ -247,13 +261,13 @@ the key cannot be one already taken, live or retired. A keyed type's methods are
 - **Time.** An insert or a removal relinks a node: its window is at most `linkWindowMs` long and starts at least
   `linkCooldownMs` after that node's last relink (the runtime waits for it). `linkCooldownMs = 0` warns (`JSC9012`). A
   key is never set from a time value (`JSC1251`).
-- **Limits** (the processor's, `JSC1244`): no native assets, batched actions or `BigMap`s in a contract with keyed types;
-  at most 16 keyed types; `maxDatumBytes` at most 2048, and a retired node's worst case must fit it (`JSC1250`). Keyed
-  objects do not move (`JSC1247`). The validator's generated names are reserved (`JSC1249`: `Link`, `Insert_m`,
-  `Remove_T`, `Head_T`, `Keyed_T`, `Retired_T`; the client's `tList`, `tExists`, `tKeys`; the handle's members; the
-  parameters `anchor`, `removed`, `instance`).
+- **Limits** (`JSC1244`): no native assets, batched actions or `BigMap`s in a contract with keyed types; at most 16
+  keyed types; `maxDatumBytes` at most 2048, and a retired node's worst case must fit it (`JSC1250`). Keyed objects do
+  not move (`JSC1247`). The validator's generated names are reserved (`JSC1249`: `Link`, `Insert_m`, `Remove_T`,
+  `Head_T`, `Keyed_T`, `Retired_T`; the client's `tList`, `tExists`, `tKeys`; the handle's members; the parameters
+  `anchor`, `removed`, `instance`).
 
-```text
+```jsc
 contract Registry(maxDatumBytes = 384) {
   state { admin: Key, isOpen: Bool }
   owned Ballot keyed by voter (signed, maxKeyBytes = 28) { voter: Key, choice: Int }
@@ -267,26 +281,29 @@ contract Registry(maxDatumBytes = 384) {
 }
 ```
 
-**Script purposes** (ADR-0010, M3c). A handler runs when the contract's script is used for a purpose other than a
-spend or a mint: `withdraw` for its own staking credential's rewards, `certify` for a certificate, `vote` for its votes
-as a DRep or committee member, `propose` for a proposal. No instance is spent, so a handler reads only its parameters,
-the params and (a withdraw handler) the transaction, and the params say who may: `quorum params.council params.n` or
+**Script purposes.** A handler runs when the contract's script is used for a purpose other than a spend or a mint:
+`withdraw` for its own staking credential's rewards, `certify` for a certificate, `vote` for its votes as a DRep or
+committee member, `propose` for a proposal. No instance is spent, so a handler reads only its parameters, the params
+and (a withdraw handler) the transaction, and the params say who may: `quorum params.council params.n` or
 `authorized params.governor`. The purposes' data is the ledger's: `TxCert`, `Voter`, `Vote`, `GovernanceActionId`,
 `ProposalProcedure`, `GovernanceAction` and the types they hold, with JuLC's constructors and fields, read by a field
 or an exhaustive `match`; never stored, passed by a caller, encoded or compared (`JSC1320`–`JSC1325`). A
 `LedgerMap<Credential, Int>` (a treasury withdrawal's, a committee update's) is read-only: `size`, `isEmpty`, `keys`,
 `values`, `get`, `has`, `any`, `all`, `fold`. `std/certs` holds the exact certificate tests (`isRegistration`,
-`delegatesOnlyTo`, `isDRepLifecycle`); a vote delegation to a given DRep is a `match` over the delegatee. Two limits:
-`ParameterChange.parameters` is `PlutusData` in the ledger and is never read (`JSC1320`), so a constitution guardrail over
-proposed parameter changes stays in Java; and a handler reads no `funds` (`JSC1315`). A withdraw handler's sends are
+`delegatesOnlyTo`, `isDRepLifecycle`); a vote delegation to a given DRep is a `match` over the delegatee.
+
+Limits: `ParameterChange.parameters` is `PlutusData` in the ledger and is never read (`JSC1320`), so a guardrail over
+proposed parameter changes stays in Java; a handler reads no `funds` (`JSC1315`). A withdraw handler's sends are
 `Value.lovelace(n)` written as such (`JSC1340`), each positive. `stakeSelf` and a withdraw handler are not accepted
 beside owned types yet (`JSC1305`).
 
 A contract with a `vote` or `propose` handler compiles without a CIP-57 blueprint: JuLC's blueprint writer has no
-vocabulary for those purposes yet, so pass `-Ajulc.blueprint=false` to `compileJava`, as examples/dsl and examples/staking
-do (every validator's own `<Name>Validator.plutus.json` is still written).
+vocabulary for those purposes yet, so a Gradle build passes `-Ajulc.blueprint=false` to `compileJava`, as examples/dsl
+and examples/staking do (every validator's own `<Name>Validator.plutus.json` is still written).
 
-```text
+```jsc
+import { isRegistration, delegatesOnlyTo } from "std/certs"
+
 contract StakedVault(stakeSelf) {
   params { council: List<Key>, quorum: Int, pool: Bytes, payee: Key, cap: Int }
   state { deposits: Int }
@@ -304,85 +321,65 @@ contract StakedVault(stakeSelf) {
 }
 ```
 
-**Migration** (ADR-0011 D4, M3c). An instance moves into its successor version in one transaction: the old version's
+**Migration.** An instance moves into its successor version in one transaction: the old version's
 `destroy upgrade() only admin migrates to successor { }` (a `Bytes` or `Hash` state field the admin sets; never a
 params field, `JSC1331`) burns its token and moves its whole value, and the new version's
 `init migrate from params.previous(old: CounterV1.State) { … }` mints the new instance for it, from the old state. A
 migrating destroy has no effects (`JSC1332`) and an audience (`JSC1333`). An action that writes the successor field
 warns (`JSC9014`: it can redirect the migration after users relied on it) unless it requires the field unset,
 `require(successor == #, "the successor is set once")`, which fixes it once; check then that the new successor is a
-28-byte policy (`require(length(next) == 28, …)`), since a set-once successor of another length could never migrate
-(review F8). The adopting version
-imports a previous version that declares a migrating destroy (`JSC1336`), and its ordinary `init` never consumes an
-instance of that version: only `init migrate` adopts one.
+28-byte policy (`require(length(next) == 28, …)`), since a set-once successor of another length could never migrate.
+The adopting version imports a previous version that declares a migrating destroy (`JSC1336`), and its ordinary
+`init` never consumes an instance of that version: only `init migrate` adopts one.
 
-**Invariants** (ADR-0009 D4) are checked by the validator on every state it accepts as an output (a creation and every
-action; a destroy has none), and by the runtime before it submits. A state that breaks one can only be destroyed.
-
-### Source verification preview
-
-Inside a contract, `verify invariant name` selects an existing executable invariant.
-`verify invariant name = expr` declares a proof-only invariant. Inside one block per action,
-name each postcondition with `ensures`.
-
-```jsc
-verify invariant nonNegative = state.count >= 0
-verify action increment {
-  ensures grows = next.count > old.count
-  ensures exact = next.count == old.count + args.by
-}
-```
-
-Run [`joust verify`](/reference/joust-cli/#source-verification-preview) to check these properties.
-A plain build checks their syntax and types without running a solver. Proof-only declarations
-add no on-chain condition. Time and balance claims require an action with transaction context.
-An owner signature or a reference input alone does not supply that context.
+**Invariants** are checked by the validator on every state it accepts as an output (a creation and every action; a
+destroy has none), and by the runtime before it submits. A state that breaks one can only be destroyed.
 
 ## Modifiers
 
-| Modifier | Annotation | Allowed on | Field type |
-|---|---|---|---|
-| `payable` | `@Payable` | `init`, `action`, an owned init, an owned action, an owned destroy (M3a2); not a keyed retiring exit (`JSC1245`), a handler (`JSC1313`) or an init migrate (`JSC1339`) | |
-| `only f` | `@SignedBy("f")` | `action`, `destroy`, an owned action or destroy (M3a: `f` is the object's field), a keyed action and its retiring exit (M3b, its signer); not a handler (`JSC1313`) | `Key` (`JSC0311`) |
-| `after f` | `@ValidAfter("f")` | `action`, `destroy`, an owned action or destroy (an owned destroy with it is no escape hatch, `JSC1209`); not a retiring exit (`JSC1245`) or a handler (`JSC1313`) | `Int` |
-| `before f` | `@ValidBefore("f")` | as `after f` | `Int` |
-| `open` | none | `action`, `destroy`, an owned action or destroy; not a keyed action (`JSC1246`) or a handler (`JSC1313`) | |
-| `batched` | `@Batched` | `action` (`JSC0418`) | |
-| `batched only` | `@Batched(only = true)`: intent-only, no direct call | `action` | |
-| `quorum k t` | `@Quorum(keys = "k", threshold = "t")` | `action`, `destroy`, an owned action or destroy (the object's fields or `params.f`), a keyed action; a withdraw, certify or vote handler over `params.*` only (`JSC1312`, `JSC1313`); not a retiring exit (`JSC1245`), a propose handler (`JSC1313`) or a batched action (`JSC0417`) | `List<Key>` and `Int`, both state fields or both `params.f` (`JSC0439`) |
-| `authorized c` | `@AuthorizedBy("c")` | as `quorum k t` | `Credential`, a state field (an owned method: the object's) or `params.f` |
-| `receives`, `receives T` | `@Receives`, and the method takes `Funds` | `action` (`JSC0447`), not `batched` | `T`: the type of the deposits' memos, each a checked input |
-| `admits T` | `@Admits("T")` | an instance `action`, not `batched` (`JSC1212`), whose first parameter is the arriving object's id (`Bytes`) and whose optional second is the object as it arrives (`T`; not for a type that keeps a `BigMap`, `JSC1212`); `T` an owned type with a move (`into`, `JSC1214`), never a keyed type (`JSC1247`) | |
-| `retire` | `@OwnedDestroy(retire = true)` | an owned destroy of a keyed type (`JSC1245`) | |
-| `migrates to f` | `@MigrateTo("f")` | an instance `destroy` (`JSC1330`) | `Bytes` or `Hash`, a state field, not a time value (`JSC1330`, `JSC1331`) |
+| Modifier | Meaning | Allowed on | Field type | Java annotation |
+|---|---|---|---|---|
+| `payable` | the call may add lovelace (`received`) | `init`, `action`, an owned init, action or destroy; not a keyed retiring exit (`JSC1245`), a handler (`JSC1313`) or an init migrate (`JSC1339`) | | `@Payable` |
+| `only f` | the key in `f` must sign | `action`, `destroy`, an owned action or destroy (`f` is the object's field), a keyed action and its retiring exit (its signer); not a handler (`JSC1313`) | `Key` (`JSC0311`) | `@SignedBy("f")` |
+| `after f` | valid only when the whole validity window is after `f` | `action`, `destroy`, an owned action or destroy (an owned destroy with it is no escape hatch, `JSC1209`); not a retiring exit (`JSC1245`) or a handler (`JSC1313`) | `Int` | `@ValidAfter("f")` |
+| `before f` | valid only when the whole validity window is before `f` | as `after f` | `Int` | `@ValidBefore("f")` |
+| `open` | anyone may call this method that pays | `action`, `destroy`, an owned action or destroy; not a keyed action (`JSC1246`) or a handler (`JSC1313`) | | none |
+| `batched` | the action also runs as an intent that a batcher applies | `action` (`JSC0418`) | | `@Batched` |
+| `batched only` | intent-only, no direct call | `action` | | `@Batched(only = true)` |
+| `quorum k t` | at least `t` of the keys `k` sign | `action`, `destroy`, an owned action or destroy (the object's fields or `params.f`), a keyed action; a withdraw, certify or vote handler over `params.*` only (`JSC1312`, `JSC1313`); not a retiring exit (`JSC1245`), a propose handler (`JSC1313`) or a batched action (`JSC0417`) | `List<Key>` and `Int`, both state fields or both `params.f` (`JSC0439`) | `@Quorum(keys = "k", threshold = "t")` |
+| `authorized c` | the key credential `c` signs, or the script `c` approves this call | as `quorum k t` | `Credential`, a state field (an owned method: the object's) or `params.f` | `@AuthorizedBy("c")` |
+| `receives`, `receives T` | takes the deposits made into this instance, with memos of type `T`; the method takes `Funds` | `action` (`JSC0447`), not `batched` | `T`: the type of the deposits' memos, each a checked input | `@Receives` |
+| `admits T` | consents to an object of owned type `T` moving into this instance | an instance `action`, not `batched` (`JSC1212`), whose first parameter is the arriving object's id (`Bytes`) and whose optional second is the object as it arrives (`T`; not for a type that keeps a `BigMap`, `JSC1212`); `T` an owned type with a move (`into`, `JSC1214`), never a keyed type (`JSC1247`) | | `@Admits("T")` |
+| `retire` | the keyed object retires: its node stays, its key taken for good | an owned destroy of a keyed type (`JSC1245`) | | `@OwnedDestroy(retire = true)` |
+| `migrates to f` | the instance moves into the successor version whose policy `f` holds | an instance `destroy` (`JSC1330`) | `Bytes` or `Hash`, a state field, not a time value (`JSC1330`, `JSC1331`) | `@MigrateTo("f")` |
 
-`quorum k t` (ADR-0009 D2) holds when at least `t ≥ 1` of the transaction's signatories are in `k`, read from the
-input state, never the result. Every state the validator accepts as an output keeps each state quorum *well formed*
-(keys strictly ascending, so distinct, each 28 bytes, and 1 ≤ `t` ≤ their number), and a params quorum is checked at
-creation, so no rotation can lock the contract. `authorized c` (ADR-0009 D3) holds when the key credential `c` signed, or
-the script `c` is withdrawn from in the transaction with an `Approvals` redeemer listing `(policy, instance, action)` (a
-native script, which has no redeemer, approves through its withdrawal alone); never this contract's own script or a JOUST
-verifier. Both are an audience (J16). Neither is allowed in an `init`
-(`JSC0405`) or a batched action (`JSC0417`), and neither field holds a time value (`JSC0524`). A contract with a quorum over
-state fields has no batched actions (`JSC0440`, ADR-0009 r3): a batch's states are not checked, so a batched action could
-make the quorum unreachable; a quorum over params may be combined with them. `quorum` and
-`authorized` are modifier words only in a method's header: a state field may be called `quorum` (`quorum council quorum`).
+`quorum k t` holds when at least `t ≥ 1` of the transaction's signatories are in `k`, read from the input state, never
+the result. Every state the validator accepts as an output keeps each state quorum *well formed* (keys strictly
+ascending, so distinct, each 28 bytes, and 1 ≤ `t` ≤ their number), and a params quorum is checked at creation, so no
+rotation can lock the contract. `authorized c` holds when the key credential `c` signed, or the script `c` is withdrawn
+from in the transaction with an `Approvals` redeemer listing `(policy, instance, action)` (a native script, which has no
+redeemer, approves through its withdrawal alone); never this contract's own script or a JOUST verifier. Both are an
+audience. Neither is allowed in an `init` (`JSC0405`) or a batched action (`JSC0417`), and neither field holds a time
+value (`JSC0524`). A contract with a quorum over state fields has no batched actions (`JSC0440`): a batch's states are
+not checked, so a batched action could make the quorum unreachable; a quorum over params may be combined with them.
+`quorum` and `authorized` are modifier words only in a method's header: a state field may be called `quorum`
+(`quorum council quorum`).
 
-Modifiers name state fields (`quorum` and `authorized` also `params.f`), never parameters (`JSC0310`). Each is given at most once (`JSC0416`). A `batched` action
-cannot also have `only`, `after` or `before` (`JSC0417`): the batcher signs a batch and sets its window, so check the
-caller or the time in the body. A paying one says `open` (`JSC0420`): an intent authorises its action until its
-deadline, against the state a batcher applies it to, in the batcher's order, so keep deadlines short and bound
-order-sensitive arguments. A contract with `BigMap` state cannot have batched actions (`JSC0419`). `batched only`
-followed by an identifier that is not a modifier reads as `batched` plus `only f` (then refused), and the modifier
-words are no field or binding name (`JSC0211`).
+Modifiers name state fields (`quorum` and `authorized` also `params.f`), never parameters (`JSC0310`). Each is given at
+most once (`JSC0416`). A `batched` action cannot also have `only`, `after` or `before` (`JSC0417`): the batcher signs a
+batch and sets its window, so check the caller or the time in the body. A paying one says `open` (`JSC0420`): an
+intent authorises its action until its deadline, against the state a batcher applies it to, in the batcher's order, so
+keep deadlines short and bound order-sensitive arguments. A contract with `BigMap` state cannot have batched actions
+(`JSC0419`). `batched only` followed by an identifier that is not a modifier reads as `batched` plus `only f` (then
+refused), and the modifier words are no field or binding name (`JSC0211`).
 
-**Composition (M2c, ADR-0011).** A parameter `p: reads params.f` is the state of the instance the params field `f` (an
-`Instance<C>`) names, read from a reference input the validator authenticates (`@Reads("params.f") C.State p`, placed
-right after the params): in an action or a destroy (`JSC0443`), of a contract without `BigMap` state (`JSC0451`); the
-state is a checked input (`#read:`). A field the other contract sets from its own window is a time value: check
-staleness with `require(before(p.updatedAt + maxAge))`. An action that `receives` takes the deposits claimed on its
-output, `funds.deposits` (`JSC0448` elsewhere), each with `d.value` and, for `receives T`, `d.memo` (each memo decoded and
-checked where the action starts: `#memo:`). It also takes `Ctx`.
+**Composition.** A parameter `p: reads params.f` is the state of the instance the params field `f` (an `Instance<C>`)
+names, read from a reference input the validator authenticates (`@Reads("params.f") C.State p`, placed right after the
+params): in an action or a destroy (`JSC0443`), of a contract without `BigMap` state (`JSC0451`); the state is a
+checked input (`#read:`). A field the other contract sets from its own window is a time value: check staleness with
+`require(before(p.updatedAt + maxAge))`. An action that `receives` takes the deposits claimed on its output,
+`funds.deposits` (`JSC0448` elsewhere), each with `d.value` and, for `receives T`, `d.memo` (each memo decoded and
+checked where the action starts: `#memo:`). It also reads the transaction.
 
 **What composition trusts.** Nothing on chain binds an `Instance<C>` to `C`: the deployer who sets the params must point
 it at an instance of `C` (for a deposit, one whose contract receives), and a deposit into a script that ignores deposit
@@ -429,15 +426,16 @@ Lowest first. Binary operators are left-associative; comparisons do not chain (`
 ### Equality
 
 `==` and `!=` are defined on `Int`, `Bool`, `Bytes`, `Key`, `Hash`, lists, maps, options, records and enums whose
-components are comparable. They lower to generated helpers: field by field, `ByteStringLib.equals` on bytes,
-`compareTo == 0` on integers, element by element on lists and maps, tag then fields on enums and options. No `.jsc`
-equality is Java `equals` or a reference comparison. `xs.contains`, `indexOf`, `m.get`, `m.has` use the same rules. A
-`BigMap`, or a state holding one, is not comparable (`JSC0812`): it is a witness of a Merkle root, not its contents.
+components are comparable. They compare field by field, bytes by their contents, integers by value, lists and maps
+element by element, enums and options by tag then fields; in the generated Java they are generated helpers
+(`ByteStringLib.equals` on bytes, `compareTo == 0` on integers), never Java `equals` or a reference comparison.
+`xs.contains`, `indexOf`, `m.get`, `m.has` use the same rules. A `BigMap`, or a state holding one, is not comparable
+(`JSC0812`): it is a witness of a Merkle root, not its contents.
 
 ### Laziness
 
 Only the taken arm of `if`, `match` and `?:`, the needed side of `&&` and `||`, and the default of `??` when the
-option is empty run, on the JVM and on chain. A division, a failing `require` or a map read in an untaken branch
+option is empty run, off chain and on chain. A division, a failing `require` or a map read in an untaken branch
 never happens.
 
 ### Lists, maps and options
@@ -471,42 +469,42 @@ leave it fails, as the ledger's builtins do on-chain.
 `funds` is the native assets a call sees, in an `init`, action or destroy: `funds.received` (what the caller offers,
 no lovelace: that is `received`), `funds.held` (what the instance holds besides lovelace and its own token),
 `funds.policy` (the contract's policy) and `funds.self` (the instance's token name). A method that reads `funds`, or
-sends, mints, burns, accepts or receives, is lowered with the processor's `Funds` parameter. `funds.deposits` (M2c) is a
+sends, mints, burns, accepts or receives, is lowered with the processor's `Funds` parameter. `funds.deposits` is a
 receiving action's deposits.
 
-**Stored values (M2c).** A field of the state, the params, a record or a variant may be a `Value`. It is stored in its
-wire form (cardano-client-lib's canonical order) and read back in the ledger's: the lowering converts where the field is
-read (`ValueAdapter.fromWire`, which also refuses a malformed one) and where the record is built (`ValueAdapter.toWire`),
-so the datum the validator compares is the one the runtime writes.
+**Stored values.** A field of the state, the params, a record or a variant may be a `Value`. It is stored in its wire
+form (cardano-client-lib's canonical order) and read back in the ledger's: the generated code converts where the field
+is read (`ValueAdapter.fromWire`, which also refuses a malformed one) and where the record is built
+(`ValueAdapter.toWire`), so the datum the validator compares is the one the runtime writes.
 
 ## Effects and audiences
 
 | Statement | Effect | Generated check (key) |
 |---|---|---|
 | `pay(to, n)` | a payout of `n` lovelace to the key `to`; 0 is skipped | `n` is not negative (`#pay:`) |
-| `send(to, v)`, `send(to, v, d)` | an output of `v` to the address `to`; M2c: with the inline datum `d`, any value of the contract's own types, built by a generated encoder | every quantity positive, no reserved name of the own policy, never to the contract's own script (`#send:`) |
-| `deposit(i, v, m)` | M2c (ADR-0011 D3): `v` into the instance `i` (an `Instance<C>` from the params), which `C`'s receiving action takes in the same transaction; `m` the memo, any value of the contract's own types | `v` not empty, every quantity positive, no reserved-kind name under any policy (`#deposit:`). The target's contract must receive (`JSC0449`), and one of its receiving actions decode the memo (`JSC0450`); no time value in `v` (`JSC0526`) |
+| `send(to, v)`, `send(to, v, d)` | an output of `v` to the address `to`; with `d`, the inline datum `d`, any value of the contract's own types, built by a generated encoder | every quantity positive, no reserved name of the own policy, never to the contract's own script (`#send:`) |
+| `deposit(i, v, m)` | `v` into the instance `i` (an `Instance<C>` from the params), which `C`'s receiving action takes in the same transaction; `m` the memo, any value of the contract's own types | `v` not empty, every quantity positive, no reserved-kind name under any policy (`#deposit:`). The target's contract must receive (`JSC0449`), and one of its receiving actions decode the memo (`JSC0450`); no time value in `v` (`JSC0526`) |
 | `mint(name, n)`, `burn(name, n)` | `n` more, or fewer, of the own policy's `name`; the net is what the transaction mints | `n` positive, `name` a user token of at most 32 bytes (`#mint:`) |
 | `accept(v)` | the method takes in `v` | native assets only, every quantity positive (`#accept:`); at the end, the sum accepted equals `funds.received` (`#funds:`) |
-| `emit(e)` | an event (a value of the contract's `Event`), in source order | none in the method; the validator requires the redeemer to carry exactly these events (ADR-0009 D5) |
+| `emit(e)` | an event (a value of the contract's `Event`), in source order | none in the method; the validator requires the redeemer to carry exactly these events |
 
 Each kind accumulates **in source order** (in a `for`, in list order; an effect in an untaken branch does not happen);
 `mint` and `accept` are net sums. An `init` takes no effect but may read `funds` (`JSC0404`; `accept` in an init is
 not supported yet, `JSC0426`). `accept` needs `payable` (`JSC0422`), and a payable method that reads `funds`, sends,
 mints or burns must state what it takes in, `accept(Value.none())` for nothing (`JSC0423`). A method that can reach a
-`pay`, `send`, `mint`, `burn` or `deposit` in any arm or loop must have `only <field>` or `open` (`JSC0408`). A deposit
-alone takes no `Funds` (a payable method that only deposits takes ADA). An action that deposits returns `Outcome` with
-`deposits`; a destroy that deposits returns `Settled`. A contract with native
-assets has no `batched` actions (`JSC0424`). An action with effects returns `Outcome`, or `Received` when it takes native
-assets; a destroy that sends, mints, burns or emits returns `Settled` (the processor's result records). A batched action
-never returns events: when a direct action's `Outcome` holds them, a batched action that pays returns
-`Stepped(state, payouts)`. These names, and the annotations the lowering imports (`Invariant`, `Params`, `Quorum`,
-`AuthorizedBy`), are reserved. Events (M2b) come
-last in each record, and a method whose record has them carries them last in its redeemer (empty when it emits none). An
-`emit` is allowed in an action or a destroy (`JSC0413`), not in a batched action (`JSC0425`); the contract must declare
-an event (`JSC0438`).
+`pay`, `send`, `mint`, `burn` or `deposit` in any arm or loop must have an audience, `only <field>`, `quorum`,
+`authorized` or `open` (`JSC0408`). A deposit alone takes no `Funds` (a payable method that only deposits takes ADA). A
+contract with native assets has no `batched` actions (`JSC0424`). An `emit` is allowed in an action or a destroy
+(`JSC0413`), not in a batched action (`JSC0425`); the contract must declare an event (`JSC0438`).
 
-## Time (D11)
+In the generated Java, an action with effects returns `Outcome` (with `deposits` when it deposits), or `Received` when
+it takes native assets; a destroy that sends, mints, burns, deposits or emits returns `Settled` (the processor's result
+records). A batched action never returns events: when a direct action's `Outcome` holds them, a batched action that
+pays returns `Stepped(state, payouts)`. These names, and the annotations the generated code imports (`Invariant`,
+`Params`, `Quorum`, `AuthorizedBy`), are reserved. Events come last in each record, and a method whose record has them
+carries them last in its redeemer (empty when it emits none).
+
+## Time
 
 `validFrom` and `validTo` are the only sources of *time values*. A value is a time value if it depends on one through
 any expression (`min`, `max` and `abs` included), a `const`, a `fn` argument, a record, list, map or option, a lambda
@@ -517,8 +515,8 @@ manifest lists them as `timeFields`).
   collection predicate, or a comparison whose result is used (`JSC0502`, `JSC0514`). The only comparisons with time
   are `after(t)` and `before(t)`, which hold for the whole window and are allowed only as the condition of a `require`
   or an operand of `&&` or `||` at its top (`JSC0506`); never under `!`, in an `if`, a `?:`, a `const`, a `fn` or a
-  lambda (`JSC0504`), nor in a view (`JSC0503`). `t` may be a stored time, but not one computed from this call's window (`JSC0505`:
-  `after(validFrom - 1)`).
+  lambda (`JSC0504`), nor in a view (`JSC0503`). `t` may be a stored time, but not one computed from this call's window
+  (`JSC0505`: `after(validFrom - 1)`).
 - **Shapes are never time values**: a value's constructor, an option's presence, a list's length and a map's keys.
   So `match` may scrutinise a value holding a time value (its bindings stay time values), and `xs.isEmpty`,
   `m.has(k)` and `== None` are ordinary.
@@ -527,8 +525,8 @@ manifest lists them as `timeFields`).
   `Hash` conversion (`JSC0507`), a `BigMap<K, Int>` value (`JSC0518`), a `Value`'s quantity (`JSC0519`), any part of a
   sent or accepted value (`JSC0520`, `JSC0522`) or a mint or burn quantity (`JSC0521`), and it never decides whether
   `paymentKey` or `paymentScript` is `Some` (`JSC0523`). A field that holds a time value is never a quorum's keys or
-  threshold or an authorized credential (`JSC0524`), and an invariant never depends on one (`JSC0525`). A `fn` called with a time argument is checked with that
-  parameter as a time value.
+  threshold or an authorized credential (`JSC0524`), and an invariant never depends on one (`JSC0525`). A `fn` called
+  with a time argument is checked with that parameter as a time value.
 - **Flowing.** Arithmetic on time values is allowed, and they may set state and amounts. A payout set by one must be
   exactly `pay(to, max(0, …))` (`JSC0501`). Warnings name the bias: a stored window value (`JSC9003`), a value derived
   from a stored time (`JSC9004`), a payout (`JSC9005`), an event that carries one (`JSC9008`).
@@ -551,15 +549,14 @@ For accrual that pays the caller, measure from `validFrom` (`elapsedSince(t)`); 
   `BigMap<K, Bytes>` tells absence from empty bytes. Keys of `set` and `delete` are at most 64 bytes.
 - A method reads its own writes through the chain: `balances.set(caller, left)[to]`.
 
-Every read and write is proven against the root by the shared map verifier ([MerkleMaps](/contracts/merklemaps/)).
+Every read and write is proven against the root by the shared map verifier ([BigMaps](/contracts/merklemaps/)).
 
 ## Libraries
 
-A file headed `library <package>` is a **`.jsc` library** (ADR-0018 D9): imports, types, enums and fns, and no contract
-(`JSC0711`). Contracts and other libraries import from it by its path relative to the importing file:
+A file headed `library <package>` is a **`.jsc` library**: imports, types, enums and fns, and no contract (`JSC0711`).
+Contracts and other libraries import from it by its path relative to the importing file:
 
-```jsc
-// contracts/app/fees.jsc
+```jsc title="contracts/app/fees.jsc"
 jsc 1
 library app
 
@@ -570,8 +567,7 @@ fn fee(amount: Int, bps: Int): Int = amount * bps / 10_000
 fn rate(t: Tier): Int = match t { Basic => 100, Gold { since } => since >= 10 ? 25 : 50 }
 ```
 
-```jsc
-// contracts/app/Shop.jsc
+```jsc title="contracts/app/Shop.jsc"
 jsc 1
 package app
 
@@ -589,14 +585,14 @@ contract Shop {
 
 | Rule | |
 |---|---|
-| The class | A library lowers to a JuLC `@OnchainLibrary` class of its package, named by its file: `fees.jsc` is `app.Fees` (`JSC0705` when the file name makes no class name). Its fns are `public static`, its types nested records and sealed interfaces (`Fees.Line`, `Fees.Tier`), so **Java contracts call it** as they call any on-chain library (`examples/dsl`'s `JavaShop.java`). Its generated helpers are package-private, named with `__`. A Java caller skips `.jsc`'s ingress checks: the library's fns assume a `Key` of 28 bytes, a `Hash` of 28 or 32 and canonical maps, which only `.jsc` callers guarantee, so a Java contract that builds `new Fees.Line(bytes, …)` checks those lengths itself |
-| Imports | `./x.jsc` and `../dir/x.jsc`, resolved from the importing file and never outside the source folder (`JSC0706`). Only a library can be imported (`JSC0708`), and only names it declares (`JSC0708`). Libraries may import libraries, without cycles (`JSC0707`) |
 | Scope | A file sees its own declarations and the names it imports; importing an enum brings its variants. A library's other declarations are not in scope (`JSC0710`), but its values flow: a fn may return a record whose type the caller did not import, and the caller reads its fields. `std` imports are per file |
-| One namespace | The declarations of a build (a contract and every library it imports, transitively) share one namespace: no two of them, in any of its files, have the same name (`JSC0709`), and none takes a library's class name. No binding (a parameter, const, lambda parameter or match binding) takes a library's class name either, and two libraries of a build never share a file name, even in different packages (`JSC0709`): the generated Java names a library by its class. A method of the contract named like a library variant is refused as for its own (`JSC0203`). Known limit: two third-party libraries that declare one name cannot be combined, as there is no aliasing yet |
-| Checking | A library is checked on its own, and again in each contract that imports it. The time rule (D11) runs through library calls: a library fn called with a time value is checked with that parameter marked, so a division or a `require` on it is refused at the call. An error in a library is reported at the import that brings it into the build, naming the library's own position (`JSC0712`) |
+| Imports | `./x.jsc` and `../dir/x.jsc`, resolved from the importing file and never outside the source folder (`JSC0706`). Only a library can be imported (`JSC0708`), and only names it declares (`JSC0708`). Libraries may import libraries, without cycles (`JSC0707`) |
+| One namespace | The declarations of a build (a contract and every library it imports, transitively) share one namespace: no two of them, in any of its files, have the same name (`JSC0709`), and none takes a library's class name. No binding (a parameter, const, lambda parameter or match binding) takes a library's class name either, and two libraries of a build never share a file name, even in different packages (`JSC0709`): the generated code names a library by its class. A method of the contract named like a library variant is refused as for its own (`JSC0203`). Known limit: two third-party libraries that declare one name cannot be combined, as there is no aliasing yet |
+| Checking | A library is checked on its own, and again in each contract that imports it. The [time rule](#time) runs through library calls: a library fn called with a time value is checked with that parameter marked, so a division or a `require` on it is refused at the call. An error in a library is reported at the import that brings it into the build, naming the library's own position (`JSC0712`) |
 | Inputs | A library's types are checked inputs like the contract's: a `Line` in a redeemer has its `Key` checked to 28 bytes before the method runs |
-| Artifacts | A library has no ABI manifest of its own: each contract's manifest states the library types its datum and redeemers reach (`"kind": "library"`, with the library's class). Each contract's IR export carries the libraries it imports (format 2), so the JavaScript reference interpreter evaluates their fns, and its message map lists a library's messages with the library's file (`"file": "fees.jsc"`) |
-| Identity | A library's package and file name are its class, which importing files and Java contracts name: renaming either is a code change of every importer, and may change the scripts that use it: JuLC's shape-check ids follow library class names (JuLC ADR-078) |
+| Artifacts | A library has no ABI manifest of its own: each contract's manifest states the library types its datum and redeemers reach (`"kind": "library"`, with the library's class). Each contract's IR export carries the libraries it imports, so the JavaScript reference interpreter evaluates their fns, and its message map lists a library's messages with the library's file (`"file": "fees.jsc"`) |
+| The class | A library lowers to a JuLC `@OnchainLibrary` class of its package, named by its file: `fees.jsc` is `app.Fees` (`JSC0705` when the file name makes no class name). Its fns are `public static`, its types nested records and sealed interfaces (`Fees.Line`, `Fees.Tier`), so **Java contracts call it** as they call any on-chain library (`examples/dsl`'s `JavaShop.java`). Its generated helpers are package-private, named with `__`. A Java caller skips `.jsc`'s input checks: the library's fns assume a `Key` of 28 bytes, a `Hash` of 28 or 32 and canonical maps, which only `.jsc` callers guarantee, so a Java contract that builds `new Fees.Line(bytes, …)` checks those lengths itself |
+| Identity | A library's package and file name are its class, which importing files and Java contracts name: renaming either is a code change of every importer, and may change the scripts that use it, since JuLC's shape-check ids follow library class names |
 
 ### Library packages and `joust.lock`
 
@@ -610,19 +606,19 @@ import { cap } from "java:acme.allow.Limits"      // node_modules/<any package>/
 ```
 
 A package library's own relative imports stay inside its package (`JSC0706`). A Java library from a package is
-certified like one from Gradle's `joustLibrary`, and the same codes apply. Of a package's Java sources, a build compiles
-only the source closure of each library a `.jsc` file imports with `java:` or a hand-written Java contract imports; no
-other package source reaches the build. Links under `joust-lib/` are not followed, and two packages that ship one Java
-path are refused, as is a library that declares a class in one of the project's own packages.
+certified as described [below](#java-libraries-java), and the same codes apply. Of a package's Java sources, a build
+compiles only the source closure of each library a `.jsc` file imports with `java:` or a hand-written Java contract
+imports; no other package source reaches the build. Links under `joust-lib/` are not followed, and two packages that
+ship one Java path are refused, as is a library that declares a class in one of the project's own packages.
 
 **`joust.lock`** (committed at the project's root) pins every library that comes from **outside the project's sources**
 by the SHA-256 of its on-chain sources: a package's `.jsc` library (with the libraries it imports), or a Java library's
 source closure (every source file its class's file names, transitively; keyed by its path inside `joust-lib/`), whether
-a `.jsc` file imports it with `java:` or a hand-written Java contract imports it (ADR-0018 J12). `joust build` lists every library it used with its hash. It fails with `JSC0731` when
-such a library is not pinned, and with `JSC0732` when its sources differ from the pin. Review the library, then run
-`joust build --accept-lock`, which writes the lock to commit. The project's own `.jsc` libraries are part of its sources
-and are not pinned. On Gradle, `generateJsc` checks `joust.lock` for the `joustLibrary` libraries, and `acceptJoustLock`
-writes it.
+a `.jsc` file imports it with `java:` or a hand-written Java contract imports it. `joust build` lists every library it
+used with its hash. It fails with `JSC0731` when such a library is not pinned, and with `JSC0732` when its sources
+differ from the pin. Review the library, then run `joust build --accept-lock`, which writes the lock to commit. The
+project's own `.jsc` libraries are part of its sources and are not pinned. On Gradle, `generateJsc` checks `joust.lock`,
+and `acceptJoustLock` writes it.
 
 ```json
 { "lock": 1, "libraries": { "@acme/fees/fees.jsc": "…64 hex…", "java:acme.allow.Limits": "…64 hex…" } }
@@ -631,28 +627,37 @@ writes it.
 ## Java libraries (`java:`)
 
 A `.jsc` file may import the public static methods and records of a Java (JuLC) on-chain library whose **on-chain
-sources** are on the library path and **certified** (ADR-0018 D9, M4b):
+sources** are on the library path and **certified**:
 
 ```jsc
 import { Entry, isAllowed, limitOf, entry } from "java:org.example.compliance.AllowList"
 ```
 
-On Gradle, the library's jar goes in the `joustLibrary` configuration, as sources only:
+On the npm path the sources come from a package's `joust-lib/` ([above](#library-packages-and-joustlock)).
+
+<Aside type="caution" title="Experimental on Gradle">
+The Gradle plugin refuses `java:` libraries for now: its certifier (`julc-state-toolchain`) and JOUST's on-chain API
+sources are not published, so the plugin fails a build that declares any `joustLibrary` dependency. A build that
+supplies the toolchain itself (as this repository's `examples/dsl` does) can keep the wiring with
+`-Pjoust.javaLibraries=experimental`:
 
 ```groovy
 dependencies {
-    joustLibrary 'org.example:compliance:1.0'   // its META-INF/plutus-sources
+    joustLibrary 'org.example:compliance:1.0'   // its META-INF/plutus-sources; needs -Pjoust.javaLibraries=experimental
 }
 ```
 
-The build extracts the library's `META-INF/plutus-sources`, compiles them into the project (the JVM side runs these
-sources, never the jar's classes), and certifies them before any import is admitted. Certification covers:
+A Java contract can still use a JuLC library from the processor path without this.
+</Aside>
+
+The build extracts the library's `META-INF/plutus-sources`, compiles them into the project (the off-chain side runs
+these sources, never the jar's classes), and certifies them before any import is admitted. Certification covers:
 
 - each signature's exact Java types, mapped to `.jsc` or refused;
 - every reachable body, checked with `SubsetLint`;
 - no casts and no reference equality;
-- only calls into the trusted base (D8's table, JOUST's `Require` and adapters, an allow-list of `BigInteger`, `JulcList`,
-  `JulcMap` and `Optional` operations);
+- only calls into the trusted base (the standard library's targets, JOUST's `Require` and adapters, an allow-list of
+  `BigInteger`, `JulcList`, `JulcMap` and `Optional` operations);
 - none of the catalogue of known JVM/on-chain differences.
 
 `checkJoustLibraries` fails when a library class also reaches the runtime class path from a jar. When a contract is
@@ -666,41 +671,45 @@ loaded, the runtime checks the bytes of each library class against the build's.
 | An overloaded name | `JSC0723` |
 | A Java record is read-only: built by the library's fns, never by an object literal | `JSC0724` |
 | An opaque record (a field that does not map) is never written as a type, read or compared | `JSC0725` |
-| A time value never reaches a Java fn (D11) | `JSC0726` |
+| A time value never reaches a Java fn | `JSC0726` |
 | A library class also on the runtime class path (Gradle) | `JSC0727` |
 
 `byte[]` maps to `Bytes` (a Java signature cannot say `Key`): make a `Key` of a result with `asKey(b)`. The reference
 interpreters do not evaluate a Java library's body: a call that reaches one has no answer there, and such calls are
 differential-tested on the JVM, the transition program and the validator, beside the library's own per-function vectors.
-The details, and the catalogue, are in
+The Aiken backend refuses `java:` imports (`JSC1402`). The details, and the catalogue, are in
 [jsc-2-java-libraries.md](https://github.com/bloxbean/joust/blob/main/docs/reference/jsc-2-java-libraries.md).
 
 ## The ABI manifest
 
-For every `.jsc` contract the lowering writes `<Contract>.abi.json` (format `"abi": 2`), which the project commits
+For every `.jsc` contract the compiler writes `<Contract>.abi.json` (format `"abi": 2`), which the project commits
 beside the `.jsc` file:
 
 | Key | Content |
 |---|---|
 | `contract`, `source` | the qualified contract name and the `.jsc` file |
 | `datum` | the `State` constructor, its fields in order, each with its `.jsc` type and data shape |
-| `params` (M2b) | the `Config` constructor the script is applied to, when the contract declares params |
-| `redeemers.spend` | one constructor per action, then per destroy, in source order, with its index and fields (the generated `ctx`, M2's `assetsIn` and M2b's `events` included) |
+| `params` | the `Config` constructor the script is applied to, when the contract declares params |
+| `redeemers.spend` | one constructor per action, then per destroy, in source order, with its index and fields (the generated `ctx`, `assetsIn` and `events` included) |
 | `redeemers.mint` | `CreateInstance` (`seed`, `ctx`) and `BurnInstance` |
 | `types` | every schema the datum and the redeemers reach: records, enums, imported library types (`"kind": "library"`, with the library's class), and API and ledger types such as `Ctx`, `TxOutRef`, `MerkleMap` |
 | `timeFields` | the state's time fields |
 
 Views are not encoded, so moving or adding a view does not change the manifest.
 
-**The gate.** Every build compares the lowering's manifest with the committed one. Equal passes. A missing manifest
-fails with `JSC0003`; a different one with `JSC0002`, naming the first line that differs; and Java lowered from a file
-whose manifest is refused is not written. The only ways to accept a new or changed manifest are explicit:
+**The gate.** Every build compares the compiler's manifest with the committed one. Equal passes. A missing manifest
+fails with `JSC0003`; a different one with `JSC0002`, naming the first line that differs; and nothing is generated
+from a file whose manifest is refused. The only ways to accept a new or changed manifest are explicit:
 
-| Path | Accept |
-|---|---|
-| npm | `joust build --accept-abi`, `joust dev --accept-abi` |
-| Gradle (plugin `org.julclang.joust`) | `./gradlew acceptJscAbi` |
-| JVM | `JscMain <srcDir> <outDir> --accept-abi` |
+| Path | See the diff | Accept one contract, bound to the diff | Accept every changed manifest |
+|---|---|---|---|
+| npm | `joust abi diff <Contract>` | `joust build --accept-abi=<Contract>@<committed sha256 or none>..<new sha256>` | `joust build --accept-abi`, `joust dev --accept-abi` |
+| Gradle (plugin `org.julclang.joust`) | `./gradlew jscAbiDiff --contract <Contract>` | `./gradlew acceptJscAbi --contract <Contract> --committed-sha256 <h1> --sha256 <h2>` | `./gradlew acceptJscAbi` |
+| JVM | `JscMain --abi-diff <srcDir> <Contract> [<out.json>]` | `JscMain <srcDir> <outDir> --accept-abi=<Contract>@<committed>..<new>` | `JscMain <srcDir> <outDir> --accept-abi` |
+
+`<Contract>` is the qualified name (`app.Counter`), or on npm a simple name only one contract has. The diff prints both
+manifests with their SHA-256 and the exact command that accepts that change; a bound acceptance refuses anything else,
+so you accept exactly what you reviewed. VS Code's **JOUST: Accept ABI…** runs the same steps.
 
 No Gradle property, system property or `gradle.properties` line switches the gate off. Review the diff and commit
 the manifest: a change means a deployed instance's datum or redeemers would be read differently, so the new contract
@@ -709,20 +718,19 @@ must be deployed as a new script.
 **The cross-check.** Each manifest is also compared, structurally, with the processor's description of the same
 contract (constructor indices, field names and order, data shapes, every reachable schema): at every npm build, and on
 Gradle in `checkJscAbi`, after `compileJava`, as part of `check`. A difference is `JSC0004`, an internal error of the
-lowering; please report it.
+compiler; please report it.
 
 ## Diagnostics
 
-Every error and warning has a stable code and a position, on both build paths. Gradle (`JscMain`) prints, with the
-file relative to `src/main/jsc`:
+Every error and warning has a stable code and a position, on both build paths. `joust build` prints the file relative
+to the contracts folder; Gradle (`JscMain`) relative to `src/main/jsc`:
 
 ```text
-Ledger.jsc:34:13: error[JSC0502]: a time value cannot decide here: compare times only with after(t) or before(t) in a require (ADR-0018 D11)
-Ledger.jsc:72:3: warning[JSC9001]: settle never reads balance; a destroy must pay out everything the instance holds
+app/Ledger.jsc:34:13: error[JSC0502]: a time value cannot decide here: compare times only with after(t) or before(t) in a require …
+app/Ledger.jsc:72:3: warning[JSC9001]: settle never reads balance; a destroy must pay out everything the instance holds
 ```
 
-`joust build` prints the same shape, the file relative to the contracts folder (ADR-0021 D9: one shape, which the VS Code
-extension's `$joust` problem matcher reads).
+This one shape is what the VS Code extension's `$joust` problem matcher reads.
 
 A code names one rule and is never reused; a message may change wording, its code does not. The full list, checked
 against the sources by a test, is the
@@ -730,36 +738,53 @@ against the sources by a test, is the
 
 | Codes | Area |
 |---|---|
-| `JSC0001`–`JSC0004` | files and the ABI manifest |
+| `JSC0001`–`JSC0005` | files, the ABI manifest, and internal errors of the compiler |
 | `JSC01xx` | syntax and JavaScript habits |
 | `JSC02xx` | names and declarations |
 | `JSC03xx` | types and expressions |
 | `JSC04xx` | methods, modifiers, effects |
-| `JSC05xx` | time (D11) |
+| `JSC05xx` | time |
 | `JSC06xx` | recursion |
-| `JSC07xx` | imports |
+| `JSC07xx` | imports, libraries and the standard library |
 | `JSC08xx` | maps |
 | `JSC09xx` | enums and `match` |
 | `JSC10xx` | lists, loops and lambdas |
+| `JSC12xx` | owned and keyed objects |
+| `JSC13xx` | script purposes and migration |
+| `JSC14xx` | the Aiken backend |
 | `JSC9xxx` | warnings |
 
 A diagnostic of javac or the JOUST processor on generated Java is reported at the `.jsc` line and column the source
 map gives, with the generated file and line as a note.
 
-## Running the lowering
+## Running the compiler
+
+`joust build` and the Gradle plugin run the compiler for you. The entry points, for tools and custom builds:
+
+{/* unreleased: the Aiken backend (JscMain --onchain aiken, AikenToolchain) */}
+<Aside type="note" title="In the next release">
+The Aiken backend (`--onchain aiken`, `AikenToolchain`, the `JSC14xx` codes) is on `main` and comes with the next JOUST
+release; the newest [release](https://github.com/bloxbean/joust/releases) does not have it yet.
+</Aside>
 
 | Entry point | Use |
 |---|---|
-| `org.julclang.state.dsl.JscMain <srcDir> <outDir> [--accept-abi]` | Lowers every `.jsc` under `srcDir` into `outDir` (emptied first), with each `.jsc` file's source map; checks (or with `--accept-abi` writes) the ABI manifests. A file's `./x.jsc` imports resolve to other files of `srcDir`. Exits 1 on an error, 2 on bad usage. Gradle's `generateJsc` and `acceptJscAbi` run it |
+| `org.julclang.state.dsl.JscMain <srcDir> <outDir> [--accept-abi[=…]]` | Lowers every `.jsc` under `srcDir` into `outDir` (emptied first), with each `.jsc` file's source map; checks (or with `--accept-abi` writes) the ABI manifests. A file's `./x.jsc` imports resolve to other files of `srcDir`. Exits 1 on an error, 2 on bad usage. Gradle's `generateJsc` and `acceptJscAbi` run it |
+| `… --lock <joust.lock> [--accept-lock]` | Checks (or writes) the library pins |
+| `… --java-libraries <dir>` | The extracted on-chain sources of the `java:` libraries |
+| `… --onchain aiken --aiken-out <dir>` | Also writes each contract's Aiken modules and binding file under `<dir>` (Gradle's `onchain = 'aiken'`) |
+| `JscMain --abi-diff <srcDir> <Contract> [<out.json>]` | The committed manifest and the new one, with their SHA-256 (`jscAbiDiff`) |
 | `JscMain --check-abi <srcDir> <descriptionsDir>` | Checks every manifest against the processor's descriptions (`checkJscAbi`) |
+| `JscMain --fmt [--check] <file or dir>…` | The formatter `joust fmt` runs: exit 0 formatted, 1 not formatted (`--check`), 2 refused, 3 usage |
 | `JscMain.lowerWithWarnings(source, fileName)` | `Lowered(java, diagnostics, fileName, sourceMapJson, abiJson)` for one file, on its own (it imports no libraries and no contracts) |
-| `JscMain.lowerWithWarnings(source, fileName, id, modules)` | The same for the file `id` of a build whose other files `modules` (`JscModules.of(files)`) finds: its libraries (M4) and the contracts it imports (M2c, `import contract`) |
-| `Toolchain.build(files, options)` (`julc-state-toolchain`) | Lowers `.jsc` entries, then compiles everything as Gradle does; used by `joust build` |
+| `JscMain.lowerWithWarnings(source, fileName, id, modules)` | The same for the file `id` of a build whose other files `modules` (`JscModules.of(files)`) finds: its libraries and the contracts it imports |
+| `Toolchain.build(files, options)` (`julc-state-toolchain`) | Lowers `.jsc` entries, then compiles everything as Gradle does, with JuLC; used by `joust build` |
+| `AikenToolchain.build(files, options)`, then `AikenToolchain.compileAndAttach(built, compiler, workDir)` | The same with the Aiken backend, on the JVM ([On-chain backends](/languages/aiken-backend/)) |
 
 ## Next steps
 
 <CardGrid>
 <LinkCard title=".jsc guide" description="The language by example." href="/languages/jsc/" />
 <LinkCard title=".jsc standard library" description="The prelude and the std modules." href="/languages/jsc-std/" />
-<LinkCard title="Annotations" description="The annotations .jsc modifiers lower to." href="/reference/annotations/" />
+<LinkCard title="Annotations" description="The Java annotations .jsc modifiers stand for." href="/reference/annotations/" />
 </CardGrid>

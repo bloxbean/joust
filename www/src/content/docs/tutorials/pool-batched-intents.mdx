@@ -3,21 +3,67 @@ title: "Pool: batched intents"
 description: Run a community pool where donations and rising-price ticket sales arrive as intents and a permissionless batcher applies them in one transaction.
 ---
 
-import { Steps, Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
+import { Tabs, TabItem, Steps, Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
-In this tutorial you run `examples/pool`: anyone donates to a pool, and anyone buys a ticket whose price rises by a
-step with every sale. Both write the same shared state, so if users called the pool directly they would collide on its
-one UTxO. Instead they lock [intents](/contracts/batched-intents/) concurrently, and a batcher applies them together.
-You will lock six intents at once, cancel one, watch the batch skip an expired one, and see the order-dependent price
-protected by a bound.
+In this tutorial you run a community pool: anyone donates to it, and anyone buys a ticket whose price rises by a step
+with every sale. Both write the same shared state, so if users called the pool directly they would collide on its one
+UTxO. Instead they lock [intents](/contracts/batched-intents/) concurrently, and a batcher applies them together. You
+will lock intents, cancel one, run a batch, and see the order-dependent price protected by a bound. The contract is
+[`Pool.jsc`](https://github.com/bloxbean/joust/blob/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Pool.jsc);
+its Java twin is [`examples/pool`](https://github.com/bloxbean/joust/tree/main/examples/pool).
 
 <Aside type="caution" title="Experimental, pre-release">
-JOUST is experimental and pre-release (not for production). The tutorial runs in a JOUST checkout with JDK 25; for your own project, start
-from `joust new` ([Quick start: Java & Gradle](/start/quick-start-java/)).
-You also need Yaci DevKit: `yaci-devkit up --enable-yaci-store`.
+
+JOUST is experimental and pre-release: use it on DevKit and testnets, never to hold value. `.jsc` is a preview: the
+same file may compile to a different script hash in a later JOUST, and an independent security review of how `.jsc`
+compiles to the validator is pending.
+
 </Aside>
 
 ## The contract
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Pool.jsc"
+contract Pool(maxDatumBytes = 192) {
+  state { admin: Key, donated: Int, sold: Int, price: Int, step: Int }
+
+  init(price: Int, step: Int) {
+    require(price > 0 && step >= 0, "bad pricing")
+    return { admin: caller, donated: 0, sold: 0, price, step }
+  }
+
+  action donate() payable batched {
+    require(received >= 1 ada, "donate at least 1 ADA")
+    return { ...state, donated: donated + received }
+  }
+
+  // Buys one ticket at the current price, if it is at most maxPrice; the change goes back to the buyer (a pay of 0 is
+  // skipped, so an exact payment pays nothing back).
+  action buy(maxPrice: Int) payable batched only open {
+    require(price <= maxPrice, "price above the buyer's bound")
+    require(received >= price, "pays less than the price")
+    pay(caller, received - price)
+    return { ...state, sold: sold + 1, price: price + step }
+  }
+
+  action withdraw(amount: Int) only admin {
+    require(amount > 0 && amount <= balance, "bad amount")
+    pay(admin, amount)
+    return state
+  }
+
+  destroy close() only admin {
+    pay(admin, balance)
+  }
+
+  view nextPrice(): Int = price
+}
+```
+
+</TabItem>
+<TabItem label="Java">
 
 ```java title="examples/pool/src/main/java/org/julclang/state/examples/pool/Pool.java"
 @StateContract(maxDatumBytes = 192)
@@ -64,15 +110,84 @@ public class Pool {
 }
 ```
 
-- `donate` is `@Batched`: it runs as an intent, or as a direct call.
-- `buy` is `@Batched(only = true)`: intents only, so nobody can spend the pool with a direct buy and invalidate the
-  batch being built.
+In Java, `batched` is `@Batched` and `batched only` is `@Batched(only = true)`; the payer reads `ctx.caller()` and
+`ctx.received()`.
+
+</TabItem>
+</Tabs>
+
+- `donate` is `batched`: it runs as an intent, or as a direct call.
+- `buy` is `batched only`: intents only, so nobody can spend the pool with a direct buy and invalidate the batch being
+  built. It pays out, so it must say who may call it: `open`, anyone.
 - `buy` depends on order: each ticket costs more than the last. The buyer can't know the price when the batch runs, so
   they pay a ceiling, bound it with `maxPrice`, and get the change back as a payout.
-- Inside a batch, `ctx.caller()` is the intent's owner and `ctx.received()` its payment. `withdraw` is the admin's
-  ordinary direct call.
+- Inside a batch, `caller` is the intent's owner and `received` its payment. `withdraw` is the admin's ordinary direct
+  call.
 
 ## Run it
+
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+In a project from the [Quick start](/start/quick-start/) (no DevKit needed), copy the contract and its ABI manifest
+into `contracts/app/`, as in the [vault tutorial](/tutorials/vault/#run-it):
+
+```sh
+B=https://raw.githubusercontent.com/bloxbean/joust/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
+curl -fsS -o contracts/app/Pool.jsc $B/Pool.jsc
+curl -fsS -o contracts/app/Pool.abi.json $B/Pool.abi.json
+```
+
+Save this test as `test/pool.test.js`, then run `npx joust test`:
+
+```js title="test/pool.test.js"
+// Pool, offline: donations and ticket purchases as intents, one cancelled, the rest applied by a batcher.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { offline } from '@julclang/joust/test';
+import { Pool } from '../build/joust/Pool.js';
+
+const contracts = JSON.parse(readFileSync(new URL('../build/joust/contracts.json', import.meta.url), 'utf8'));
+const ADA = 1_000_000n;
+
+test('a pool: intents, a cancel, one batch', { timeout: 300_000 }, async () => {
+  const net = await offline({ contracts });
+  const [admin, batcher, u0, u1, u2, u3] = await Promise.all([100, 100, 100, 100, 100, 100].map((ada) => net.wallet(ada)));
+  const pool = new Pool(await net.options('org.julclang.state.examples.dsl.Pool', admin));
+  const { instance: p } = await pool.deploy(admin, { price: 10n * ADA, step: ADA });
+  const intents = pool.contract.at(p.id);                                          // intents, batches and cancels
+
+  const d0 = (await p.donate(u0, {}, { lovelace: 5n * ADA })).intent;              // a batched call submits an intent
+  const d1 = (await p.donate(u1, {}, { lovelace: 6n * ADA })).intent;
+  await intents.intent(u2, 'buy', { maxPrice: 20n * ADA }, { lovelace: 20n * ADA }); // buy runs only as an intent
+  await intents.intent(u3, 'buy', { maxPrice: 20n * ADA }, { lovelace: 20n * ADA });
+  assert.equal((await intents.pendingIntents()).length, 4);
+  await assert.rejects(intents.cancelIntent(u0, d1));                              // only its owner cancels it
+  await intents.cancelIntent(u1, d1);
+
+  const batch = await intents.batch(batcher);                                      // anyone can run the batcher
+  assert.equal(batch.applied.length, 3);
+  assert.ok(batch.applied.includes(d0));
+  const s = await p.state();
+  assert.equal(s.donated, 5n * ADA);
+  assert.equal(s.sold, 2n);
+  assert.equal(s.price, 12n * ADA);                                                // 10 ADA, plus 1 ADA per ticket sold
+  assert.equal((await intents.pendingIntents()).length, 0);
+  assert.deepEqual(net.ledger.acceptedAttacks(), []);
+});
+```
+
+- The generated client's `donate` locks an intent: it spends only the wallet's own UTxOs, so users never contend.
+- A `batched only` call has no method on the generated instance; lock it with `pool.contract.at(id).intent(...)`.
+  The same object lists the pending intents, cancels one (only its owner can) and runs a batch.
+- `batch(batcher)` applies the pending intents in one transaction: here a donation and two buys. The tickets cost 10
+  and 11 ADA, and each buyer got their change back.
+
+</TabItem>
+<TabItem label="Gradle">
+
+From a clone of the JOUST repository, with JDK 25 and Yaci DevKit (`yaci-devkit up --enable-yaci-store`):
 
 <Steps>
 
@@ -122,7 +237,7 @@ public class Pool {
 
 3. **Cancel one.**
 
-   ```java
+   ```java title="examples/pool/src/test/java/org/julclang/state/examples/pool/PoolDevnetTest.java"
    intents.get(1).cancel(users.get(1));
    assertFalse(intents.get(1).isPending());
    ```
@@ -131,7 +246,7 @@ public class Pool {
 
 4. **Batch.** Any account can be the batcher:
 
-   ```java
+   ```java title="examples/pool/src/test/java/org/julclang/state/examples/pool/PoolDevnetTest.java"
    var result = pool.batch(batcher, 8);
    System.out.println("[pool batch] " + result.txHash() + " applied " + result.applied().size() + " skipped " + result.skipped());
    ```
@@ -146,7 +261,7 @@ public class Pool {
 5. **Clean up.** The expired intent stays pending until its owner takes it back, and the admin's direct call still
    works:
 
-   ```java
+   ```java title="examples/pool/src/test/java/org/julclang/state/examples/pool/PoolDevnetTest.java"
    assertTrue(intents.get(5).isPending());
    intents.get(5).cancel(users.get(5));
    var w = pool.withdraw(admin, ada(5));
@@ -154,27 +269,19 @@ public class Pool {
 
 </Steps>
 
-## The same flow in JavaScript
+</TabItem>
+</Tabs>
 
-```js title="js/joust-runtime/test/examples.test.js (Pool)"
-const pool = await contract('Pool', admin);
-const p = pool.at((await pool.deploy(admin, { price: 10n * ADA, step: ADA })).instance);
-const d0 = (await p.intent(u0, 'donate', {}, { lovelace: 5n * ADA })).intent;
-const d1 = (await p.intent(u1, 'donate', {}, { lovelace: 6n * ADA })).intent;
-// buy is batch-only (@Batched(only = true)): the buyer pays 20 and accepts up to 20; the change is paid out.
-await p.intent(u2, 'buy', { maxPrice: 20n * ADA }, { lovelace: 20n * ADA });
-await p.intent(u3, 'buy', { maxPrice: 20n * ADA }, { lovelace: 20n * ADA });
-await assert.rejects(async () => p.call(u2, 'buy', { maxPrice: 1n }, { lovelace: ADA }), /no action/);   // batch-only
-await assert.rejects(p.cancelIntent(u0, d1));                  // only its owner withdraws it
-await p.cancelIntent(u1, d1);
-const b = await p.batch(batcher);
-assert.equal(b.applied.length, 3, 'a donation and two buys');
-const s = await p.state();                                     // donated 5 ADA, sold 2, price 12 ADA
-```
+## With the Aiken backend
 
-The test also tampers with every engine-built intent lock and batch, and checks that each is refused before the
-wallet is asked to sign. With a generated client (`npm run build` in a JOUST project), `instance.donate(wallet, {}, pay)`
-locks an intent, and `pool.contract.at(id)` gives `pendingIntents`, `cancelIntent` and `batch`.
+{/* unreleased: the Aiken backend; the smaller JuLC scripts */}
+<Aside type="note" title="In the next release">
+The Aiken backend and the smaller JuLC scripts are on `main` and come with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have them yet.
+</Aside>
+
+`Pool.jsc` also builds with the [Aiken backend](/languages/aiken-backend/) (`"onchain": "aiken"` in
+`joust.config.json`), and the offline test above passes unchanged with it. The Java twin always builds with JuLC.
 
 ## What you built
 
@@ -183,8 +290,10 @@ locks an intent, and `pool.contract.at(id)` gives `pendingIntents`, `cancelInten
 - A batch that anyone can run, paying only the fee.
 
 <Aside type="note" title="Limits to remember">
-About 8 intents fit in one batch (memory bound); the batcher halves the batch when it cannot build one. Batched
-actions cannot yet be combined with MerkleMaps or native assets. See [Batched intents](/contracts/batched-intents/#limits).
+A batch is bounded by its execution memory: about 8 intents fit with the newest release's compiler, and the next
+release's smaller scripts leave more room (a batch of four uses about 35 % less memory). The batcher halves the batch
+when it cannot build one. Batched calls cannot be combined with BigMap state or native assets. See
+[Batched intents](/contracts/batched-intents/#limits).
 </Aside>
 
 ## Next steps
@@ -192,6 +301,6 @@ actions cannot yet be combined with MerkleMaps or native assets. See [Batched in
 <CardGrid>
   <LinkCard title="Batched intents" href="/contracts/batched-intents/" description="The rules, the checks and the ordering caveats." />
   <LinkCard title="DEX: native assets and LP tokens" href="/tutorials/dex-assets/" description="An AMM whose reserves are what its UTxO holds." />
-  <LinkCard title="Time" href="/contracts/time/" description="Clock checks inside batched actions." />
-  <LinkCard title=".jsc" href="/languages/jsc/" description="Jar.jsc's batched tip, in the contract language." />
+  <LinkCard title="Time" href="/contracts/time/" description="Time checks inside batched calls." />
+  <LinkCard title=".jsc guide" href="/languages/jsc/" description="The contract language in full." />
 </CardGrid>

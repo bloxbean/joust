@@ -1,6 +1,140 @@
 ---
 title: JOUST for Java
-description: Write and call JOUST contracts in Java with Gradle and cardano-client-lib.
+description: Write and call JOUST contracts in Java with Gradle and cardano-client-lib, use .jsc in a Gradle project, and what only Java can do.
 ---
 
-{/* STUB: written in the .jsc-first restructure. */}
+import { Aside, CardGrid, LinkCard, Steps } from '@astrojs/starlight/components';
+
+JOUST contracts can be written in Java and called from Java. This group of pages is for you if you build on the JVM:
+a backend service, a batcher, an indexer, or tests that drive contracts from JUnit. You get the same contract model,
+the same validator checks and the same description as a `.jsc` contract; the contract is a Java class in the subset of
+Java that [JuLC](https://julc.dev) compiles, and the client is a generated Java class on
+[cardano-client-lib](https://github.com/bloxbean/cardano-client-lib).
+
+You do not need Java to use JOUST: the [Quick start](/start/quick-start/) uses `.jsc` and npm, with Node only. The two
+paths meet in the middle: a `.jsc` contract builds in a Gradle project, and a Java contract builds in an npm project
+(`npm create joust@latest my-app -- --lang java`, compiled in Node with no JDK).
+
+<Aside type="caution" title="Experimental, pre-release">
+JOUST is a research and learning project: do not use it in production. Releases come often: the newest is the newest
+entry on the [releases page](https://github.com/bloxbean/joust/releases) whose tag starts with `v`.
+</Aside>
+
+## What you need
+
+- **JDK 25.** You do not need Gradle: a project comes with the Gradle wrapper (`./gradlew`).
+- **The native `joust`**, to create projects: `brew install bloxbean/tap/joust`, or a release archive for macOS arm64
+  or Linux x86_64 and arm64 ([Install JOUST](/start/install/)). Elsewhere, write the build by hand
+  ([Gradle builds](/apps/gradle-builds/#the-build-files-by-hand)).
+- **Node.js 22 or newer**, for Yaci DevKit's npm package and for the playground.
+
+The project's `build.gradle` applies the Gradle plugin `org.julclang.joust`, which adds the JOUST and JuLC processors,
+the on-chain sources, the runtime (on cardano-client-lib) and the testkit, all at versions that match the plugin's.
+JOUST's releases are in the BloxBean release repository, `https://repo.bloxbean.org/maven/releases`, with the JuLC they
+need; recent releases are on Maven Central too.
+
+## Create a project
+
+<Steps>
+
+1. **A Java contract:**
+
+   ```sh
+   joust new my-app -l java              # -p org.example for your own package (default: app)
+   cd my-app
+   ./gradlew build                       # the validator, the client, the description; and the tests
+   ./gradlew run                         # the counter on Yaci DevKit
+   ```
+
+   The contract is `src/main/java/app/Counter.java`, with a JUnit test (`CounterTest`), an app that runs it on DevKit
+   (`CounterMain`) and a DevKit connection (`Devnet`).
+
+2. **Or a `.jsc` contract in the same kind of project:**
+
+   ```sh
+   joust new my-app -l jsc
+   ```
+
+   The contract is `src/main/jsc/app/Counter.jsc`, with its ABI manifest beside it. The plugin lowers it to a Java
+   contract (into `build/generated/sources/jsc`) and compiles that, so the generated `CounterClient`, the test and the
+   app are the same Java as in a Java project. `./gradlew acceptJscAbi` accepts an encoding change you intend.
+
+</Steps>
+
+[Quick start: Java & Gradle](/start/quick-start-java/) walks through every file `joust new` writes, the test, the
+DevKit app and the playground.
+
+{/* unreleased: the Aiken backend (joust { onchain = 'aiken' }) */}
+<Aside type="note" title="In the next release">
+The Aiken backend is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet.
+</Aside>
+
+A Gradle project's `.jsc` contracts can have their validators built by Aiken: `joust { onchain = 'aiken' }` in
+`build.gradle`, or `-Pjoust.onchain=aiken`. Java contracts always build with JuLC. See
+[On-chain backends](/languages/aiken-backend/).
+
+## How the Java build works
+
+The Gradle build runs JOUST in javac, as two annotation-processing rounds. A `.jsc` contract is lowered to Java first
+(the plugin's `generateJsc` task), then compiled like a hand-written one.
+
+<Steps>
+
+1. **Round 1: JOUST.** javac runs `JoustProcessor` on every class annotated `@StateContract`.
+   - `SubsetLint` checks the class first (a syntactic pass, then a typed pass once javac has attributed it). It
+     rejects `int`, `long` and other fixed-width numbers, narrowing calls such as `intValue()`, and other constructs
+     that would run differently on the JVM and on chain. See [The Java contract subset](/languages/java/).
+   - `ContractReader` checks the contract's shape (exactly one `@Init`, `public static` methods, `Ctx` last, field
+     names that `@OnlyOwner` or `@ValidAfter` point at, reserved names) and reports each problem as a compiler
+     error on the offending element.
+   - It builds the **State IR** (`org.julclang.state.processor.ir`: `ContractIR`, `TransitionIR`, `ViewIR`,
+     `ParamIR`), which records the storage, execution and transaction-level strategy of the contract.
+   - The generators write `<Name>Validator.java`, `<Name>Client.java` and the description into the contract's
+     package.
+
+2. **Round 2: JuLC.** JuLC's annotation processor finds the generated validator and compiles it to UPLC, together
+   with everything it calls: your contract class (JuLC treats `@StateContract` as an alias of its `@OnchainLibrary`,
+   so the class is an on-chain library) and the `julc-state-api` sources it finds on the annotation processor path.
+   The compiled script lands in `META-INF/plutus/<Name>Validator.plutus.json`, where the runtime and the testkit load
+   it.
+
+</Steps>
+
+Code is generated from string templates, so every construct emitted is one JuLC is known to accept. The generated
+sources are in `build/generated/sources/annotationProcessor/java/main`: read them, since every check the validator
+makes is visible there. [How JOUST works](/start/how-it-works/) explains the generated validator and client.
+
+## What only Java can do
+
+Almost every feature has a `.jsc` form, and Java is the language for the rest:
+
+- **Plain JuLC validators**, such as a governor for `@AuthorizedBy`: a withdraw-zero script written directly against
+  JuLC, like
+  [`TreasuryGuardian.java`](https://github.com/bloxbean/joust/blob/main/examples/dsl/src/main/java/org/julclang/state/examples/dsl/TreasuryGuardian.java).
+  A `.jsc` contract can be governed by one; it cannot be one.
+- **A guardrail that inspects proposed protocol-parameter changes**: `.jsc` does not read their `PlutusData` field
+  (`JSC1320`).
+- **The combinations `.jsc` refuses** (`JSC1305`, `JSC1217`, `JSC0741`, `JSC0746`), listed in
+  [What still needs Java](/languages/jsc/#what-still-needs-java).
+
+And some tools are for the JVM:
+
+- **`StateHarness` and `Attacks`** (`julc-state-testkit`) evaluate the compiled validator in JUnit and run the full
+  attack suite on each accepted transaction ([Testing with StateHarness](/java/testing/)).
+- **The Java runtime** (`julc-state-runtime`): `StateRuntime`, the generated clients, `Compose` for several contracts
+  in one transaction, and wallet-signed transactions ([The Java off-chain runtime](/apps/java-runtime/)).
+- **The prepare service** (`julc-state-server`), which serves generated Java clients to JavaScript pages over HTTP.
+
+## The pages in this group
+
+<CardGrid>
+<LinkCard title="Quick start: Java & Gradle" description="joust new, then build, test and run the counter on DevKit." href="/start/quick-start-java/" />
+<LinkCard title="The Java contract subset" description="What JuLC compiles, and the rules contract code follows." href="/languages/java/" />
+<LinkCard title="Gradle builds" description="The plugin, its options and the build files by hand." href="/apps/gradle-builds/" />
+<LinkCard title="The Java off-chain runtime" description="StateRuntime, clients, Compose and wallets." href="/apps/java-runtime/" />
+<LinkCard title="Testing with StateHarness" description="JVM tests, the validator harness and the attack suite." href="/java/testing/" />
+<LinkCard title="Annotations" description="Every annotation, its elements and what it generates." href="/reference/annotations/" />
+<LinkCard title="State API (julc-state-api)" description="Ctx, Payouts, Require, Clock, MerkleMaps and the rest." href="/reference/state-api/" />
+<LinkCard title="Java runtime API" description="The runtime's classes and options." href="/reference/java-runtime-api/" />
+</CardGrid>

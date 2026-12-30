@@ -1,24 +1,85 @@
 ---
 title: Deposits
-description: Pay value into another JOUST contract's instance in the same transaction, with @Receives on the receiving side and the output registry keeping both honest.
+description: Pay value into another JOUST contract's instance in the same transaction, with a receiving action on the other side and the output registry keeping both honest.
 ---
 
 import { Tabs, TabItem, Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
 A *deposit* moves value from one JOUST contract's call into another contract's instance, in the same transaction: a
 market stall sends 5% of each sale into a fee pot, a vault forwards interest into a treasury. A
-[`Send`](/contracts/assets-mints-sends/) cannot do this, because a send may never land on a spent script's continuing
-output (invariant I30), and the receiving instance is exactly that. Deposits are the safe path (ADR-0011 D3).
+[send](/contracts/assets-mints-sends/) cannot do this, because a send may never land on a spent script's continuing
+output, and the receiving instance is exactly that. Deposits are the safe path.
 
 Both sides take part:
-- **the depositor** returns `deposits`, and its validator subtracts them from its own value;
-- **the receiver** declares an action `@Receives`, sees the deposits in `funds.deposits()`, and decides what to credit.
+- **the depositor** deposits (`deposit(i, v, memo)` in `.jsc`, `deposits` in a Java result), and its validator
+  subtracts the deposits from its own value;
+- **the receiver** has a receiving action (`receives` in `.jsc`, `@Receives` in Java), sees the deposits in
+  `funds.deposits`, and decides what to credit.
 
 The two calls run in one [composed](/contracts/reads-and-composition/) transaction.
 
 ## The `fees` example
 
 A `Stall` sells for a price and deposits a fee into a `Pot` instance fixed in its params:
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Stall.jsc"
+import contract { Pot } from "./Pot.jsc"
+
+contract Stall {
+  params { pot: Instance<Pot>, feeBps: Int }
+  state { owner: Key, sales: Int }
+
+  init() {
+    require(params.feeBps > 0 && params.feeBps < 10_000, "fee in (0, 100%)")
+    return { owner: caller, sales: 0 }
+  }
+
+  // Sells for price lovelace: the stall keeps the price less the fee, the pot gets the fee.
+  action sell(price: Int) payable open {
+    require(received == price && price >= 2_000_000, "pay exactly the price, at least 2 ADA")
+    const fee = price * params.feeBps / 10_000
+    require(fee >= 1, "the fee rounds to zero")
+    deposit(params.pot, Value.lovelace(fee), caller)
+    return { ...state, sales: sales + price - fee }
+  }
+
+  destroy close() only owner {
+    pay(owner, balance)
+  }
+}
+```
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Pot.jsc"
+contract Pot {
+  state { owner: Key, collected: Int, deposits: Int }
+
+  init() {
+    return { owner: caller, collected: 0, deposits: 0 }
+  }
+
+  // Takes in every deposit made to this pot in the transaction; anyone may call it, but only with deposits.
+  action collect() receives {
+    const got = funds.deposits.fold(0, (acc, d) => acc + d.value.lovelace)
+    require(got > 0, "nothing deposited")
+    return { ...state, collected: collected + got, deposits: deposits + funds.deposits.length }
+  }
+
+  // Hands the pot to a new owner. It does not receive: a deposit claimed on its output makes it fail.
+  action handOver(newOwner: Key) only owner {
+    return { ...state, owner: newOwner }
+  }
+
+  destroy close() only owner {
+    pay(owner, balance)
+  }
+}
+```
+
+</TabItem>
+<TabItem label="Java">
 
 ```java title="examples/fees/src/main/java/org/julclang/state/examples/fees/Stall.java"
 @StateContract
@@ -61,7 +122,7 @@ public class Pot {
                 s.deposits().add(BigInteger.valueOf(funds.deposits().size())));
     }
 
-    /** Hands the pot to a new owner. Not @Receives: a deposit claimed on its output makes it fail (I40). */
+    /** Hands the pot to a new owner. Not @Receives: a deposit claimed on its output makes it fail. */
     @Action
     @SignedBy("owner")
     public static State handOver(State s, byte[] newOwner) {
@@ -70,7 +131,31 @@ public class Pot {
 }
 ```
 
+</TabItem>
+</Tabs>
+
 ## The API
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+| Construct | Meaning |
+|---|---|
+| `deposit(i, v, m)` | A statement: `v` into the instance `i` (an `Instance<C>` from the params), which `C`'s receiving action takes in the same transaction. `m` is the memo, any value of the contract's own types: a beneficiary, an order id |
+| `action f() receives` | A receiving action: it takes the deposits claimed on its output |
+| `action f() receives T` | The same, with each memo decoded as `T` and checked before the body runs |
+| `funds.deposits` | The deposits claimed on this call's continuing output, in registry order: a list of `d` with `d.value`, and `d.memo` for `receives T` |
+
+Rules: the target's contract must receive (`JSC0449`), and one of its receiving actions must decode the memo's type
+(`JSC0450`). `receives` goes on an action only (`JSC0447`), never a batched one, and `funds.deposits` is read only
+there (`JSC0448`). A deposit holds no time value (`JSC0526`). A method that deposits needs `only <field>` or `open`
+(`JSC0408`).
+
+`examples/dsl`'s `Tips.jsc` and `Tipper.jsc` show typed memos: `Tipper.tip` deposits with a `Note { to, tag }`
+memo, and `Tips.credit() receives Note` credits each beneficiary the memo names.
+
+</TabItem>
+<TabItem label="Java">
 
 | Type or method | Meaning |
 |---|---|
@@ -84,11 +169,32 @@ public class Pot {
 | `DepositClaim(output, by, value, memo)` | One deposit: the output index it lands on, the input that made it, its value and memo |
 | `Deposits.lovelace(claims)` | The total lovelace of a receiver's deposits |
 
+</TabItem>
+</Tabs>
+
 ## Calling it
 
 A deposit needs its receiver in the same transaction, so a lone `sell` is refused before anything is built.
 
-<Tabs syncKey="lang">
+<Tabs syncKey="client">
+<TabItem label="JavaScript">
+
+```js title="js/joust-runtime/test/examples.test.js (Fees)"
+const pot = await contract('Pot', owner);
+const potId = (await pot.deploy(owner, {})).instance;
+const stall = await contract('Stall', owner, { pot: { policy: pot.deployment.policy, instance: potId }, feeBps: 500n });
+const stallId = (await stall.deploy(owner, {})).instance;
+
+await rt.compose(buyer, [
+  { contract: stall, method: 'sell', instance: stallId, args: { price: 10n * ADA }, pay: { lovelace: 10n * ADA } },
+  { contract: pot, method: 'collect', instance: potId, args: {} },
+]);
+```
+
+The same calls run offline against the `.jsc` twins: `net.runtime.compose(buyer, steps)`, with each step's
+`contract` a generated client's `.contract`.
+
+</TabItem>
 <TabItem label="Java">
 
 ```java title="examples/fees/src/test/java/org/julclang/state/examples/fees/FeesDevnetTest.java"
@@ -104,21 +210,6 @@ Compose.of(runtime, buyer).allowSharedSigners()
         .add(() -> stall.sell(buyer, ADA.multiply(BigInteger.TEN), ADA.multiply(BigInteger.TEN)))
         .add(() -> pot.collect(buyer))
         .submit();
-```
-
-</TabItem>
-<TabItem label="JavaScript">
-
-```js title="js/joust-runtime/test/examples.test.js (Fees)"
-const pot = await contract('Pot', owner);
-const potId = (await pot.deploy(owner, {})).instance;
-const stall = await contract('Stall', owner, { pot: { policy: pot.deployment.policy, instance: potId }, feeBps: 500n });
-const stallId = (await stall.deploy(owner, {})).instance;
-
-await rt.compose(buyer, [
-  { contract: stall, method: 'sell', instance: stallId, args: { price: 10n * ADA }, pay: { lovelace: 10n * ADA } },
-  { contract: pot, method: 'collect', instance: potId, args: {} },
-]);
 ```
 
 </TabItem>
@@ -148,50 +239,55 @@ non-decreasing (several claims may name one output).
 **The receiver's validator:**
 - adds every claim on its continuing output to its value equation, each counted once:
   `out = in + received + accepted + Σ deposits + mint − payouts − sends`;
-- gives the method exactly that list as `funds.deposits()`.
+- gives the method exactly that list as `funds.deposits`.
 
-**Every other continuing transition** of a contract with `@Receives` refuses a deposit claim on its output. That is
-why `Pot.handOver` fails if anyone tries to deposit through it.
+**Every other continuing transition** of a receiving contract refuses a deposit claim on its output. That is why
+`Pot.handOver` fails if anyone tries to deposit through it.
 
-| Invariant | Meaning |
-|---|---|
-| I40 | A deposit is counted only by its receiver, which runs in the same transaction and counts each claimed deposit exactly once in its value equation |
+Together: a deposit is counted only by its receiver, which runs in the same transaction and counts each claimed
+deposit exactly once in its value equation.
 
 ## Rules
 
-<Aside type="caution" title="The target must be a @Receives contract, fixed in params">
+<Aside type="caution" title="The target must be a receiving contract, fixed in params">
 A depositor checks that the target is spent and that its claim exists; it cannot check what the target's validator
 does. A contract generated before deposits existed, a plain contract or a foreign script could take the value without
-counting it. So choose the target when you write the depositor, and fix it in `@Params` (a `ForeignInstance`), never in
-an argument a caller supplies.
+counting it. So choose the target when you write the depositor, and fix it in the params (an `Instance<C>` in `.jsc`,
+a `ForeignInstance` in Java), never in an argument a caller supplies.
 </Aside>
 
 - A contract may not deposit into itself.
-- **`by` is not authenticated** beyond naming an input of the transaction. A receiver that credits by depositor must
-  check the input at `by` itself. A memo is whatever the depositor's method wrote: trust it as far as you trust the
-  depositor contract.
-- **Memos must be canonical.** A memo with a map built out of key order would be reordered by serialisation and fail
-  the depositor's check; the runtime refuses it. Keep maps sorted (`SortedMaps`).
+- **`by` is not authenticated** beyond naming an input of the transaction, and a deposit may come from any input, a
+  wallet's included. A receiver that credits by depositor must check the input at `by` itself. A memo is whatever the
+  depositor's method wrote, not proof of who deposited: credit by the deposit's value, and never grant anything by the
+  memo alone.
+- **Memos must be canonical.** In Java, a memo with a map built out of key order would be reordered by serialisation
+  and fail the depositor's check; the runtime refuses it. Keep maps sorted (`SortedMaps`). `.jsc` maps are always in
+  canonical order.
 - **Reserved names cannot be deposited,** under any policy: an NFT named by a 32-byte hash cannot be a deposit. Send it
   instead.
-- `@Receives` needs `Funds` and goes on an action or owned action, never a creation or destroy.
+- A receiving action is an action or (in Java) an owned action, never a creation or destroy.
+- A `.jsc` contract can deposit only into another `.jsc` contract it imports (`JSC0741`).
 
 ## Cost
 
-From ADR-0011 §7, for one sale: the stall 280.7M CPU and 895k memory, the pot 209.6M and 669k, the output verifier
-41.7M and 135k. Pot is 8.6 KB and Stall 9.4 KB.
+A sale runs three scripts: the stall's, the pot's and the shared output verifier. Measured with the compiler of the
+next release, the Java `fees` example's two validators, Pot and Stall, are 12,362 bytes together; the `.jsc` twins
+are 6,183 bytes (Pot) and 6,386 bytes (Stall). See [Fees and script size](/contracts/fees-and-size/) for what a
+transaction pays.
 
 ## Reference
 
+- [.jsc reference: effects](/languages/jsc-reference/#effects-and-audiences) (`deposit`, `receives`)
 - [State API: `Deposit`, `Deposits`, `DepositClaim`, `Funds`](/reference/state-api/),
   [Annotations: `@Receives`](/reference/annotations/)
-- ADR-0011 D3 and §7: [Architecture decisions](/project/architecture-decisions/)
+- The design and its reasons: [Architecture decisions](/project/architecture-decisions/)
 
 ## Next steps
 
 <CardGrid>
-  <LinkCard title="Reads and composition" href="/contracts/reads-and-composition/" description="Compose, which deposits run inside." />
-  <LinkCard title="Native assets, mints and sends" href="/contracts/assets-mints-sends/" description="Sends, the output registry and Funds." />
-  <LinkCard title="Params, invariants and events" href="/contracts/params-invariants-events/" description="@Params, where the deposit target lives." />
+  <LinkCard title="Reads and composition" href="/contracts/reads-and-composition/" description="Composition, which deposits run inside." />
+  <LinkCard title="Native assets, mints and sends" href="/contracts/assets-mints-sends/" description="Sends, the output registry and funds." />
+  <LinkCard title="Params, invariants and events" href="/contracts/params-invariants-events/" description="Params, where the deposit target lives." />
   <LinkCard title="Security model" href="/contracts/security-model/" description="Why every output counts for at most one obligation." />
 </CardGrid>

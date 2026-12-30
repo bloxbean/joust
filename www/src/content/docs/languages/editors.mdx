@@ -6,8 +6,7 @@ description: "Edit .jsc with diagnostics and navigation in VS Code, Neovim, Heli
 import { Aside } from '@astrojs/starlight/components';
 
 `.jsc` has a language server, `joust-lsp`. It ships in the `@julclang/joust` npm package and analyses each file with
-the same front end the build uses, so its errors are the build's ([ADR-0021](https://github.com/bloxbean/joust/blob/main/docs/adr/0021-jsc-language-server-and-vscode-extension.md)).
-What each editor gets:
+the same compiler front end the build uses, so its errors are the build's. What each editor gets:
 
 | | VS Code | Neovim, Helix, other LSP clients |
 |---|---|---|
@@ -18,8 +17,8 @@ What each editor gets:
 | `joust fmt` from the command line | ✓ | ✓ |
 
 The editing features are VS Code's only. The server offers an edit only to a client known to reject one when the text
-changed after the answer was computed (ADR-0021 D4a), and the extension is that client. Other editors get the
-read-only features. There, format with `joust fmt <file>` from the shell, or from an editor hook that runs it on save.
+changed after the answer was computed, and the extension is that client. Other editors get the
+read-only features (and quick fixes, if the client rejects stale edits: `joust-lsp --enable-edits`). There, format with `joust fmt <file>` from the shell, or from an editor hook that runs it on save.
 
 The server never writes into your project. It runs advisory, with its own bundled compiler, unless the project's own
 compiler matches it.
@@ -59,15 +58,58 @@ The extension bundles the server and its compiler, and it honours Workspace Trus
 - In Restricted Mode, it analyses with the bundled compiler and runs nothing from the workspace.
 - In a trusted folder, it may use the project's own compiler: only that compiler's two engine files, after checking them.
 
-Rename goes through **JOUST: Rename Symbol**. It renames locals, parameters, `fn`s, types, enums, variants, fields, state
-fields, actions, destroys, views, events and owned types. Renaming an owned type also renames its methods' and invariants' qualifiers and its `admits`. A
-field renamed in an owned type is renamed where the object is read: in its methods' bodies and modifiers, and in
-`keyed by` for a keyed type's key. A params field is also renamed in `init migrate from params.f`. Owned methods, the
-purposes' handlers and `init migrate` cannot be renamed: the rename refuses them. **JOUST: Show generated Java** opens the lowered class, and **Accept ABI…**
-reviews a changed ABI manifest before accepting it. Format Document, and format on save if you turn it on, use the same
-formatter as `joust fmt`. The formatting style belongs to the compiler's version (version 1 today). When the extension
-analyses with its bundled compiler (advisory), it formats with that one too, so a project pinned to another JOUST version
-may format differently in CI.
+### Which compiler runs
+
+The status bar says it. In a **trusted** workspace whose npm project has `@julclang/joust` installed inside the
+workspace folder, the server runs the project's own compiler, and its diagnostics are the build's. Everywhere else
+(Restricted Mode, a Gradle project, a project outside the folder, an older `@julclang/joust`) the bundled compiler runs
+and every diagnostic says **advisory**. The build stays the authority. **JOUST: Show compiler and mode** says which
+compiler analyses the current file, and why.
+
+### Commands
+
+| Command | What it does |
+|---|---|
+| **JOUST: Rename Symbol** (F2 in `.jsc` files) | Renames a name across the files that use it (below) |
+| **JOUST: Show generated Java** | Opens the Java the current file lowers to, read-only, at the cursor's line |
+| **JOUST: Peek generated Java** | The same, in a peek view |
+| **JOUST: Check build (in memory)** | Builds the project in memory, writing nothing: the later stages' errors, the ABI comparison and the `joust.lock` check |
+| **JOUST: Accept ABI…** | Shows the diff between the committed ABI manifest and the build's, then accepts that contract through the project's CLI (trusted workspaces) |
+| **JOUST: Build** | Runs the project's `joust build` (npm) or `./gradlew build` as a task (trusted workspaces); its errors land in the Problems panel through the `$joust` problem matcher |
+| **JOUST: Remove invisible characters…** | Removes bidirectional controls and other format characters the compiler refuses, after you confirm |
+| **JOUST: Restart analysis** | Starts a new analysis worker (after "JOUST analysis unavailable"), and reads the packages' libraries again |
+| **JOUST: Restart server** | Starts a new language server |
+| **JOUST: Show compiler and mode** | Which compiler analyses the current file, and why |
+
+Completion offers names in scope, fields and the standard library; choosing a standard-library function adds its
+import. Quick fixes (`let`/`var` to `const`, `===` to `==`, a missing standard-library import) are offered only when
+you ask (Ctrl+.), never on save. The extension also brings snippets (`contract`, `action`, `match`, `fn`, `enum`) and
+a task type, `joust`, for `build`, `abi diff` and `accept abi`.
+
+### Settings
+
+| Setting | Default | What it does |
+|---|---|---|
+| `joust.buildOnSave` | `true` | Build in memory on save (trusted workspaces, the project's own compiler, npm projects): the build's later stages' diagnostics and the ABI comparison, nothing written. Off: only **JOUST: Check build (in memory)** runs it. A change applies to the running server |
+| `joust.allowedProjectRoots` | `[]` | Absolute paths of folders a `.code-workspace` file lists outside its own directory whose project compiler may still be loaded. User settings only |
+| `joust.trace.server` | `off` | Traces the messages between VS Code and the language server (`off`, `messages` or `verbose`) |
+
+No setting names an executable or a server path.
+
+### Rename and formatting
+
+**JOUST: Rename Symbol** renames locals, parameters, `fn`s, types, enums, variants, fields, state fields, actions,
+destroys, views, events and owned types. It follows imports: a library's fn, type or enum is renamed in the library and
+in every file that imports it. Renaming an owned type also renames its methods' and invariants' qualifiers and its
+`admits`. A field renamed in an owned type is renamed where the object is read: in its methods' bodies and modifiers,
+and in `keyed by` for a keyed type's key. A params field is also renamed in `init migrate from params.f`. Owned
+methods, the purposes' handlers and `init migrate` cannot be renamed: the rename refuses them. An npm package's
+libraries are never edited.
+
+Format Document, Format Selection, and format on save if you turn it on, use the same formatter as `joust fmt`. It
+changes whitespace only, never a token, a comment or the script hash. The formatting style belongs to the compiler's
+version (version 1 today). When the extension analyses with its bundled compiler (advisory), it formats with that one
+too, so a project pinned to another JOUST version may format differently in CI.
 
 <Aside type="note" title="How the extension is published">
 Each JOUST release builds the `.vsix` from its tag, with the compiler engine of the `@julclang/joust` package that npm
@@ -160,7 +202,8 @@ JOUST cannot restrict that. Before you open a repository you do not trust in Hel
 ### Any other LSP client
 
 Start `/absolute/path/to/node /absolute/path/to/joust-lsp --stdio` for files ending in `.jsc`. Use the project root, the directory holding
-`joust.config.json` or `package.json`, as its workspace folder.
+`joust.config.json` or `package.json`, as its workspace folder. `joust-lsp --help` lists its options; `--enable-edits`
+turns on quick fixes, for a client known to reject an edit when the text changed after it was computed.
 
 ### The project's own server and compiler
 

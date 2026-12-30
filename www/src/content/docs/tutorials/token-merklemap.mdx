@@ -1,24 +1,81 @@
 ---
-title: Token balances in a MerkleMap
-description: Run an account-model token whose balances live in a MerkleMap, from Java on DevKit and from a browser page that reads balances from its own mirror.
+title: Token balances in a BigMap
+description: Run an account-model token whose balances live in a BigMap (a Merkle map), in an offline test, on DevKit, and in a browser page that reads balances from its own mirror.
 ---
 
-import { Steps, Aside, LinkCard, CardGrid, FileTree } from '@astrojs/starlight/components';
+import { Tabs, TabItem, Steps, Aside, LinkCard, CardGrid, FileTree } from '@astrojs/starlight/components';
 
-In this tutorial you run `examples/token`: a fungible token in the account model, where every holder's balance sits
-in one [MerkleMap](/contracts/merklemaps/). The datum stays about 100 bytes however many holders there are. You will
-run it twice: from Java against Yaci DevKit, then from a browser page that prepares its own transactions and reads
-balances from the map's mirror in a Web Worker.
-
-You need [Yaci DevKit](/apps/networks-and-providers/) running: `yaci-devkit up --enable-yaci-store` (Yaci Store's API
-on `:8080`, the admin API on `:10000`).
+In this tutorial you run a fungible token in the account model, where every holder's balance sits in one
+[BigMap](/contracts/merklemaps/), a map stored as a Merkle tree: the datum holds only its 32-byte root, so it stays
+about 100 bytes however many holders there are. The contract is
+[`Token.jsc`](https://github.com/bloxbean/joust/blob/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Token.jsc);
+its Java twin is [`examples/token`](https://github.com/bloxbean/joust/tree/main/examples/token), where the same map is
+called a `MerkleMap`. You run it in an offline test (or the Java twin on DevKit), then from a browser page that
+prepares its own transactions and reads balances from the map's mirror in a Web Worker.
 
 <Aside type="caution" title="Experimental, pre-release">
-JOUST is experimental and pre-release (not for production). The Java part runs in a JOUST checkout with JDK 25; the
-page part needs Node 22 or newer and the npm packages. Both are covered in the steps below and in the quick starts ([Java](/start/quick-start-java/), [npm](/start/quick-start/)).
+
+JOUST is experimental and pre-release: use it on DevKit and testnets, never to hold value. `.jsc` is a preview: the
+same file may compile to a different script hash in a later JOUST, and an independent security review of how `.jsc`
+compiles to the validator is pending.
+
 </Aside>
 
 ## The contract
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Token.jsc"
+contract Token(maxDatumBytes = 160) {
+  state { admin: Key, supply: Int, balances: BigMap<Key, Int> }
+
+  init() {
+    return { admin: caller, supply: 0, balances: BigMap.empty() }
+  }
+
+  // The admin creates new tokens for a holder.
+  action mint(to: Key, amount: Int) only admin {
+    require(amount > 0, "amount must be positive")
+    return { ...state, supply: supply + amount, balances: balances.set(to, balances[to] + amount) }
+  }
+
+  // A holder sends tokens; an emptied balance is removed from the map (set(k, 0) removes). The recipient's balance is
+  // read through the debit, so a self-transfer keeps the balance.
+  action transfer(to: Key, amount: Int) {
+    require(amount > 0, "amount must be positive")
+    const left = balances[caller] - amount
+    require(left >= 0, "insufficient balance")
+    return { ...state, balances: balances.set(caller, left).set(to, balances.set(caller, left)[to] + amount) }
+  }
+
+  // A holder destroys some of their tokens.
+  action burn(amount: Int) {
+    const left = balances[caller] - amount
+    require(amount > 0 && left >= 0, "cannot burn that much")
+    return { ...state, supply: supply - amount, balances: balances.set(caller, left) }
+  }
+
+  // The admin closes the token once everything has been burned.
+  destroy close() only admin {
+    require(supply == 0 && balances.isEmpty, "tokens are still in circulation")
+    pay(admin, balance)
+  }
+
+  view balanceOf(holder: Key): Int = balances[holder]
+  view supply(): Int = supply
+}
+```
+
+Three things to notice:
+- `balances` is a `BigMap<Key, Int>`, a direct component of the state, created with `BigMap.empty()`.
+- `balances[k]` reads a balance (0 for a key that is not there), and `set(k, v)` writes one. Setting a balance to 0
+  removes the key, so `close` can require `balances.isEmpty` and never discard live balances.
+- `transfer` reads the recipient's balance through the debit (`balances.set(caller, left)[to]`), so a transfer to
+  yourself keeps your balance.
+
+</TabItem>
+<TabItem label="Java">
 
 ```java title="examples/token/src/main/java/org/julclang/state/examples/token/Token.java"
 @StateContract(maxDatumBytes = 160)
@@ -82,26 +139,84 @@ public class Token {
 }
 ```
 
-Three things to notice:
-- `balances` is a `MerkleMap`, a direct component of the state, created with `MerkleMaps.empty()`.
-- Every read and write goes through `MerkleMaps`. The methods never look at the map's internals.
-- An emptied balance is removed, so `close` can require `MerkleMaps.isEmpty(...)` and never discard live balances.
+In Java the map is a `MerkleMap` component of the state record, created with `MerkleMaps.empty()`, and every read and
+write goes through `MerkleMaps`: the methods never look at the map's internals. An emptied balance is removed
+explicitly, so `close` can require `MerkleMaps.isEmpty(...)`.
 
-## Part 1: from Java
+</TabItem>
+</Tabs>
+
+A map field changes what is generated, not how you write the calls. Every redeemer gains the map's witnesses, and
+each call carries proofs of only the keys it reads and writes, checked by a shared map verifier script that the
+transaction runs through a zero withdrawal. The validator looks for that verifier's claims.
+
+## Run it
+
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+In a project from the [Quick start](/start/quick-start/) (no DevKit needed), copy the contract and its ABI manifest
+into `contracts/app/`, as in the [vault tutorial](/tutorials/vault/#run-it):
+
+```sh
+B=https://raw.githubusercontent.com/bloxbean/joust/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
+curl -fsS -o contracts/app/Token.jsc $B/Token.jsc
+curl -fsS -o contracts/app/Token.abi.json $B/Token.abi.json
+```
+
+Save this test as `test/token.test.js`, then run `npx joust test`:
+
+```js title="test/token.test.js"
+// Token, offline: balances in a BigMap; each call proves only the balances it reads and writes.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { offline } from '@julclang/joust/test';
+import { Token } from '../build/joust/Token.js';
+
+const contracts = JSON.parse(readFileSync(new URL('../build/joust/contracts.json', import.meta.url), 'utf8'));
+
+test('a token: mint, transfer, burn, close', { timeout: 300_000 }, async () => {
+  const net = await offline({ contracts });
+  const [admin, ann, ben] = [await net.wallet(100), await net.wallet(100), await net.wallet(100)];
+  const token = new Token(await net.options('org.julclang.state.examples.dsl.Token', admin));
+  const { instance: t } = await token.deploy(admin, {});
+  await t.mint(admin, { to: ann.keyHash, amount: 1000n });
+  await t.mint(admin, { to: ben.keyHash, amount: 500n });
+  await assert.rejects(t.mint(ann, { to: ann.keyHash, amount: 1n }));               // only the admin mints
+  await t.transfer(ann, { to: ben.keyHash, amount: 250n });
+  await assert.rejects(t.transfer(ann, { to: ben.keyHash, amount: 751n }), /insufficient balance/);
+  await t.burn(ann, { amount: 750n });                                              // emptied: removed from the map
+  assert.equal((await t.state()).supply, 750n);
+  await assert.rejects(t.close(admin), /tokens are still in circulation/);
+  await t.burn(ben, { amount: 750n });
+  await t.close(admin);
+  assert.equal(await t.state(), null);
+  assert.deepEqual(net.ledger.acceptedAttacks(), []);
+});
+```
+
+The offline runtime keeps the map's mirror in memory, discovers which keys each call reads, and attaches the proofs
+and the map verifier, as it does on a chain.
+
+<Aside type="note">
+The build prints a warning that a destroy discards every map's contents unless it checks that the map is empty.
+`close` does check `balances.isEmpty`, so for this contract the warning is a false alarm.
+</Aside>
+
+</TabItem>
+<TabItem label="Gradle">
 
 <Steps>
 
-1. **Check the example compiles.** From a JOUST checkout, with JDK 25:
+1. **Check the Java twin compiles.** From a clone of the JOUST repository, with JDK 25:
 
    ```sh
    ./gradlew :examples:token:compileJava
    ```
 
    The annotation processor generates `TokenValidator` (the on-chain script, compiled by JuLC) and `TokenClient` (the
-   typed Java client) under `examples/token/build/generated/`. Because the state has a MerkleMap, every redeemer
-   gains the map witnesses and the validator looks for the map verifier's claims.
-
-   *What this taught:* a MerkleMap field changes what is generated, not how you write the method.
+   typed Java client) under `examples/token/build/generated/`.
 
 2. **Run the tests.**
 
@@ -115,9 +230,7 @@ Three things to notice:
    a forged read value, a read claimed absent, a missing or reordered write. Every one is rejected. The DevKit test,
    `TokenDevnetTest`, runs too when DevKit is up.
 
-   *What this taught:* the same `transfer` runs on the JVM and on chain, and the proofs are what tie the two together.
-
-3. **Run the app on DevKit.**
+3. **Run the app on DevKit** (`yaci-devkit up --enable-yaci-store`).
 
    ```sh
    ./gradlew :examples:token:run
@@ -138,18 +251,15 @@ Three things to notice:
 
    It prints `ann 750, ben 750, supply 1500`. Look at the transfer in Yaci Viewer (`http://localhost:5173`, under
    the contract's address): beside the token's spend there is a zero withdrawal from the map verifier, whose redeemer
-   carries the two reads and two writes.
-   The first map call of a network also publishes the verifier's reference script and registers its stake credential.
+   carries the two reads and two writes. The first map call of a network also publishes the verifier's reference
+   script and registers its stake credential. `balanceOf` is a `@View`, run on the JVM against the mirror with no
+   transaction.
 
-   *What this taught:* `balanceOf` is a `@View`, run on the JVM against the mirror with no transaction; the transfer
-   carries its proofs to the shared verifier.
-
-4. **Lose the mirror and carry on.** The runtime keeps the map in RocksDB at `./.joust/mpf` by default. A process
-   that never saw this map rebuilds it from the chain. The DevKit test shows it with a fresh in-memory store:
+4. **Lose the mirror and carry on.** The Java runtime keeps the map in RocksDB at `./.joust/mpf` by default. A
+   process that never saw this map (a restart, another machine) rebuilds it from the chain history: the claims in the
+   map verifier's redeemers, each new root checked. The DevKit test shows it with a fresh in-memory store:
 
    ```java title="examples/token/src/test/java/org/julclang/state/examples/token/TokenDevnetTest.java"
-   // A process that never saw this map (a restart, another machine): a fresh node store. Its mirror is rebuilt from
-   // the chain history (the claims in the map-verifier redeemers, each new root checked; ADR-0015 §13.12 M4).
    var fresh = TokenClient.at(DevKit.runtime(new org.julclang.state.runtime.InMemoryNodeStore()), token.instanceId());
    assertEquals(BigInteger.valueOf(240), fresh.balanceOf(Keys.pkh(holders[1])), "read through the rebuilt mirror");
    fresh.transfer(holders[1], Keys.pkh(holders[0]), BigInteger.valueOf(40));
@@ -157,36 +267,41 @@ Three things to notice:
    token.transfer(holders[0], Keys.pkh(holders[1]), BigInteger.valueOf(40));
    ```
 
-   *What this taught:* the chain holds everything needed to rebuild a map; the mirror is a cache, checked against the
-   root on chain.
-
 </Steps>
 
-## Part 2: from a page
+</TabItem>
+</Tabs>
 
-Now the same contract in a browser. The page runs JOUST's runtime engine (Wasm) in a Web Worker, which prepares each
-transaction; the page verifies it before the key signs. The worker also keeps the map's mirror, in IndexedDB.
+**What this taught:** the same `transfer` runs off chain and on chain, and the proofs tie the two together; the chain
+holds everything needed to rebuild a map, so a mirror is a cache, checked against the root on chain.
+
+## From a page
+
+Now the same contract in a browser, with no JDK. The page runs JOUST's runtime engine in a Web Worker, which prepares
+each transaction; the page verifies it before the key signs. The worker also keeps the map's mirror, in IndexedDB.
+You need [Yaci DevKit](/apps/networks-and-providers/) running: `yaci-devkit up --enable-yaci-store`.
 
 <Steps>
 
 1. **Create a project.** With Node 22 or newer:
 
    ```sh
-   npm create joust@latest token-app -- --template web --lang java
+   npm create joust@latest token-app -- --template web
    cd token-app
    npm install
    ```
 
-   The web template in Java holds a Counter contract (`Counter.java`), a page and a test.
+   The web template holds a Counter contract (`contracts/app/Counter.jsc`), a page and tests.
 
-2. **Swap in the token.** Delete `contracts/app/Counter.java` and `test/counter.test.js`. Copy
-   `examples/token/src/main/java/org/julclang/state/examples/token/Token.java` to `contracts/app/Token.java` and change
-   its first line to `package app;`.
+2. **Swap in the token.** Delete `contracts/app/Counter.jsc`, `contracts/app/Counter.abi.json` and the Counter's
+   tests (`test/counter.test.js`, `test/devkit/counter.test.js`, and `scenarios/counter.json` if your project has
+   it). Then copy `Token.jsc` and `Token.abi.json` into `contracts/app/` with the two `curl` commands above.
 
    <FileTree>
    - contracts
      - app
-       - Token.java
+       - Token.abi.json
+       - Token.jsc
    - page
      - index.html
      - main.js
@@ -195,10 +310,8 @@ transaction; the page verifies it before the key signs. The worker also keeps th
    - vite.config.js
    </FileTree>
 
-   `npm run build` compiles it with the toolchain (no JDK) into `build/joust/`: the validator, the contract's
-   description and a typed client, `Token.js`.
-
-   *What this taught:* the npm path compiles the same Java source, through JuLC in Wasm.
+   `npm run build` compiles it in Node into `build/joust/`: the validator, the contract's description and a typed
+   client, `Token.js`.
 
 3. **Write the page.** Replace `page/index.html`:
 
@@ -234,7 +347,7 @@ transaction; the page verifies it before the key signs. The worker also keeps th
    // The chain through joust dev's /chain proxy; the engine in a worker (it holds no keys and is not trusted).
    const chain = blockfrostChain(new URL(net.chain, location.href).href);
    const service = engineWorker(new Worker(new URL('./engine.worker.js', import.meta.url), { type: 'module' }), net);
-   const deployment = net.deployments['app.Token'];
+   const deployment = net.deployments['org.julclang.state.examples.dsl.Token'];
    const token = new Token({ service, chain, deployment });
 
    // An in-page DevKit key, kept across reloads (browser wallets cannot join a DevKit).
@@ -285,13 +398,14 @@ transaction; the page verifies it before the key signs. The worker also keeps th
    await show();
    ```
 
-   Three calls do the map work:
+   The deployment is looked up by the contract's full name, `org.julclang.state.examples.dsl.Token` (the package in
+   `Token.jsc`). Three calls do the map work:
    - `token.at(id).state()` decodes the datum. The map field is just `{ root, reads, writes }`: the datum holds only
      the root.
    - `service.mapValue(root, key, units)` asks the worker's mirror for one key under that root. `units` is the
      instance's token (policy plus instance id): if the mirror has never seen the root, it rebuilds the map from that
      token's chain history first.
-   - `mint` and `transfer` look like any other call. The engine discovers the keys each method reads, asks the mirror
+   - `mint` and `transfer` look like any other call. The engine discovers the keys each call reads, asks the mirror
      for proofs, checks every proof against the on-chain root, and attaches the map verifier.
 
    *What this taught:* a page never needs the whole map; it asks for the keys it shows.
@@ -319,20 +433,31 @@ transaction; the page verifies it before the key signs. The worker also keeps th
 
 </Steps>
 
+The repository's `js/joust/test/page.test.js` runs the same page flow in Chromium with the Java twin: a reload served
+from IndexedDB, a fresh profile rebuilding from history, and the page built as static files.
+
+## With the Aiken backend
+
+{/* unreleased: the Aiken backend */}
+<Aside type="note" title="In the next release">
+The Aiken backend is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet.
+</Aside>
+
+`Token.jsc` also builds with the [Aiken backend](/languages/aiken-backend/) (`"onchain": "aiken"` in
+`joust.config.json`), and the offline test above passes unchanged with it. The Java twin always builds with JuLC.
+
 ## What you built
 
 - A token whose datum is constant-size, with each call proving only the balances it touches.
-- The same Java contract driven from a JVM app and from a browser page with no JDK.
+- The same contract driven from a test, a JVM app and a browser page with no JDK.
 - Balances read from a mirror that survives reloads and rebuilds itself from the chain.
-
-`js/joust/test/page.test.js` runs this flow in Chromium (its third test): a reload served from IndexedDB, a fresh
-profile rebuilding from history, and the page built as static files.
 
 ## Next steps
 
 <CardGrid>
-  <LinkCard title="MerkleMaps" href="/contracts/merklemaps/" description="The full API, rules and what the verifier checks." />
-  <LinkCard title="MerkleMap mirrors" href="/apps/map-mirrors/" description="Stores, caching and rebuilding in depth." />
+  <LinkCard title="BigMaps (MerkleMaps)" href="/contracts/merklemaps/" description="The full API, rules and what the verifier checks." />
+  <LinkCard title="BigMap mirrors" href="/apps/map-mirrors/" description="Stores, caching and rebuilding in depth." />
   <LinkCard title="Pages: worker, Vite, static builds" href="/apps/pages/" description="Ship the page as static files." />
   <LinkCard title="Bank: owned objects" href="/tutorials/bank-owned-objects/" description="Per-user state that users change in parallel." />
 </CardGrid>

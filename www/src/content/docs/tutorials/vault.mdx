@@ -1,28 +1,38 @@
 ---
 title: "Vault: deposits, time and payouts"
-description: Build and run a time-locked savings vault on Yaci DevKit, with payable deposits, an owner-only withdraw after a deadline, payouts and close.
+description: Build a time-locked savings vault with payable deposits, an owner-only withdraw after a deadline, payouts and close, then test it offline or run it on Yaci DevKit.
 ---
 
 import { Tabs, TabItem, Aside, Steps, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
-In this tutorial you walk through [`examples/vault`](https://github.com/bloxbean/joust/tree/main/examples/vault), a
-time-locked savings vault, and run it on a local Cardano network. Anyone can deposit; only the owner can withdraw,
-and only after an unlock time; the owner closes it and takes everything back.
+In this tutorial you build a time-locked savings vault and run it. Anyone can deposit; only the owner can withdraw,
+and only after an unlock time; the owner closes it and takes everything back. The contract is
+[`Vault.jsc`](https://github.com/bloxbean/joust/blob/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Vault.jsc)
+from `examples/dsl`; its Java twin is [`examples/vault`](https://github.com/bloxbean/joust/tree/main/examples/vault).
 
-You will learn how a contract receives money (`@Payable`), pays it out (payouts in a `Result`), restricts a method to
-one key (`@OnlyOwner`) and to a time (`@ValidAfter`), and returns its deposit when it ends (`@Destroy`).
+You will learn how a contract receives money (`payable`), pays it out (`pay`), restricts a call to one key
+(`only owner`) and to a time (`after unlockAt`), and returns its deposit when it ends (`destroy`).
 
 <Aside type="caution" title="Experimental, pre-release">
 
-JOUST is experimental and pre-release (not for production). The Java path needs JDK 25. JOUST's releases are in the
-BloxBean release repository, `https://repo.bloxbean.org/maven/releases`, which `joust new` configures (see the
-[Java quick start](/start/quick-start-java/)); recent ones are on Maven Central too.
+JOUST is experimental and pre-release: use it on DevKit and testnets, never to hold value. `.jsc` is a preview: the
+same file may compile to a different script hash in a later JOUST, and an independent security review of how `.jsc`
+compiles to the validator is pending.
 
 </Aside>
 
 ## Before you start
 
-- A JOUST checkout, with JuLC built as above, and `./gradlew build` passing.
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+- Node 22 or newer, and a project from the [Quick start](/start/quick-start/) (`npm create joust@latest my-app`).
+- Nothing else: the run below is an offline test on an in-memory ledger, so it needs no DevKit and no JDK.
+
+</TabItem>
+<TabItem label="Gradle">
+
+- A clone of the JOUST repository with JDK 25, and `./gradlew build` passing. The Gradle run uses the Java twin.
 - [Yaci DevKit](/apps/networks-and-providers/) running with Yaci Store:
 
   ```sh
@@ -32,11 +42,25 @@ BloxBean release repository, `https://repo.bloxbean.org/maven/releases`, which `
   This gives a local network with Yaci Store's Blockfrost-compatible API on `localhost:8080`, an admin API on
   `:10000`, and the Yaci Viewer explorer on `:5173`.
 
+</TabItem>
+</Tabs>
+
 ## Build it
 
 <Steps>
 
 1. **The state.** A vault stores who owns it, when it unlocks, and how much it holds:
+
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Vault.jsc"
+   contract Vault(maxDatumBytes = 128) {
+     state { owner: Key, unlockAt: Int, total: Int }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
 
    ```java title="examples/vault/src/main/java/org/julclang/state/examples/vault/Vault.java"
    @StateContract(maxDatumBytes = 128)
@@ -48,16 +72,36 @@ BloxBean release repository, `https://repo.bloxbean.org/maven/releases`, which `
        public record Result(State state, JulcList<Payout> payouts) {}
    ```
 
-   `owner` is a payment key hash (28 bytes), `unlockAt` a POSIX time in milliseconds. `maxDatumBytes = 128` is plenty
-   for three fields, and keeps the deposit each vault locks at 2.2 ADA. `Result` is how an action returns payouts
-   along with the next state: JuLC has no generic records, so you declare the record and JOUST recognises it by its
-   component names.
+   In Java an action that pays out returns a `Result` record with the next state and its payouts. JuLC has no generic
+   records, so you declare it and JOUST recognises it by its component names. `.jsc` needs no such record: a body
+   calls `pay`.
+
+   </TabItem>
+   </Tabs>
+
+   `owner` is a payment key hash (28 bytes), `unlockAt` a POSIX time in milliseconds. The state is stored as the
+   inline datum of the vault's UTxO (the data attached to it; see the [glossary](/reference/glossary/)).
+   `maxDatumBytes = 128` is plenty for three fields, and keeps the deposit each vault locks at 2.2 ADA.
 
    **What this taught:** the state is a plain record, stored as the UTxO's datum; its size bound sets the deposit.
 
 2. **Open the vault, with a first deposit.**
 
-   ```java
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Vault.jsc"
+     // Opens a vault, optionally with a first deposit; the deployer owns it.
+     init(unlockAt: Int) payable {
+       require(before(unlockAt), "unlockAt must be in the future")
+       return { owner: caller, unlockAt, total: received }
+     }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="examples/vault/src/main/java/org/julclang/state/examples/vault/Vault.java"
    /** Opens a vault, optionally with a first deposit; the deployer owns it. */
    @Init
    @Payable
@@ -67,15 +111,33 @@ BloxBean release repository, `https://repo.bloxbean.org/maven/releases`, which `
    }
    ```
 
-   `@Payable` lets the caller add lovelace; `ctx.received()` is how much. `ctx.caller()` is the deployer's key hash,
-   verified on chain by a signature check, so the deployer becomes the owner. `Clock.before(ctx, unlockAt)` holds only
-   if the whole transaction happens strictly before `unlockAt`.
+   </TabItem>
+   </Tabs>
 
-   **What this taught:** `Ctx` gives authenticated facts about the transaction: who, how much, when.
+   `payable` lets the caller add lovelace; `received` is how much. `caller` is the deployer's key hash, checked on
+   chain by a signature, so the deployer becomes the owner. `before(unlockAt)` holds only if the whole transaction
+   happens strictly before `unlockAt`. In Java these are `@Payable`, `ctx.received()`, `ctx.caller()` and
+   `Clock.before(ctx, unlockAt)`. A `.jsc` contract's creation is always named `init`; the Java one is `open`.
+
+   **What this taught:** a contract reads authenticated facts about its transaction: who, how much, when.
 
 3. **Let anyone deposit.**
 
-   ```java
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Vault.jsc"
+     // Anyone can add funds.
+     action deposit() payable {
+       require(received > 0, "deposit must be positive")
+       return { ...state, total: total + received }
+     }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="examples/vault/src/main/java/org/julclang/state/examples/vault/Vault.java"
    /** Anyone can add funds. */
    @Action
    @Payable
@@ -85,14 +147,33 @@ BloxBean release repository, `https://repo.bloxbean.org/maven/releases`, which `
    }
    ```
 
-   No signer annotation, so any account can call it. The generated validator requires the vault's new UTxO to hold
-   exactly the old lovelace plus `received`, so `total` always matches the money actually held.
+   </TabItem>
+   </Tabs>
+
+   Nothing restricts the caller, so any account can call it. The generated validator requires the vault's new UTxO to
+   hold exactly the old lovelace plus `received`, so `total` always matches the money actually held.
 
    **What this taught:** an action returns the next state; the validator enforces exact value accounting around it.
 
 4. **Withdraw: owner only, after the unlock time, with a payout.**
 
-   ```java
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Vault.jsc"
+     // The owner takes funds out once the vault is unlocked.
+     action withdraw(amount: Int) only owner after unlockAt {
+       require(amount > 0, "amount must be positive")
+       require(amount <= total, "insufficient funds")
+       pay(owner, amount)
+       return { ...state, total: total - amount }
+     }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="examples/vault/src/main/java/org/julclang/state/examples/vault/Vault.java"
    /** The owner takes funds out once the vault is unlocked. */
    @Action
    @OnlyOwner
@@ -104,19 +185,40 @@ BloxBean release repository, `https://repo.bloxbean.org/maven/releases`, which `
    }
    ```
 
-   - `@OnlyOwner` means `@SignedBy("owner")`: the transaction must be signed by the key in the current state's
-     `owner` field.
-   - `@ValidAfter("unlockAt")` requires the transaction's validity interval to start at or after `unlockAt`.
-   - The method returns the payout instead of building an output. The validator checks that an output pays `amount`
-     to the owner's key, **tagged** with this vault's input (so no other contract in the same transaction can count
-     the same output), and that the vault keeps exactly the rest.
+   </TabItem>
+   </Tabs>
 
-   **What this taught:** policies are annotations checked against the current state; money leaves only as payouts
-   the validator verifies.
+   - `only owner` (Java: `@OnlyOwner`, which means `@SignedBy("owner")`): the transaction must be signed by the key
+     in the current state's `owner` field.
+   - `after unlockAt` (Java: `@ValidAfter("unlockAt")`): the transaction's validity interval must start at or after
+     `unlockAt`.
+   - `pay(owner, amount)` declares a payout instead of building an output. The validator checks that an output pays
+     `amount` to the owner's key, **tagged** with this vault's input (so no other contract in the same transaction can
+     count the same output), and that the vault keeps exactly the rest.
+
+   **What this taught:** policies are checked against the current state; money leaves only as payouts the validator
+   verifies.
 
 5. **Close: return everything.**
 
-   ```java
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Vault.jsc"
+     // The owner closes an unlocked vault and takes everything, deposit included.
+     destroy close() only owner after unlockAt {
+       pay(owner, balance)
+     }
+
+     view total(): Int = total
+     view unlockAt(): Int = unlockAt
+   }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="examples/vault/src/main/java/org/julclang/state/examples/vault/Vault.java"
    /** The owner closes an unlocked vault and takes everything, deposit included. */
    @Destroy
    @OnlyOwner
@@ -131,57 +233,113 @@ BloxBean release repository, `https://repo.bloxbean.org/maven/releases`, which `
    }
    ```
 
-   In a destroy, `ctx.balance()` is everything the UTxO holds, the 2.2 ADA deposit included. The validator requires
-   the payouts to add up to exactly that, and the thread token to be burned. The `@View` methods become client
-   getters that read the chain without a transaction.
+   </TabItem>
+   </Tabs>
+
+   In a `destroy`, `balance` (Java: `ctx.balance()`) is everything the UTxO holds, the 2.2 ADA deposit included. The
+   validator requires the payouts to add up to exactly that, and the thread token (the token that names the
+   instance) to be burned. A `view` reads the state without a transaction.
 
    **What this taught:** a destroy ends the instance and must allocate all of its funds.
 
 </Steps>
 
-The same contract in `.jsc` (a language preview), which lowers to equivalent Java (the init is always named `init` there).
-Its build also writes `Vault.abi.json`, which you commit beside it:
-
-```jsc title="Vault.jsc"
-jsc 1
-package org.example.vault
-
-contract Vault(maxDatumBytes = 128) {
-  state { owner: Key, unlockAt: Int, total: Int }
-
-  init(unlockAt: Int) payable {
-    require(before(unlockAt), "unlockAt must be in the future")
-    return { owner: caller, unlockAt, total: received }
-  }
-
-  action deposit() payable {
-    require(received > 0, "deposit must be positive")
-    return { ...state, total: total + received }
-  }
-
-  action withdraw(amount: Int) only owner after unlockAt {
-    require(amount > 0, "amount must be positive")
-    require(amount <= total, "insufficient funds")
-    pay(owner, amount)
-    return { ...state, total: total - amount }
-  }
-
-  destroy close() only owner after unlockAt {
-    pay(owner, balance)
-  }
-
-  view held(): Int = total
-}
-```
-
 ## Run it
+
+<Tabs syncKey="build">
+<TabItem label="npm">
 
 <Steps>
 
-1. **Read the app.** The processor generated `VaultValidator` and `VaultClient`. The app drives the client:
+1. **Add the contract to your project.** Copy `Vault.jsc` and its ABI manifest, `Vault.abi.json`, into
+   `contracts/app/`:
 
-   <Tabs syncKey="lang">
-   <TabItem label="Java">
+   ```sh
+   B=https://raw.githubusercontent.com/bloxbean/joust/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
+   curl -fsS -o contracts/app/Vault.jsc $B/Vault.jsc
+   curl -fsS -o contracts/app/Vault.abi.json $B/Vault.abi.json
+   ```
+
+   The ABI manifest records how the state and the calls are encoded on chain: a build refuses a `.jsc` contract
+   without one (`JSC0003`). Keep the file's `package` line. The package need not match the folder, so the contract's
+   name is `org.julclang.state.examples.dsl.Vault`, and its client is `build/joust/Vault.js`.
+
+2. **Write a test.** Save this as `test/vault.test.js`:
+
+   ```js title="test/vault.test.js"
+   // The Vault, offline: `npx joust test` builds, then runs this against an in-memory ledger (no DevKit).
+   import { test } from 'node:test';
+   import assert from 'node:assert/strict';
+   import { readFileSync } from 'node:fs';
+   import { offline } from '@julclang/joust/test';
+   import { Vault } from '../build/joust/Vault.js';
+
+   const contracts = JSON.parse(readFileSync(new URL('../build/joust/contracts.json', import.meta.url), 'utf8'));
+   const ADA = 1_000_000n;
+
+   test('a vault: open, deposit, withdraw after the unlock time, close', { timeout: 300_000 }, async () => {
+     const net = await offline({ contracts });
+     const { clock } = net.ledger;
+     const now = () => clock.zeroTimeMs + net.ledger.slot * clock.slotLengthMs;   // the ledger's time
+     const alice = await net.wallet(100);
+     const bob = await net.wallet(100);
+     const vault = new Vault(await net.options('org.julclang.state.examples.dsl.Vault', alice));
+
+     const unlockAt = BigInt(now() + 120_000);
+     const { instance } = await vault.deploy(alice, { unlockAt }, { lovelace: 10n * ADA });
+     await instance.deposit(bob, {}, { lovelace: 5n * ADA });
+     assert.equal((await instance.state()).total, 15n * ADA);
+     await assert.rejects(instance.withdraw(alice, { amount: ADA }), /too early/);   // still locked
+
+     net.ledger.advance(180_000);                                                      // the unlock time passes
+     await assert.rejects(instance.withdraw(bob, { amount: ADA }));                   // not the owner
+     await instance.withdraw(alice, { amount: 3n * ADA });
+     assert.equal((await instance.state()).total, 12n * ADA);
+     await instance.close(alice);
+     assert.equal(await instance.state(), null);
+     assert.deepEqual(net.ledger.acceptedAttacks(), []);
+   });
+   ```
+
+   - `offline({ contracts })` is an in-memory ledger with the runtime engine. Each call is prepared as on a chain, and
+     the ledger evaluates the generated validators before it applies a transaction.
+   - `net.wallet(100)` is a fresh key holding 100 ADA. `net.options(...)` publishes the contract's reference script
+     and returns the options its generated client takes.
+   - The ledger's clock starts when the test starts and moves on a second per transaction;
+     `net.ledger.advance(ms)` moves it further, so the unlock time passes without waiting.
+   - The early withdraw is refused before anything is built: the engine runs `withdraw` and its time check fails.
+   - The attack suite mutates every script transaction (a replaced datum, skimmed value, a dropped signer, and more),
+     and `acceptedAttacks()` lists any mutation the validators did not refuse: none.
+
+3. **Run it.**
+
+   ```sh
+   npx joust test
+   ```
+
+   `joust test` builds first, then runs every `test/*.test.js` with Node's test runner. The template's counter test
+   runs too:
+
+   ```text
+   ok 1 - a counter: create, increment, refuse, reset, close (offline)
+   ok 2 - a vault: open, deposit, withdraw after the unlock time, close
+   # pass 2
+   # fail 0
+   ```
+
+</Steps>
+
+For the same calls on Yaci DevKit or in a page, use the generated client the same way with a chain and a wallet:
+[Calling contracts from TypeScript](/apps/javascript-clients/) shows how, and the template's `index.js` and
+`test/devkit/counter.test.js` are working examples.
+
+</TabItem>
+<TabItem label="Gradle">
+
+<Steps>
+
+1. **Read the app.** The processor generated `VaultValidator` and `VaultClient` from the Java twin. The app drives
+   the client:
 
    ```java title="examples/vault/src/main/java/org/julclang/state/examples/vault/VaultApp.java"
    var runtime = DevKit.runtime();
@@ -211,25 +369,6 @@ contract Vault(maxDatumBytes = 128) {
 
    `DevKit` is the examples' helper module: a runtime for the local network (with a 20-second TTL) and funded test
    accounts.
-
-   </TabItem>
-   <TabItem label="JavaScript">
-
-   ```js
-   // The same flow with the generated JavaScript client (see Building apps for service, chain, deployment).
-   import { Vault } from '../build/joust/Vault.js';
-
-   const vault = new Vault({ service, chain, deployment });
-   const { instance } = await vault.deploy(alice, { unlockAt: BigInt(Date.now() + 45_000) }, { lovelace: 10_000_000n });
-   await instance.deposit(bob, {}, { lovelace: 5_000_000n });
-   await instance.withdraw(alice, { amount: 1_000_000n }).catch((e) => console.log(e.message));   // too early
-   // … after the unlock time:
-   await instance.withdraw(alice, { amount: 3_000_000n });
-   await instance.close(alice);
-   ```
-
-   </TabItem>
-   </Tabs>
 
 2. **Run it against DevKit.**
 
@@ -268,9 +407,25 @@ contract Vault(maxDatumBytes = 128) {
 
 </Steps>
 
+</TabItem>
+</Tabs>
+
+## With the Aiken backend
+
+{/* unreleased: the Aiken backend */}
+<Aside type="note" title="In the next release">
+The Aiken backend is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet.
+</Aside>
+
+`Vault.jsc` also builds with the [Aiken backend](/languages/aiken-backend/): JOUST generates the vault's validator in
+Aiken and compiles it with the pinned Aiken compiler, while the client, the transactions and the test above stay the
+same. In the npm project, set `"onchain": "aiken"` in `joust.config.json`, add the compiler as that page says, and
+run `npx joust test` again. The Java `Vault` always builds with JuLC.
+
 ## What you built
 
-A contract that holds funds safely with about 40 lines of logic. You wrote no transaction-building code and no
+A contract that holds funds safely with about 30 lines of logic. You wrote no transaction-building code and no
 validator: the generated validator enforces the exact value of every step, the owner's signature, the unlock time,
 tagged payouts and a full payout on close; the client refuses bad calls before they are signed.
 
@@ -279,6 +434,6 @@ tagged payouts and a full payout on close; the client refuses bad calls before t
 <CardGrid>
 <LinkCard title="Escrow and crowdfunding" href="/tutorials/escrow-crowdfund/" description="Several parties, two ways to end, a map in the state." />
 <LinkCard title="Ctx, funds and payouts" href="/contracts/ctx-and-funds/" description="The full rules for money in and out." />
-<LinkCard title="Time" href="/contracts/time/" description="Windows, Clock and the annotations." />
-<LinkCard title="Testing" href="/contracts/testing/" description="The harness and the attack suite." />
+<LinkCard title="Time" href="/contracts/time/" description="Windows, deadlines and what a contract may decide with them." />
+<LinkCard title="Testing" href="/contracts/testing/" description="Offline tests, the attack suite and DevKit tests." />
 </CardGrid>

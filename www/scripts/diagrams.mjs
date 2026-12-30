@@ -126,19 +126,19 @@ const label = (x, y, text, { color = C.muted, size = 12, weight = 600, anchor = 
 // ---------------------------------------------------------------------------------------------------------------
 // 1. What JOUST generates (C4 container view).
 function overview() {
-  let b = heading(28, 40, 'What JOUST generates from one contract', 'Java with Gradle: the JOUST annotation processor runs inside javac');
+  let b = heading(28, 40, 'What JOUST generates from one contract', 'From .jsc or Java: npm and Gradle build the same outputs');
   b += person(92, 200, 'You', 'write one class');
-  b += box(170, 175, 220, 150, { title: 'Counter.java', tech: 'Java, or .jsc lowered to Java', text: 'A state record plus pure static methods: @Init, @Action, @View, @Destroy', tone: 'indigo', mono: true });
+  b += box(170, 175, 220, 150, { title: 'Counter.jsc', tech: '.jsc, or the same contract in Java', text: 'A state and the actions that change it: init, actions, views, destroy', tone: 'indigo', mono: true });
   b += arrow([[128, 248], [166, 248]], {});
   b += box(440, 175, 200, 150, { title: 'JOUST processor', tech: 'julc-state-processor', text: 'Reads the contract into a State IR and generates what follows', tone: 'slate' });
-  b += arrow([[390, 250], [436, 250]], { label: 'javac', at: [413, 222] });
-  b += box(700, 80, 232, 120, { title: 'CounterValidator', tech: 'JuLC: UPLC, Plutus V3', text: 'Re-runs your method on chain and enforces the result', tone: 'amber', mono: true });
-  b += box(700, 220, 232, 110, { title: 'Description', tech: 'CIP-57 + x-joust JSON', text: 'For typed JavaScript clients (npm, experimental)', tone: 'white' });
+  b += arrow([[390, 250], [436, 250]], { label: 'build', at: [413, 222] });
+  b += box(700, 80, 232, 120, { title: 'CounterValidator', tech: 'JuLC or Aiken: UPLC, Plutus V3', text: 'Re-runs your method on chain and enforces the result', tone: 'amber', mono: true });
+  b += box(700, 220, 232, 110, { title: 'Description', tech: 'CIP-57 + x-joust JSON', text: 'For the typed TypeScript client and pages', tone: 'white' });
   b += box(700, 360, 232, 120, { title: 'CounterClient', tech: 'Java on cardano-client-lib', text: 'Runs the method on the JVM, then builds, submits and confirms', tone: 'green', mono: true });
   b += arrow([[640, 215], [670, 215], [670, 140], [696, 140]], {});
   b += arrow([[640, 270], [696, 270]], {});
   b += arrow([[640, 300], [670, 300], [670, 420], [696, 420]], {});
-  b += box(440, 380, 200, 80, { title: 'Your app', tech: 'Java', text: 'Calls the generated client', tone: 'indigo' });
+  b += box(440, 380, 200, 80, { title: 'Your app', tech: 'TypeScript or Java', text: 'Calls the generated client', tone: 'indigo' });
   b += arrow([[640, 440], [696, 440]], { label: 'calls', at: [668, 462] });
   b += box(170, 520, 762, 70, { title: 'Cardano', tech: 'each instance is a UTxO with an inline datum and a thread token', tone: 'slate' });
   b += arrow([[816, 480], [816, 516]], { label: 'transactions', at: [878, 502], color: 'indigo' });
@@ -150,12 +150,12 @@ function overview() {
 function sameMethod() {
   let b = heading(28, 40, 'One method, run twice', 'The rule you write is the rule the chain enforces');
   b += box(350, 74, 280, 92, { title: 'increment(state, by)', tech: 'your method', text: 'The state and the call in, the next state out', tone: 'indigo', mono: true });
-  b += label(190, 214, 'OFF CHAIN: the JVM', { color: C.green, size: 12.5, weight: 800 });
+  b += label(190, 214, 'OFF CHAIN: the JOUST runtime', { color: C.green, size: 12.5, weight: 800 });
   b += label(790, 214, 'ON CHAIN: UPLC', { color: C.amber, size: 12.5, weight: 800 });
   b += box(60, 230, 260, 74, { title: '1. Run the method', text: 'A failing Require costs nothing: no transaction is built', tone: 'green' });
-  b += box(60, 324, 260, 74, { title: '2. Build the transaction', text: 'cardano-client-lib: the new datum is the result', tone: 'green' });
+  b += box(60, 324, 260, 74, { title: '2. Build the transaction', text: 'The runtime builds it: the new datum is the result', tone: 'green' });
   b += box(60, 418, 260, 74, { title: '3. Sign and submit', text: 'The caller signs; the client waits for confirmation', tone: 'green' });
-  b += box(660, 230, 260, 74, { title: '1. Compile it with JuLC', text: 'The same Java method becomes part of the validator', tone: 'amber' });
+  b += box(660, 230, 260, 74, { title: '1. Compile it', text: 'The same method becomes part of the validator', tone: 'amber' });
   b += box(660, 324, 260, 74, { title: '2. Re-run it', text: 'On the spent state and the call in the redeemer', tone: 'amber' });
   b += box(660, 418, 260, 74, { title: '3. Enforce the result', text: 'New datum equals the result; exact value; signer; token', tone: 'amber' });
   b += arrow([[350, 120], [190, 120], [190, 226]], { color: 'indigo' });
@@ -167,7 +167,7 @@ function sameMethod() {
   b += box(380, 418, 220, 74, { title: 'The transaction', text: 'Accepted only if both sides agree', tone: 'white' });
   b += arrow([[320, 455], [376, 455]], {});
   b += arrow([[656, 455], [604, 455]], { label: 'validates', at: [630, 430] });
-  return svg(980, 520, 'One method, run twice: off chain on the JVM and on chain in the validator', b);
+  return svg(980, 520, 'One method, run twice: off chain in the JOUST runtime and on chain in the validator', b);
 }
 
 // 3. An instance's life as UTxOs.
@@ -268,7 +268,7 @@ function stateKinds() {
   b += arrow([[620, Y2 + 150], [620, Y2 + 165], [690, Y2 + 165]], { label: 'send', at: [652, Y2 + 186] });
   b += `  </g>\n`;
 
-  // 06 Keyed objects (ADR-0016): a sorted on-chain list; an insert relinks its predecessor.
+  // 06 Keyed objects: a sorted on-chain list; an insert relinks its predecessor.
   b += panel(X[2], Y2, W, H, '06', 'Keyed objects', 'At most one object per key, in a sorted list');
   const node = (x, y, text, tone = 'white', dashed = false) => {
     const [fill, stroke, ink] = TONES[tone];
@@ -290,9 +290,9 @@ function stateKinds() {
   return svg(980, 612, 'The six kinds of state JOUST supports', b);
 }
 
-// 5. The npm path in a browser (experimental).
+// 5. A page in a browser.
 function browser() {
-  let b = heading(28, 40, 'A JOUST page, from the browser to the chain', 'The npm path (experimental): the engine is WebAssembly built with GraalVM Web Image');
+  let b = heading(28, 40, 'A JOUST page, from the browser to the chain', 'The engine is WebAssembly, built with GraalVM Web Image');
   b += `  <rect x="24" y="76" width="636" height="430" rx="16" fill="none" stroke="${C.indigoLine}" stroke-width="1.6" stroke-dasharray="7 5"/>
   <text x="44" y="100" font-size="12.5" font-weight="800" fill="${C.indigo}">BROWSER</text>\n`;
   b += box(52, 120, 250, 112, { title: 'Your page', tech: 'JS + generated client', text: 'counter.at(id).increment(wallet, args)', tone: 'indigo' });
@@ -313,7 +313,7 @@ function browser() {
   b += arrow([[716, 176], [634, 176]], { dashed: true, label: 'loads', at: [676, 154] });
   b += arrow([[630, 210], [680, 210], [680, 316], [716, 316]], { label: 'chain reads', at: [680, 262] });
   b += arrow([[630, 380], [690, 380], [690, 456], [716, 456]], { label: 'submit', at: [690, 420], color: 'green' });
-  return svg(980, 530, 'A JOUST page from the browser to the chain (npm path, experimental)', b);
+  return svg(980, 530, 'A JOUST page from the browser to the chain', b);
 }
 
 fs.mkdirSync(OUT, { recursive: true });
