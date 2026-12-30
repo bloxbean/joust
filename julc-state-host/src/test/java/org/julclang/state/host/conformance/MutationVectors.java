@@ -436,7 +436,7 @@ public final class MutationVectors {
                 }
             }),
             // Rule 5 selects the pointer from ledger order: the same method with its target second (#153 Codex review;
-            // every pre22 recording spends the state output first). The wallet input is renamed to sort first.
+            // every recording since pre22's spends the state output first). The wallet input is renamed to sort first.
             new Case("pointer-at-one",SPEND,null,e -> {
                 e.renameInput(e.walletInput(),"00".repeat(32));
                 e.swap(e.rkey(0).at(1),"01");

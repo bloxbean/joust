@@ -28,7 +28,10 @@ const KEYS = ['min_fee_a', 'min_fee_b', 'max_tx_size', 'key_deposit', 'pool_depo
   'max_tx_ex_mem', 'max_tx_ex_steps', 'max_val_size', 'collateral_percent', 'max_collateral_inputs', 'min_fee_ref_script_cost_per_byte',
   'drep_deposit', 'gov_action_deposit', 'protocol_major_ver'];
 const norm = (v) => (v === null || v === undefined ? null : typeof v === 'number' || /^-?[0-9.]+$/.test(String(v)) ? Number(v) : v);
-const sortUtxos = (l) => [...l].map((u) => ({ ...u, value: [...u.value].sort((a, b) => (a.unit < b.unit ? -1 : 1)) }))
+// hasReferenceScript is the Ogmios provider's (#165: a script whose hash it does not compute); the other provider gives
+// the hash alone. Both are compared as the chain view reads them (state-client's chain.js); the hash is still compared.
+const sortUtxos = (l) => [...l].map((u) => ({ ...u, hasReferenceScript: !!(u.referenceScriptHash || u.hasReferenceScript),
+  value: [...u.value].sort((a, b) => (a.unit < b.unit ? -1 : 1)) }))
   .sort((a, b) => (`${a.txHash}#${a.index}` < `${b.txHash}#${b.index}` ? -1 : 1));
 
 /**
@@ -73,14 +76,31 @@ test('Ogmios answers as the Blockfrost-style API does: tip, parameters, UTxOs, o
   const regs = await bf.get('/stake/registrations?page=0&count=3');
   const outputs = (await bf.utxos(w.address)).map((u) => `${u.txHash}#${u.index}`);
   let scripts = 0;
+  const holders = new Set();
   for (const f of readdirSync(FIXTURES)) {
     if (f === 'contracts' || !statSync(join(FIXTURES, f)).isDirectory()) continue;
     for (const o of JSON.parse(readFileSync(join(FIXTURES, f, readdirSync(join(FIXTURES, f)).sort().at(-1)), 'utf8')).snapshot.outputs) {
       const r = `${o.tx_hash}#${o.output_index}`;
+      if (o.reference_script_hash) holders.add(o.address);
       if (o.reference_script_hash && scripts < 10 && !outputs.includes(r) && await bf.output(r)) {
         outputs.push(r);
         scripts++;
       }
+    }
+  }
+  // fixtures/m3's outputs exist only on the chain it was recorded on. After a DevKit reset, take the reference-script
+  // outputs now at the addresses that held them (a contract's script address follows from its script, so this build's
+  // deployments on this chain are there).
+  if (scripts < 5) {
+    for (const address of holders) {
+      for (const u of await bf.utxos(address)) {
+        const r = `${u.txHash}#${u.index}`;
+        if (u.referenceScriptHash && scripts < 10 && !outputs.includes(r)) {
+          outputs.push(r);
+          scripts++;
+        }
+      }
+      if (scripts >= 10) break;
     }
   }
   assert.ok(scripts >= 5, `probes include reference scripts (${scripts})`);

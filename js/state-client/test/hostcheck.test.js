@@ -76,8 +76,8 @@ test('the report comes from the body: signers, net outflow, the created id', () 
 // exactly, addresses as the received bytes.
 
 const A64 = 'ab'.repeat(64);
-// Each case's verdict under the pinned decoder (julc-core 0.1.0-pre22 PlutusDataCborDecoder.decode, run on these hex
-// strings): true decodes, false is refused.
+// Each case's verdict under the JVM's decoder (julc-core's PlutusDataCborDecoder.decode, run on these hex strings when
+// JOUST pinned 0.1.0-pre22): true decodes, false is refused.
 const JULC_PRE22 = [
   ['5840' + A64, true, 'a 64-byte definite string'],
   ['5841' + A64 + 'ab', false, 'a 65-byte definite string'],

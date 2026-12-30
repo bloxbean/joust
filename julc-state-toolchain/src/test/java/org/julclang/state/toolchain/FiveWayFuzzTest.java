@@ -37,6 +37,8 @@ class FiveWayFuzzTest {
     static final FuzzData.Tally TALLY = new FuzzData.Tally("FiveWayFuzzTest");
     /** The tally key of a program the runtime refuses as too large to deploy (GeneratedContracts.OverScriptLimit). */
     static final String OVER_SCRIPT_LIMIT = "programs over a reference script's size (built both ways, not deployable)";
+    /** The tally key of a program whose Aiken script alone is over a reference script's size (ADR-0026 D7: no Aiken leg). */
+    static final String AIKEN_OVER_SCRIPT_LIMIT = "programs whose Aiken script alone is over a reference script's size (no Aiken leg, ADR-0026 D7)";
     static final BigInteger BALANCE = BigInteger.valueOf(100_000_000);
 
     /**
@@ -129,9 +131,12 @@ class FiveWayFuzzTest {
         TALLY.write();
         int violations = AikenLeg.ILL_TYPED.getOrDefault("Aiken accepts, JuLC refuses (I2 violated)", 0);
         // One line, every count present: .github/ci/check-aiken-parity.py --five-way reads it (no silent skip, D10).
+        // The programs with the leg are this run's seeds; the gate, backend and over-limit counts are the JVM's sets (saved
+        // cases included, #279 review Fable F8). The over-limit ceiling is judged below, on POPULATION, not on this line.
         System.out.println("[five-way aiken] required=" + AikenTestCompiler.REQUIRED + " off=" + GeneratedContracts.AIKEN_OFF + "; "
                 + programs + " programs with the Aiken leg, " + GeneratedContracts.AIKEN_GATE_REFUSED.size() + " refused by the gate, "
-                + GeneratedContracts.AIKEN_BACKEND_REFUSED.size() + " refused by the backend; " + contexts + " contexts on both validators ("
+                + GeneratedContracts.AIKEN_BACKEND_REFUSED.size() + " refused by the backend, " + GeneratedContracts.AIKEN_OVER_SCRIPT_LIMIT.size()
+                + " over the reference-script limit as Aiken alone; " + contexts + " contexts on both validators ("
                 + accepted + " accepted, " + refused + " refused by the Aiken validator); ill-typed vectors "
                 + AikenLeg.ILL_TYPED.values().stream().mapToLong(Integer::longValue).sum() + ", I2 violations " + violations
                 + "; mismatches " + AikenLeg.MISMATCHES.size());
@@ -167,6 +172,9 @@ class FiveWayFuzzTest {
             assertEquals(List.of(), seedCoverageProblems(AIKEN_RUNS, AikenLeg.ILL_TYPED, AikenLeg.FIELDS_VARIED, AikenLeg.fieldsNotVaried()));
         }
         assertNull(verdict, verdict);
+        String aikenVerdict = GeneratedContracts.Population.aikenVerdict(GeneratedContracts.POPULATION.total(),
+                GeneratedContracts.POPULATION.aikenOver());
+        assertNull(aikenVerdict, aikenVerdict);
     }
 
     /** A call's transaction: an init creates the instance (nothing held yet); other calls find 100 ADA held. */

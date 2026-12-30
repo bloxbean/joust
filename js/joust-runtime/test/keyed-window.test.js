@@ -122,6 +122,8 @@ test('every recorded registry transaction passes the page with the recorded cloc
   let n = 0;
   for (const f of readdirSync(dir).sort()) {
     const x = JSON.parse(readFileSync(join(dir, f), 'utf8'));
+    // The reference script's publication (recorded when the chain lacks it) is not a call the page verifies.
+    if (x.call.kind === 'publish') continue;
     const description = JSON.parse(contractsOf(x)[0].description);
     const xj = description['x-joust'];
     const meta = [...xj.actions, ...xj.creations].find((a) => a.name === x.call.method);

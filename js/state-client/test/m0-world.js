@@ -3,7 +3,7 @@
 // and no page call: the test names the contract's description (a copy in test/fixtures, see market.description.json)
 // and the call the page asked for. The chain is the recorded reads: outputs by reference (getTxOutput, getUtxos), the
 // tip, the protocol parameters.
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { parseTx } from '../src/ledger.js';
 import { paymentKeyHash } from '../src/wallet.js';
 import { rewardAddressOf } from '../src/governors.js';
@@ -37,12 +37,21 @@ export function m0Chain(x) {
 }
 
 /**
- * verifyPrepared's arguments for the recorded transaction {@code name} (e.g. 'market/0004-Market.buy.json'):
+ * verifyPrepared's arguments for the recorded transaction {@code name} (e.g. 'market/0005-Market.buy.json'):
  * {@code description}, and the page's call ({ method, kind?, args, pay, instance, object }) and wallet address.
  */
 export function m0Inputs(name, { description, call, walletAddress }) {
   const x = JSON.parse(readFileSync(new URL(name, M0), 'utf8'));
   const chain = m0Chain(x);
+  // A call the runtime built right after another reads no tip or parameters of its own (it reuses the ones it has):
+  // take them from the latest earlier recording of the group that read them.
+  const [group, file] = name.split('/');
+  for (const earlier of readdirSync(new URL(`${group}/`, M0)).filter((f) => f < file).sort().reverse()) {
+    if (chain.tip !== null && chain.params !== null) break;
+    const before = m0Chain(JSON.parse(readFileSync(new URL(`${group}/${earlier}`, M0), 'utf8')));
+    chain.tip ??= before.tip;
+    chain.params ??= before.params;
+  }
   const tx = parseTx(x.unsignedTx);
   const xj = description['x-joust'];
   const meta = [...xj.actions, ...xj.creations].find((a) => a.name === call.method && (!call.kind || a.kind === call.kind));

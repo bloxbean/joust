@@ -1,13 +1,13 @@
 {
   "method" : "prepare",
   "params" : {
-    "now" : 1886,
+    "now" : 1928,
     "ttlSlots" : 20,
     "call" : {
       "contract" : "org.julclang.state.examples.pool.Pool",
       "kind" : "action",
       "method" : "donate",
-      "address" : "addr_test1qq2ydkrksjvjt39krul5lpd7crvlch0e9g4zmw6k3q8ffh4hm8u0pzxrxhf28nh0fe59xv7aaqddt8d2w0w0uzppfnzqstq8h0",
+      "address" : "addr_test1qzcnxsn62eht0rcnxxjrqkcfyp4h8gcnz3tyxn2w80lytjs2r33hafrfggcfp8qpvfvcpl529lej4t9svgtkelk6hy6sae620h",
       "args" : { },
       "instance" : "1111111111111111111111111111111111111111111111111111111111111111",
       "pay" : {
@@ -22,7 +22,7 @@
   },
   "clock" : {
     "zeroSlot" : 0,
-    "zeroTimeMs" : 1795339145000,
+    "zeroTimeMs" : 1798551118000,
     "slotLengthMs" : 1000
   },
   "time" : {

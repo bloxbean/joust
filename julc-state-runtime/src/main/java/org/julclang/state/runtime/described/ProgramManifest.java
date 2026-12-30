@@ -28,7 +28,7 @@ import java.util.TreeSet;
  *   "manifest": 2,
  *   "contract": "<the description's title: package.Name>",
  *   "julc": "<the JuLC version that compiled the programs>",
- *   "compiler": { "target": "plutus-v3-pv11-uplc-1.1.0", "profile": "pv11-safe", "costProfile": null,
+ *   "compiler": { "target": "plutus-v3-pv11-uplc-1.1.0", "profile": "pv11-compact-preview2", "costProfile": null,
  *                 "sourceMaps": false, "disabledRules": [] },
  *   "hash": "blake2b-256",
  *   "script": "<hash of the unapplied validator script's CBOR bytes>",
@@ -66,7 +66,7 @@ public final class ProgramManifest {
     public static final int VERSION = 2;
     /** The compiler target and optimisation profile of the programs the engine evaluates (JuLC's default profile). */
     public static final String TARGET = "plutus-v3-pv11-uplc-1.1.0";
-    public static final String PROFILE = "pv11-safe";
+    public static final String PROFILE = "pv11-compact-preview2";
     public static final String HASH = "blake2b-256";
     public static final List<String> INPUTS = List.of("target", "shared", "args", "ctx");
     public static final String MERKLE_MAPS = "org.julclang.state.api.MerkleMaps";

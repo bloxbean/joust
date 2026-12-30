@@ -57,7 +57,7 @@ final class GeneratedContracts {
      * program's key in {@link AikenLeg}'s per-program tally), or null without one (off, refused by the gate or the
      * backend, or no compiler).
      */
-    record Built(JscGen.Plan plan, FourWay legs, long millis, String aikenProgram) {}
+    record Built(JscGen.Plan plan, FourWay legs, long millis, String aikenProgram, boolean aikenOverScriptLimit) {}
 
     private static final Map<String, Built> CACHE = new LinkedHashMap<>(KEPT, 0.75f, true) {
         @Override
@@ -78,6 +78,7 @@ final class GeneratedContracts {
     static final class Population {
         private final java.util.Set<String> seen = new java.util.HashSet<>();
         private final java.util.Set<String> over = new java.util.HashSet<>();
+        private final java.util.Set<String> aikenOver = new java.util.HashSet<>();
 
         synchronized void seen(String key) {
             seen.add(key);
@@ -86,6 +87,28 @@ final class GeneratedContracts {
         synchronized void over(String key) {
             seen.add(key);
             over.add(key);
+        }
+
+        /**
+         * #279 review (Codex F8): a program whose Aiken script alone is over the limit, by the same key and admission path as
+         * {@link #seen}, so the Aiken ceiling's share and threshold count one population (builds outside {@link #built} do
+         * not enter it).
+         */
+        synchronized void aikenOver(String key) {
+            seen.add(key);
+            aikenOver.add(key);
+        }
+
+        synchronized long aikenOver() {
+            return aikenOver.size();
+        }
+
+        synchronized boolean contains(String key) {
+            return seen.contains(key);
+        }
+
+        synchronized boolean isAikenOver(String key) {
+            return aikenOver.contains(key);
         }
 
         synchronized long total() {
@@ -104,12 +127,29 @@ final class GeneratedContracts {
             }
             return null;
         }
+
+        /**
+         * #279 review F3: the same bound on the programs whose Aiken script alone is over the limit (ADR-0026 D7): each loses
+         * its Aiken leg, so past 2% of the programs seen the generator is moving the leg's population out of reach.
+         */
+        static String aikenVerdict(long total, long aikenOver) {
+            if (total >= 100 && aikenOver * 50 > total) {
+                return aikenOver + " of " + total + " generated programs have an Aiken script over a reference script's size (more"
+                        + " than 2%): the generator's programs have grown past what the Aiken leg can deploy";
+            }
+            return null;
+        }
     }
 
     static final Population POPULATION = new Population();
 
+    /** A program's key in {@link #POPULATION} and the build cache: its files and params. */
+    static String populationKey(JscGen.Plan p) {
+        return String.join("\n", p.files().values()) + p.params();
+    }
+
     static synchronized Built built(JscGen.Plan p) throws Exception {
-        String key = String.join("\n", p.files().values()) + p.params();
+        String key = populationKey(p);
         POPULATION.seen(key);
         if (OVER.containsKey(key)) throw OVER.get(key);
         Built b = CACHE.get(key);
@@ -123,6 +163,7 @@ final class GeneratedContracts {
                 throw e;
             }
             CACHE.put(key, b);
+            if (b.aikenOverScriptLimit()) POPULATION.aikenOver(key);
             FiveWayFuzzTest.TALLY.count("programs built");
             FiveWayFuzzTest.TALLY.count("build ms", b.millis());
         }
@@ -199,13 +240,25 @@ final class GeneratedContracts {
             legs = new FourWay(pkg, loader, p.name(), p.source(), p.contractFile(), JscModules.of(p.files()), JavaLibraries.NONE,
                     contract.transitions(), p.params());
         } catch (org.julclang.state.runtime.JoustException e) {
-            if (e.getMessage() != null && e.getMessage().contains("a reference script must fit a 16 KB transaction")) {
+            // #279 review (Codex F2): the runtime's refusal names the applied script's size (StateContractHandle.scriptFor);
+            // it must be over the limit and, without params, the built script's own length.
+            var size = Pattern.compile(": the applied script is (\\d+) bytes; a reference script must fit a 16 KB transaction")
+                    .matcher(e.getMessage() == null ? "" : e.getMessage());
+            if (size.find()) {
+                long bytes = Long.parseLong(size.group(1));
+                if (bytes <= 15_000) throw new BuildFailure("refused as over the limit at " + bytes + " bytes: " + e.getMessage() + "\n" + p.describe());
+                if (p.params() == null && bytes != contract.scriptCborHex().length() / 2) {
+                    throw new BuildFailure("the refusal's size " + bytes + " is not the script's " + contract.scriptCborHex().length() / 2
+                            + " bytes\n" + p.describe());
+                }
                 throw new OverScriptLimit(e.getMessage(), e);
             }
             throw e;
         }
         String aikenProgram = aiken(p, pkg, legs, options);
-        return new Built(p, legs, (System.nanoTime() - t0) / 1_000_000, aikenProgram);
+        // The same identity aiken() added to AIKEN_OVER_SCRIPT_LIMIT: a program is over the limit as Aiken alone or not.
+        boolean aikenOver = aikenProgram == null && AIKEN_OVER_SCRIPT_LIMIT.contains(aikenProgram(p, options));
+        return new Built(p, legs, (System.nanoTime() - t0) / 1_000_000, aikenProgram, aikenOver);
     }
 
     /** {@code -Djoust.aiken.fiveway=false}: no Aiken leg (a long fuzzing campaign's throughput; never under required). */
@@ -220,7 +273,26 @@ final class GeneratedContracts {
      */
     static final java.util.Set<String> AIKEN_PROGRAMS = java.util.concurrent.ConcurrentHashMap.newKeySet(),
             AIKEN_GATE_REFUSED = java.util.concurrent.ConcurrentHashMap.newKeySet(),
-            AIKEN_BACKEND_REFUSED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+            AIKEN_BACKEND_REFUSED = java.util.concurrent.ConcurrentHashMap.newKeySet(),
+            /** Programs whose Aiken script alone is over the reference-script limit (ADR-0026 D7): no Aiken leg. */
+            AIKEN_OVER_SCRIPT_LIMIT = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /**
+     * Whether a failed Aiken build is exactly the D7 size outcome for the contract {@code fqcn}: at least one error, and every
+     * error JSC1400 from the backend in AikenContracts.deployable's words, naming this contract, the runtime's own limit
+     * ({@link org.julclang.state.aiken.ScriptHandOff#DEPLOY_LIMIT}, #279 review Codex F7) and a size over it (Fable F4).
+     */
+    static boolean aikenOverScriptLimit(String fqcn, List<Toolchain.Diagnostic> diagnostics) {
+        var errors = diagnostics.stream().filter(d -> d.severity() == Toolchain.Severity.ERROR).toList();
+        Pattern size = Pattern.compile(Pattern.quote("the Aiken script of " + fqcn + " is ")
+                + "(\\d+) bytes as deployed \\(before its params are applied\\), over the runtime's (\\d+)-byte reference-script limit");
+        long limit = org.julclang.state.aiken.ScriptHandOff.DEPLOY_LIMIT;
+        return !errors.isEmpty() && errors.stream().allMatch(d -> {
+            var m = size.matcher(d.message());
+            return "JSC1400".equals(d.code()) && "aiken".equals(d.source()) && m.find()
+                    && Long.parseLong(m.group(2)) == limit && Long.parseLong(m.group(1)) > limit;
+        });
+    }
 
     /** A program's identity: its name and the SHA-256 of its files and params (what decides both of its scripts). */
     static String aikenProgram(JscGen.Plan p) {
@@ -305,6 +377,16 @@ final class GeneratedContracts {
         Path dir = Files.createTempDirectory(Files.createDirectories(OUT.resolve("aiken")), p.name());
         AikenToolchain.Attached attached = AikenToolchain.compileAndAttach(built, compiler, dir);
         if (!attached.result().ok()) {
+            // ADR-0026 D7: the size limits apply to the script deployed, and a contract may fit under one backend and not
+            // the other. Since JuLC 0.1.0-pre24 (COMPACT) a JuLC script under the reference-script limit no longer implies
+            // an Aiken one under it: a refusal of exactly this program's Aiken script for its size (AikenContracts.deployable,
+            // JSC1400 from the backend) is counted, and the program keeps its four legs and the JuLC validator. Any other
+            // failure of the build is a BuildFailure, as before.
+            if (aikenOverScriptLimit(pkg + "." + p.name(), attached.result().diagnostics())) {
+                FiveWayFuzzTest.TALLY.count(FiveWayFuzzTest.AIKEN_OVER_SCRIPT_LIMIT);
+                AIKEN_OVER_SCRIPT_LIMIT.add(program);
+                return null;
+            }
             throw new BuildFailure("the Aiken build of a generated program fails: " + attached.result().diagnostics() + "\n" + p.describe());
         }
         var contract = attached.result().contracts().stream().filter(c -> c.name().equals(p.name()) && pkg.equals(c.packageName())).findFirst()

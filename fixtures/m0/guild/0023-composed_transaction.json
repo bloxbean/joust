@@ -1,0 +1,293 @@
+{
+  "seq" : 23,
+  "what" : "composed transaction",
+  "prepared" : false,
+  "txHash" : "b2a6e0fdf6c7cbfc6d0a6bef5d75bcd6c718e81db7110d0e22f39451bb9bcf87",
+  "unsignedTx" : "84ab00d9010283825820d7d4891f32ea81058e8506b635c6591d32f9bff1720377f51d0335119bcba42b00825820e6e60e7aa2e9881fe1f04751b4b39e2130a4f03b57b84fc87631e1f828a8eb77008258206050121e8998578e653da50b2a56a80a0ba3bc1b09c77490930dda69a4d0c830010183a300581d70fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f801821a00231860a1581cfd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f8a1581d4f9b4403b8a7a665168fc4dce3976494bc4fc01619cda324cdb4e52cae01028201d8185849d8799f5820a1c73d7b8a80d13a65e5acedf45bdfd9b1db9f365116a5582c0c2f70591fdd3cd8799f581c9ebaf233f17e8e65eb1691b7aa15cb17e0f3cbc47a30477402c0be3302ffffa300581d70fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f801821a00231860a1581cfd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f8a15820a1c73d7b8a80d13a65e5acedf45bdfd9b1db9f365116a5582c0c2f70591fdd3c01028201d8185827d8799f581c69b663bf9b3502877fd1d9f82097dba01f66b6437570dd973a2db16ad87a800102ff825839009ebaf233f17e8e65eb1691b7aa15cb17e0f3cbc47a30477402c0be3326014afd540d8e3df195ac622128d393c881a98c2b49762a45b004da1a11808b11021a00065e860319076e0819075a0b5820c1a062186972b29e897278a6a18ab7608ddec118fdc7cd2220e6a79cf050ddfd0dd90102818258206050121e8998578e653da50b2a56a80a0ba3bc1b09c77490930dda69a4d0c830010ed9010281581c9ebaf233f17e8e65eb1691b7aa15cb17e0f3cbc47a30477402c0be3310825839009ebaf233f17e8e65eb1691b7aa15cb17e0f3cbc47a30477402c0be3326014afd540d8e3df195ac622128d393c881a98c2b49762a45b004da1a117d5bce111a00098dc912d90102828258203ed968ea790599fad055038935702115bfb16b88bfe9beb582b0d583d65fb4b9008258207cd9910a047e6fbda9d2e933faca6e63859f0d7a49537a77e80cf355f906ea6600a105a282000182d87d9f5820a1c73d7b8a80d13a65e5acedf45bdfd9b1db9f365116a5582c0c2f70591fdd3cd8799f581c9ebaf233f17e8e65eb1691b7aa15cb17e0f3cbc47a30477402c0be3300001b000001a2c1fa2d401b000001a2c1fa7b60ffff821a0008bd8e1a0c2163bb82000282d87a9f581d4f9b4403b8a7a665168fc4dce3976494bc4fc01619cda324cdb4e52caed8799f581c9ebaf233f17e8e65eb1691b7aa15cb17e0f3cbc47a30477402c0be3300001b000001a2c1fa2d401b000001a2c1fa7b60ffff821a0007a1a61a0a98440ff5f6",
+  "reads" : [ {
+    "service" : "TransactionService",
+    "method" : "submitTransaction",
+    "args" : [ "hKkA2QECgoJYIF8kKd/Gk0I8X2t1HrogRh+q5FG9ucmGpSgKfT9YxHqmAIJYINfUiR8y6oEFjoUGtjXGWR0y+b/xcgN39R0DNRGby6QrAQGCowBYHXD9QFy5Dzf6NDOglnBdEHqvXr85FiAPa3uON+D4AYIaACMYYKFYHP1AXLkPN/o0M6CWcF0Qeq9evzkWIA9re4434PihWB1PdBHUaJu/A+VJ2sVdAraU1dHydHFQzTJd4i8MYwECggHYGFhK2HqfWCAZb2MZtfgqQIqbuCOwUlrN/tx2LCjDmwtgbL7evV2k9dh5n1gcnrryM/F+jmXrFpG3qhXLF+Dzy8R6MEd0AsC+Mxgb//+CWDkAnrryM/F+jmXrFpG3qhXLF+Dzy8R6MEd0AsC+MyYBSv1UDY498ZWsYiEo05PIgamMK0l2KkWwBNoaEYbplwIaAAT+eQtYIGnZieWVW/3MdY8/cW9XXmXxChU9gvCOFzhtrP7HSqo+DdkBAoGCWCDX1IkfMuqBBY6FBrY1xlkdMvm/8XIDd/UdAzURm8ukKwEO2QECgVgcnrryM/F+jmXrFpG3qhXLF+Dzy8R6MEd0AsC+MxCCWDkAnrryM/F+jmXrFpG3qhXLF+Dzy8R6MEd0AsC+MyYBSv1UDY498ZWsYiEo05PIgamMK0l2KkWwBNoaEYRqWhEaAAd9thLZAQKBglggPtlo6nkFmfrQVQOJNXAhFb+xa4i/6b61grDVg9ZftLkAogDZAQKBglgg5vabW55fzVOJvSCmjpSSys3Pgf9yBgFZE3IDa+6noB5YQCwfTSdEq9xTQALiyQJx1uyHiERuqBoDkjMSIim43UR/h4aAqsQCgi+OvUTAo7xfpQsQ3zqVxoOF0D7VRkLFLwAFoYIAAILYfp8U/4IaAAMwhxoE0KD59fY=" ],
+    "result" : "(submission)"
+  }, {
+    "service" : "TransactionService",
+    "method" : "getTransaction",
+    "args" : [ "6050121e8998578e653da50b2a56a80a0ba3bc1b09c77490930dda69a4d0c830" ],
+    "result" : {
+      "$ref" : "2fa719a0c6fb286d6fbd3529b977021faf7ff2e1a55e3e6ccc64a8c1d22257c7"
+    }
+  }, {
+    "service" : "TransactionService",
+    "method" : "getTransaction",
+    "args" : [ "6050121e8998578e653da50b2a56a80a0ba3bc1b09c77490930dda69a4d0c830" ],
+    "result" : {
+      "$ref" : "5af010794f1be91ab0619bac45231857d8984d8a91f1383af1d301e76e8ac76e"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1wr75qh9epuml5dpn5zt8qhgs02h4a0eezcsq76mm3cm7p7q9vlg3q", "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f84f7411d4689bbf03e549dac55d02b694d5d1f2747150cd325de22f0c63", 10, 1 ],
+    "result" : {
+      "$ref" : "48f2a7d15f20022be7ded84a4d3bf3b4240b08f0b59b6de157e6dd237410f648"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1wr75qh9epuml5dpn5zt8qhgs02h4a0eezcsq76mm3cm7p7q9vlg3q", "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f84f9b4403b8a7a665168fc4dce3976494bc4fc01619cda324cdb4e52cae", 10, 1 ],
+    "result" : {
+      "$ref" : "923583f8d3033a3348f68b41e9622913564af56d19e108bee0f6d5f81b66e1a0"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1wr75qh9epuml5dpn5zt8qhgs02h4a0eezcsq76mm3cm7p7q9vlg3q", "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f84f7411d4689bbf03e549dac55d02b694d5d1f2747150cd325de22f0c63", 10, 1 ],
+    "result" : {
+      "$ref" : "48f2a7d15f20022be7ded84a4d3bf3b4240b08f0b59b6de157e6dd237410f648"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1wr75qh9epuml5dpn5zt8qhgs02h4a0eezcsq76mm3cm7p7q9vlg3q", "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f84f7411d4689bbf03e549dac55d02b694d5d1f2747150cd325de22f0c63", 10, 1 ],
+    "result" : {
+      "$ref" : "48f2a7d15f20022be7ded84a4d3bf3b4240b08f0b59b6de157e6dd237410f648"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1wr75qh9epuml5dpn5zt8qhgs02h4a0eezcsq76mm3cm7p7q9vlg3q", "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f8a1c73d7b8a80d13a65e5acedf45bdfd9b1db9f365116a5582c0c2f70591fdd3c", 10, 1 ],
+    "result" : {
+      "$ref" : "e26366a10d316ec8a50294b17cd7fee1da2ae0e7bf27cd87bb4fac9afcbf74c7"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1wr75qh9epuml5dpn5zt8qhgs02h4a0eezcsq76mm3cm7p7q9vlg3q", "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f84f9b4403b8a7a665168fc4dce3976494bc4fc01619cda324cdb4e52cae", 10, 1 ],
+    "result" : {
+      "$ref" : "923583f8d3033a3348f68b41e9622913564af56d19e108bee0f6d5f81b66e1a0"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1wr75qh9epuml5dpn5zt8qhgs02h4a0eezcsq76mm3cm7p7q9vlg3q", "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f8a1c73d7b8a80d13a65e5acedf45bdfd9b1db9f365116a5582c0c2f70591fdd3c", 10, 1 ],
+    "result" : {
+      "$ref" : "e26366a10d316ec8a50294b17cd7fee1da2ae0e7bf27cd87bb4fac9afcbf74c7"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1wr75qh9epuml5dpn5zt8qhgs02h4a0eezcsq76mm3cm7p7q9vlg3q", "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f84f9b4403b8a7a665168fc4dce3976494bc4fc01619cda324cdb4e52cae", 10, 1 ],
+    "result" : {
+      "$ref" : "923583f8d3033a3348f68b41e9622913564af56d19e108bee0f6d5f81b66e1a0"
+    }
+  }, {
+    "service" : "BlockService",
+    "method" : "getLatestBlock",
+    "args" : [ ],
+    "result" : {
+      "$ref" : "92aeef0e55887de8d886d679004a1a5476cf9757dac360f9d7f569b057ef09c5"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1wr75qh9epuml5dpn5zt8qhgs02h4a0eezcsq76mm3cm7p7q9vlg3q", "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f8196f6319b5f82a408a9bb823b0525acdfedc762c28c39b0b606cbedebd5da4f5", 10, 1 ],
+    "result" : {
+      "$ref" : "5ab6ace8f2a36ab81e8e1930244f5590ab07b6b731dc61a058ff183ea52c76dd"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1wr75qh9epuml5dpn5zt8qhgs02h4a0eezcsq76mm3cm7p7q9vlg3q", "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f8196f6319b5f82a408a9bb823b0525acdfedc762c28c39b0b606cbedebd5da4f5", 10, 1 ],
+    "result" : {
+      "$ref" : "5ab6ace8f2a36ab81e8e1930244f5590ab07b6b731dc61a058ff183ea52c76dd"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1wr75qh9epuml5dpn5zt8qhgs02h4a0eezcsq76mm3cm7p7q9vlg3q", "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f84f9b4403b8a7a665168fc4dce3976494bc4fc01619cda324cdb4e52cae", 10, 1 ],
+    "result" : {
+      "$ref" : "923583f8d3033a3348f68b41e9622913564af56d19e108bee0f6d5f81b66e1a0"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1wr75qh9epuml5dpn5zt8qhgs02h4a0eezcsq76mm3cm7p7q9vlg3q", "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f8a1c73d7b8a80d13a65e5acedf45bdfd9b1db9f365116a5582c0c2f70591fdd3c", 10, 1 ],
+    "result" : {
+      "$ref" : "e26366a10d316ec8a50294b17cd7fee1da2ae0e7bf27cd87bb4fac9afcbf74c7"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1wr75qh9epuml5dpn5zt8qhgs02h4a0eezcsq76mm3cm7p7q9vlg3q", "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f8a1c73d7b8a80d13a65e5acedf45bdfd9b1db9f365116a5582c0c2f70591fdd3c", 10, 1 ],
+    "result" : {
+      "$ref" : "e26366a10d316ec8a50294b17cd7fee1da2ae0e7bf27cd87bb4fac9afcbf74c7"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1wr75qh9epuml5dpn5zt8qhgs02h4a0eezcsq76mm3cm7p7q9vlg3q", "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f84f9b4403b8a7a665168fc4dce3976494bc4fc01619cda324cdb4e52cae", 10, 1 ],
+    "result" : {
+      "$ref" : "923583f8d3033a3348f68b41e9622913564af56d19e108bee0f6d5f81b66e1a0"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1wr75qh9epuml5dpn5zt8qhgs02h4a0eezcsq76mm3cm7p7q9vlg3q", "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f8196f6319b5f82a408a9bb823b0525acdfedc762c28c39b0b606cbedebd5da4f5", 10, 1 ],
+    "result" : {
+      "$ref" : "5ab6ace8f2a36ab81e8e1930244f5590ab07b6b731dc61a058ff183ea52c76dd"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1wr75qh9epuml5dpn5zt8qhgs02h4a0eezcsq76mm3cm7p7q9vlg3q", "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f8196f6319b5f82a408a9bb823b0525acdfedc762c28c39b0b606cbedebd5da4f5", 10, 1 ],
+    "result" : {
+      "$ref" : "5ab6ace8f2a36ab81e8e1930244f5590ab07b6b731dc61a058ff183ea52c76dd"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1wr75qh9epuml5dpn5zt8qhgs02h4a0eezcsq76mm3cm7p7q9vlg3q", "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f84f9b4403b8a7a665168fc4dce3976494bc4fc01619cda324cdb4e52cae", 10, 1 ],
+    "result" : {
+      "$ref" : "923583f8d3033a3348f68b41e9622913564af56d19e108bee0f6d5f81b66e1a0"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1wr75qh9epuml5dpn5zt8qhgs02h4a0eezcsq76mm3cm7p7q9vlg3q", "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f8a1c73d7b8a80d13a65e5acedf45bdfd9b1db9f365116a5582c0c2f70591fdd3c", 10, 1 ],
+    "result" : {
+      "$ref" : "e26366a10d316ec8a50294b17cd7fee1da2ae0e7bf27cd87bb4fac9afcbf74c7"
+    }
+  }, {
+    "service" : "EpochService",
+    "method" : "getProtocolParameters",
+    "args" : [ ],
+    "result" : {
+      "$ref" : "c722f775ad66eaafd61c25a8c41e39e7bf5ba3d1cd66a9c04c46ed81b125f81b"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1qz0t4u3n79lgue0tz6gm02s4evt7pu7tc3arq3m5qtqtuvexq99064qd3c7lr9dvvgsj35unezq6nrptf9mz53dsqndq0g7rrf", 100, 1, "asc" ],
+    "result" : {
+      "$ref" : "93662f38786e452ef23821e3a9d85c59352bf58458acc2b843826c5f4111c3bf"
+    }
+  }, {
+    "service" : "EpochService",
+    "method" : "getProtocolParameters",
+    "args" : [ ],
+    "result" : {
+      "$ref" : "c722f775ad66eaafd61c25a8c41e39e7bf5ba3d1cd66a9c04c46ed81b125f81b"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getTxOutput",
+    "args" : [ "d7d4891f32ea81058e8506b635c6591d32f9bff1720377f51d0335119bcba42b", 0 ],
+    "result" : {
+      "$ref" : "9ee26958db355fbbca623d650c3726def34407d1722468491f38224f8c3d5ce9"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getTxOutput",
+    "args" : [ "e6e60e7aa2e9881fe1f04751b4b39e2130a4f03b57b84fc87631e1f828a8eb77", 0 ],
+    "result" : {
+      "$ref" : "95c3176123d4129e21bcdd255d43c00925770f445cebd3ec88970afda1c959e8"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getTxOutput",
+    "args" : [ "3ed968ea790599fad055038935702115bfb16b88bfe9beb582b0d583d65fb4b9", 0 ],
+    "result" : {
+      "$ref" : "f4f314b765ce045d3b49d5fabe877466bfcebd7147e19ccfb3434c970135b97f"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getTxOutput",
+    "args" : [ "7cd9910a047e6fbda9d2e933faca6e63859f0d7a49537a77e80cf355f906ea66", 0 ],
+    "result" : {
+      "$ref" : "bd6096b6ebca1cce159e7990c898523ab70acba67051603b6a01a7094d3460e5"
+    }
+  }, {
+    "service" : "ScriptService",
+    "method" : "getPlutusScript",
+    "args" : [ "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f8" ],
+    "result" : {
+      "$ref" : "f9025520577f283d8476f07dd8a4159faf49a617b351cc6c526bfceb5c10c60b"
+    }
+  }, {
+    "service" : "ScriptService",
+    "method" : "getPlutusScript",
+    "args" : [ "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f8" ],
+    "result" : {
+      "$ref" : "f9025520577f283d8476f07dd8a4159faf49a617b351cc6c526bfceb5c10c60b"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getUtxos",
+    "args" : [ "addr_test1qz0t4u3n79lgue0tz6gm02s4evt7pu7tc3arq3m5qtqtuvexq99064qd3c7lr9dvvgsj35unezq6nrptf9mz53dsqndq0g7rrf", 100, 1, "asc" ],
+    "result" : {
+      "$ref" : "93662f38786e452ef23821e3a9d85c59352bf58458acc2b843826c5f4111c3bf"
+    }
+  }, {
+    "service" : "EpochService",
+    "method" : "getProtocolParameters",
+    "args" : [ ],
+    "result" : {
+      "$ref" : "c722f775ad66eaafd61c25a8c41e39e7bf5ba3d1cd66a9c04c46ed81b125f81b"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getTxOutput",
+    "args" : [ "6050121e8998578e653da50b2a56a80a0ba3bc1b09c77490930dda69a4d0c830", 1 ],
+    "result" : {
+      "$ref" : "a09c6a17ce50f483106f45b52ca700c28cfe2b185fe706ec5d6b3f96d1170374"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getTxOutput",
+    "args" : [ "d7d4891f32ea81058e8506b635c6591d32f9bff1720377f51d0335119bcba42b", 0 ],
+    "result" : {
+      "$ref" : "9ee26958db355fbbca623d650c3726def34407d1722468491f38224f8c3d5ce9"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getTxOutput",
+    "args" : [ "e6e60e7aa2e9881fe1f04751b4b39e2130a4f03b57b84fc87631e1f828a8eb77", 0 ],
+    "result" : {
+      "$ref" : "95c3176123d4129e21bcdd255d43c00925770f445cebd3ec88970afda1c959e8"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getTxOutput",
+    "args" : [ "3ed968ea790599fad055038935702115bfb16b88bfe9beb582b0d583d65fb4b9", 0 ],
+    "result" : {
+      "$ref" : "f4f314b765ce045d3b49d5fabe877466bfcebd7147e19ccfb3434c970135b97f"
+    }
+  }, {
+    "service" : "UtxoService",
+    "method" : "getTxOutput",
+    "args" : [ "7cd9910a047e6fbda9d2e933faca6e63859f0d7a49537a77e80cf355f906ea66", 0 ],
+    "result" : {
+      "$ref" : "bd6096b6ebca1cce159e7990c898523ab70acba67051603b6a01a7094d3460e5"
+    }
+  }, {
+    "service" : "ScriptService",
+    "method" : "getPlutusScript",
+    "args" : [ "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f8" ],
+    "result" : {
+      "$ref" : "f9025520577f283d8476f07dd8a4159faf49a617b351cc6c526bfceb5c10c60b"
+    }
+  }, {
+    "service" : "ScriptService",
+    "method" : "getPlutusScript",
+    "args" : [ "fd405cb90f37fa3433a096705d107aaf5ebf3916200f6b7b8e37e0f8" ],
+    "result" : {
+      "$ref" : "f9025520577f283d8476f07dd8a4159faf49a617b351cc6c526bfceb5c10c60b"
+    }
+  }, {
+    "service" : "EpochService",
+    "method" : "getProtocolParameters",
+    "args" : [ ],
+    "result" : {
+      "$ref" : "c722f775ad66eaafd61c25a8c41e39e7bf5ba3d1cd66a9c04c46ed81b125f81b"
+    }
+  } ]
+}

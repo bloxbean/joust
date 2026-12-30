@@ -1263,6 +1263,10 @@ unless marked JVM.
   estimate of about 9 KB. So the exit criteria "a creation with 16 heads" and "the `@Init` cap with 16 heads" are not
   met: they are projections. The D1 cap could be lowered to what fits, or kept for when scripts shrink (open
   question below).
+  *Update (2026-12-30, JuLC 0.1.0-pre24):* the COMPACT optimisation profile brings `Sixteen` to 13,464 bytes, within
+  the limit. `CapacityDevnetTest` now builds the creation with 16 heads and the 3,968-byte `@Init` argument on DevKit
+  and checks it fits 16,384 bytes: it measures 7,826 bytes. Both exit criteria are now measured rather than projected,
+  with `Sixteen`'s small instance datum; the 2,048-byte datum case stays the projection above.
 - *The contested gap is a race, and the bound is probabilistic.* On one node, each contested instant is won by
   whichever client's transaction arrives first. Both clients submit at the same slot, and the attacker uses this same
   runtime, so it wins about half of the instants: "within 3 cooldowns" holds with probability about 7/8 per run against

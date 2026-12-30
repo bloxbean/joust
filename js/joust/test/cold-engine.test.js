@@ -29,7 +29,8 @@ test('a cold engine builds 300 else-if branches and four chains of 100, as the J
     const r = await build({ root, log: () => {}, acceptAbi: true });
     assert.equal(r.ok, true, JSON.stringify(r.diagnostics).slice(0, 400));
     const sizes = Object.fromEntries(r.contracts.map((c) => [c.name, Number(c.scriptSizeBytes)]));
-    assert.ok(sizes.Wide > 14_000 && sizes.Wide < 16_384, `Wide: ${sizes.Wide} B, a deployable script`);
+    // A large script still (over 14,000 B before JuLC 0.1.0-pre24; 10,777 B under its COMPACT profile).
+    assert.ok(sizes.Wide > 10_000 && sizes.Wide < 16_384, `Wide: ${sizes.Wide} B, a deployable script`);
     assert.ok(sizes.Four > 0);
   } finally {
     console.error = error;

@@ -38,7 +38,7 @@ const entry = (d, script, built = aikenOf(d) ? { onchain: { backend: 'aiken', sc
 const manifestOf = (description, script, programs = {}) => {
   const want = layouts(JSON.parse(description));
   return { manifest: 2, contract: JSON.parse(description).preamble.title, julc: '0.1.0-test',
-    compiler: { target: 'plutus-v3-pv11-uplc-1.1.0', profile: 'pv11-safe', costProfile: null, sourceMaps: false, disabledRules: [] },
+    compiler: { target: 'plutus-v3-pv11-uplc-1.1.0', profile: 'pv11-compact-preview2', costProfile: null, sourceMaps: false, disabledRules: [] },
     hash: 'blake2b-256', script: blake2b256Hex(script), description: descriptionHash(description), inputs: ['target', 'shared', 'args', 'ctx'],
     libraries: {}, substituted: [],
     programs: Object.fromEntries(Object.entries(programs).map(([k, hex]) => [k, { hash: blake2b256Hex(hex), args: want.get(k) }])) };
@@ -227,7 +227,7 @@ test('#254 C174: the manifest binds the description and every program, by the ru
   assert.throws(() => checkBundle([{ ...e, manifest: { ...e.manifest, extra: 1 } }]), /manifest members \[.*extra.*\]/);
   assert.throws(() => checkBundle([{ ...e, manifest: { ...e.manifest, manifest: 1 } }]), /manifest version 1 \(this engine reads version 2\)/);
   assert.throws(() => checkBundle([{ ...e, manifest: { ...e.manifest, compiler: { ...e.manifest.compiler, profile: 'fast' } } }]),
-    /optimisation profile fast, not pv11-safe/);
+    /optimisation profile fast, not pv11-compact-preview2/);
   assert.throws(() => checkBundle([{ ...e, manifest: { ...e.manifest, libraries: { 'org.julclang.state.api.Require': 'ab'.repeat(32) } } }]),
     /org\.julclang\.state\.api\.Require compiled from its on-chain source/);
   // A description with no canonical form (a fraction, a duplicate member).

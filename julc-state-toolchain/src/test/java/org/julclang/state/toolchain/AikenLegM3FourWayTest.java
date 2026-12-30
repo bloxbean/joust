@@ -63,9 +63,12 @@ class AikenLegM3FourWayTest {
     /**
      * #253 C126: in the traced build, the JuLC scripts (examples/dsl's traced build) over the reference-script bound, which the
      * harness then applies for evaluation only ({@link FourWay#harnessFor}): each must be refused by the deploy path with the
-     * exact message for its size, and still reach the leg. In the default build, none.
+     * exact message for its size, and still reach the leg. In the default build, none. Since JuLC 0.1.0-pre24 (COMPACT
+     * scripts, about a fifth smaller) none in the traced build either: Mix was the only one. The deploy path's refusal
+     * stays covered by FiveWayRegressions/over-script-limit.plan (GeneratedContracts.OverScriptLimit) and, for the Aiken
+     * scripts, by AikenLegM3NativeTest.TRACED_OVER_BOUND.
      */
-    static final Set<String> TRACED_OVER_BOUND = Set.of("Mix");
+    static final Set<String> TRACED_OVER_BOUND = Set.of();
 
     @Test
     @Timeout(value = 60, unit = TimeUnit.MINUTES)

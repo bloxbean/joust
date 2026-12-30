@@ -5,7 +5,7 @@
 # leg and build: leg, build, arm, the JuLC base's digest (DataKey.digest), the colliding value (hex). AikenParityTest
 # prints them as NON-INJECTIVE PIN lines; a new or vanished row fails until reviewed.
 # The four rows: M1VectorsAikenTest's own-policy Pick (#234 C5) at i = 0 and 27, in each build (approved, #253 r7).
-dsl-aiken	default	Vectors SPEND #1	63cb135b1107f91f65353dcef7826d5461968dde205e22c806ef80943253b425	0fb3349d5f8f8b58891a0a42bbd9aa96ce0d675591caa4b3f98f5143
-dsl-aiken	default	Vectors SPEND #1	9b6a73160c6f9e5b5a8b9da45041b713eb0db72ccd0a625da79486b08fa3da19	0fb3349d5f8f8b58891a0a42bbd9aa96ce0d675591caa4b3f98f5143
-dsl-aiken	traced	Vectors SPEND #1	3dd8384e2de755efead208316dac75e85d74eaf5c46dec461fc5538d3ae1f1cc	aaa143ba4a3ab9dfbf370eee3b39e2e4bca8d714f275f32c947ae812
-dsl-aiken	traced	Vectors SPEND #1	bea4bf0e1ca7298efc615285bcc533ded9b2f5285fc227acfc5cae2628b3111c	aaa143ba4a3ab9dfbf370eee3b39e2e4bca8d714f275f32c947ae812
+dsl-aiken	default	Vectors SPEND #1	59af94fc81b0930c914d12258eceba15667d12b5f13cd1f67541c75ed9c898b6	0fb3349d5f8f8b58891a0a42bbd9aa96ce0d675591caa4b3f98f5143
+dsl-aiken	default	Vectors SPEND #1	66054070269b3dbd1f9e2c57acc5e887c88a468fe06e97f1bb312f3f2884c47f	0fb3349d5f8f8b58891a0a42bbd9aa96ce0d675591caa4b3f98f5143
+dsl-aiken	traced	Vectors SPEND #1	08ec7e6ef213cb6dae4537e8ed66be62c0afd1c0552dd2b5f5051b19dae95da3	aaa143ba4a3ab9dfbf370eee3b39e2e4bca8d714f275f32c947ae812
+dsl-aiken	traced	Vectors SPEND #1	412cdb313a46993505f0e2551a17668be0dc9564e9503bb6644bbf4e9474b2a8	aaa143ba4a3ab9dfbf370eee3b39e2e4bca8d714f275f32c947ae812

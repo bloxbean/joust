@@ -44,7 +44,12 @@ async function built(name) {
     // Contracts, their libraries and plain JuLC validators (governors); not the JVM apps.
     keep: (f, text) => f.endsWith('.jsc') || /@StateContract|@OnchainLibrary|^@(Withdraw|Spending|Minting|Multi)Validator\b/m.test(text) });
   assert.ok(r.ok, `${name} builds`);
-  if (existsSync(join(out, 'validators.json'))) validatorsBuilt.push(...JSON.parse(readFileSync(join(out, 'validators.json'), 'utf8')));
+  // Each validator once: two tests that build the same example would list its governors twice, which the runtime's
+  // name lookup refuses as ambiguous (#200).
+  const key = (v) => `${v.package ?? ''}.${v.name}`;
+  if (existsSync(join(out, 'validators.json'))) for (const v of JSON.parse(readFileSync(join(out, 'validators.json'), 'utf8'))) {
+    if (!validatorsBuilt.some((x) => key(x) === key(v))) validatorsBuilt.push(v);
+  }
   return JSON.parse(readFileSync(join(out, 'contracts.json'), 'utf8'));
 }
 

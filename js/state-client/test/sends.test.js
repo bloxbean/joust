@@ -375,7 +375,11 @@ async function twoVerifiers() {
   }
   const withB = CSL.Transaction.new(nb, t.witness_set(), t.auxiliary_data()).to_hex();
   // Recorded outputs: [A's continuation, A's send (150 GOLD + the wallet's minimum ADA), change]. Withdrawals in ledger
-  // order: 0 the map verifier, 1 A's output verifier, 2 B's.
+  // order (by credential): the map verifier and A's output verifier in the recorded order (it follows their hashes),
+  // then B's (ff…, last).
+  const ovA = parseTx(r.cbor).withdrawals.findIndex((w) => w.address === base.deployment.outputVerifier.rewardAddress);
+  assert.ok(ovA >= 0, "A's output verifier withdraws in the recording");
+  const ovB = parseTx(r.cbor).withdrawals.length;
   const build = (outs, claimA, claimB) => editTx(withB, r.x, {
     outputs: (cur) => outs(cur.map(partsOf)).map(cslOutput),
     withdrawals: (w) => {
@@ -384,8 +388,8 @@ async function twoVerifiers() {
     },
     redeemers: (rds) => {
       const spend = rds.find((x) => x.tag === 'spend');
-      return [...rds.map((x) => (x.tag === 'reward' && x.index === 1 ? { ...x, dataHex: claimsHex([[claimA, refA]]) } : x)),
-        { ...spend, index: 2 }, { tag: 'reward', index: 2, dataHex: claimsHex([[claimB, refB]]) }];
+      return [...rds.map((x) => (x.tag === 'reward' && x.index === ovA ? { ...x, dataHex: claimsHex([[claimA, refA]]) } : x)),
+        { ...spend, index: 2 }, { tag: 'reward', index: ovB, dataHex: claimsHex([[claimB, refB]]) }];
     },
   });
   const send = (s) => ({ ...s, value: plus(s.value, 'lovelace', SENT - s.value.get('lovelace')) });
@@ -954,12 +958,12 @@ test('composition: a service that swaps two calls\' spend redeemers is refused',
 // the NFT) ends; the market's fee (2.5 ADA, output 0) and the seller's payout (96.1 ADA, output 1) are tagged, the
 // royalty (5 ADA at a script, output 2) and the NFT (to the buyer with the wallet's 1.02147 ADA minimum, output 3) are
 // claimed sends; output 4 is the change.
-const BUYER = 'addr_test1qp7wful8sjxgjvpaw8kmal9zj90etff6u4kx963jwy8z9nk079k7ucj6puhs64pmhhyqy9ynespgvakzrq7yr5qlpz3qj6yt43';
+const BUYER = 'addr_test1qrehtzmf5ememcx9df4lxjz6888kva6zp3swqgtep08vzxv8jtegff5kpwn2kwn0yxvlw80sd6pp5vahk0j2vjs364ds3faxay';
 function marketBuy() {
   const description = JSON.parse(readFileSync(new URL('./fixtures/market.description.json', import.meta.url), 'utf8'));
-  return m0Inputs('market/0004-Market.buy.json', { description, walletAddress: BUYER, call: {
-    method: 'buy', instance: '96c648b15a79c0c01c608df74e1bca7e4b40879b5224878d26ca5186c60bac95',
-    object: '4fcf8e814ebf338a288ea23b452636e1585ac576764fcf506bbf97285b', pay: { lovelace: 100_000_000n } } });
+  return m0Inputs('market/0005-Market.buy.json', { description, walletAddress: BUYER, call: {
+    method: 'buy', instance: '6f0a219e9ffd04fa35babb0a98ccfb8a0d51bc6d698cb327915472f4ee64e4e9',
+    object: '4f3605700d4817654273bcb519191087bba813a347cdd1caa7a5659281', pay: { lovelace: 100_000_000n } } });
 }
 
 test('a purchase alone forwards the stated payment to the parties its payouts and claims name', async () => {

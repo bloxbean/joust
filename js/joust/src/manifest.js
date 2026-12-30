@@ -11,7 +11,7 @@ import { scan } from './host/frames.js';
 
 export const VERSION = 2;
 export const TARGET = 'plutus-v3-pv11-uplc-1.1.0';
-export const PROFILE = 'pv11-safe';
+export const PROFILE = 'pv11-compact-preview2';
 export const HASH = 'blake2b-256';
 export const INPUTS = ['target', 'shared', 'args', 'ctx'];
 export const MERKLE_MAPS = 'org.julclang.state.api.MerkleMaps';

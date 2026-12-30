@@ -14,8 +14,8 @@ const FIXTURES = new URL('../../../fixtures/m3/', import.meta.url);
 
 // JOUST's shared verifiers on the recorded network (their reference scripts are among each fixture's snapshot outputs;
 // the same hashes the protocol-1 vectors of fixtures/host/verifier anchor as outputVerifier and mapVerifier).
-export const OUTPUT_VERIFIER = 'dd15fe5da434a91d00aa7f3a6891b77a59cfd4e442506d47189b703d';
-export const MAP_VERIFIER = '2d77a587c19b1851374690a5418cefba30b57856f3e935acc93275c7';
+export const OUTPUT_VERIFIER = '08e3583887ba21206ae7349794ee84e41f877752fd35b1d3d2feafcf';
+export const MAP_VERIFIER = '0a889be2a2c8e37a45cda8cf796455b6c30b3dba5fd18040c296bda6';
 export const STRANGER = enterpriseAddress({ type: 'key', hash: 'ee'.repeat(28) }, 0);
 
 const valueOf = (amount) => new Map(amount.map((a) => [a.unit, BigInt(a.quantity)]));

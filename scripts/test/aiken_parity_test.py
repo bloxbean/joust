@@ -586,7 +586,7 @@ class JunitTest(unittest.TestCase):
 
 class FiveWayTest(unittest.TestCase):
     LINE = ('[five-way aiken] required=true off=false; 10 programs with the Aiken leg, 7 refused by the gate, 0 refused by the'
-            ' backend; 360 contexts on both validators (123 accepted, 237 refused by the Aiken validator); ill-typed vectors 2856,'
+            ' backend, 0 over the reference-script limit as Aiken alone; 360 contexts on both validators (123 accepted, 237 refused by the Aiken validator); ill-typed vectors 2856,'
             ' I2 violations 0; mismatches 0\n')
     CORPUS = ('[M2c toolchain corpus traces=false] 24 contracts, hand-off files, build records and descriptions byte-identical\n'
               '[M2c toolchain corpus traces=true] 24 contracts, hand-off files, build records and descriptions byte-identical\n')

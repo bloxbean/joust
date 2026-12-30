@@ -14,6 +14,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Timeout;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -61,7 +63,11 @@ class AikenLegFourWayTest {
             "Crowdfund", "StdBytes", "Coins", "Wards", "Dex", "Pot", "Council", "Ratio", "Stash", "StashReader", "Tips", "Tipper",
             "Stall", "Kiosk", "Inbox", "Treasury", "Settle", "Booth", "Addrs");
 
+    // Runs the eleven classes above in one launcher. Under JuLC 0.1.0-pre24 (default COMPACT, about 2x slower compiles
+    // than pre22) this takes about 5 minutes locally and ran past 10 on CI (525 s there on pre22, traced), so it gets its
+    // own limit instead of the 10-minute default (AikenLegM3FourWayTest has 60).
     @Test
+    @Timeout(value = 30, unit = TimeUnit.MINUTES)
     void theFourWayVectorsOfTheM1ContractsAgreeWithTheAikenValidators() {
         if (Boolean.getBoolean("joust.aiken.required")) assertTrue(AikenLeg.on(), "-Pjoust.aiken.required: the Aiken leg must run");
         assumeTrue(AikenLeg.on(), "the Aiken leg runs in aikenLegTest (joust.aiken.leg.classes)");
