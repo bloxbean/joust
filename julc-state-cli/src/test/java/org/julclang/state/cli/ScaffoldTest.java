@@ -370,17 +370,39 @@ class ScaffoldTest {
             if (r.command().get(1).equals("pack")) return 0;
             try {
                 Path target = Path.of(r.command().get(2));
-                Path app = Files.createDirectories(target.resolve("contracts/app"));
-                boolean aiken = honoursOnchain && r.command().contains("--onchain");
-                Files.writeString(target.resolve("joust.config.json"), aiken
-                        ? "{\"contracts\": \"contracts\", \"out\": \"build/joust\", \"onchain\": \"aiken\"}"
-                        : "{\"contracts\": \"contracts\"}");
-                Files.writeString(app.resolve(honoursOnchain ? "Counter.jsc" : "Counter.java"), "x");
+                List<String> c = r.command();
+                String template = c.get(c.indexOf("--template") + 1);
+                if (honoursOnchain && c.contains("--onchain")) {
+                    aikenProject(target, template);
+                } else {   // pre1-rc7: its one template, a Java web page, whatever it is asked
+                    Files.writeString(Files.createDirectories(target.resolve("contracts/app")).resolve("Counter.java"), "x");
+                    Files.writeString(target.resolve("joust.config.json"), "{\"contracts\": \"contracts\"}");
+                    Files.writeString(target.resolve("package.json"), "{\"name\": \"x\"}");
+                    Files.writeString(target.resolve("vite.config.js"), "x");
+                    Files.writeString(Files.createDirectories(target.resolve("page")).resolve("index.html"), "x");
+                }
             } catch (IOException e) {
                 throw new RuntimeException(e);
             }
             return 0;
         };
+    }
+
+    /** The marks of what create-joust's --onchain aiken writes for {@code template} (js/create-joust/src/scaffold.js). */
+    static Path aikenProject(Path target, String template) throws IOException {
+        Files.writeString(Files.createDirectories(target.resolve("contracts/app")).resolve("Counter.jsc"), "x");
+        Files.writeString(target.resolve("contracts/app/Counter.abi.json"), "{}");
+        Files.writeString(target.resolve("joust.config.json"),
+                "{\"contracts\": \"contracts\", \"out\": \"build/joust\", \"onchain\": \"aiken\", \"network\": \"devkit\"}");
+        Files.writeString(target.resolve("package.json"), "{\"name\": \"x\", \"dependencies\": {\"@julclang/joust\": \"1\"},"
+                + " \"devDependencies\": {\"@aiken-lang/aiken\": \"" + Scaffold.AIKEN_VERSION + "\", \"@julclang/joust-aiken\": \"1\"}}");
+        if (template.equals("node")) {
+            Files.writeString(target.resolve("index.js"), "x");
+        } else {
+            Files.writeString(target.resolve("vite.config.js"), "x");
+            Files.writeString(Files.createDirectories(target.resolve("page")).resolve("index.html"), "x");
+        }
+        return target;
     }
 
     /** PR #282 review F1: an exact create-joust that predates --onchain is refused before anything runs. */
@@ -395,6 +417,16 @@ class ScaffoldTest {
                     .as(v).isEqualTo(JoustMain.USAGE);
             assertThat(s.errText()).as(v).isEqualTo("joust new: create-joust@" + v + " predates --onchain (create-joust"
                     + " 0.1.0-pre3 and older have none): use a newer create-joust for --onchain aiken, or drop --onchain\n");
+            assertThat(s.runs).as(v).isEmpty();
+        }
+        // An exact pin the version order cannot place (PR #282 review F6): refused for --onchain aiken.
+        for (String v : List.of("0.0.9-beta.1", "0.2.0-rc.1", "1.0.0-SNAPSHOT", "0.1.0-pre4.1")) {
+            FakeSys s = sys();
+            s.env.put("PATH", bin.toString());
+            s.onRun = initializer(true);
+            assertThat(run(s, RELEASE, "new", "a", "-t", "node", "--onchain", "aiken", "--create-joust", "create-joust@" + v))
+                    .as(v).isEqualTo(JoustMain.USAGE);
+            assertThat(s.errText()).as(v).contains("create-joust@" + v + ": cannot tell whether this create-joust has --onchain");
             assertThat(s.runs).as(v).isEmpty();
         }
         // This CLI's own create-joust, when the CLI is of such a version.
@@ -457,15 +489,64 @@ class ScaffoldTest {
         assertThat(run(n, RELEASE, "new", "newer", "-t", "node", "--onchain", "aiken", "--create-joust", "create-joust@0.1.0-pre4"))
                 .isEqualTo(1);
         assertThat(n.errText()).contains("this create-joust ignored --onchain aiken");
-        // A .jsc contract but no "onchain", and "onchain" but a Java contract: both refused.
-        Path half = Files.createDirectories(tmp.resolve("half/contracts/app"));
-        Files.writeString(half.resolve("Counter.jsc"), "x");
-        Files.writeString(tmp.resolve("half/joust.config.json"), "{\"onchain\": \"julc\"}");
-        assertThat(Scaffold.checkAikenWritten(tmp.resolve("half"))).isPresent();
-        Files.writeString(tmp.resolve("half/joust.config.json"), "{\"onchain\": \"aiken\"}");
-        assertThat(Scaffold.checkAikenWritten(tmp.resolve("half"))).isEmpty();
-        Files.writeString(half.resolve("Counter.java"), "x");
-        assertThat(Scaffold.checkAikenWritten(tmp.resolve("half"))).get().asString().contains("no .jsc Counter");
+    }
+
+    interface Edit {
+        void apply(Path project) throws IOException;
+    }
+
+    /** PR #282 review F5: each mark of create-joust's --onchain aiken project is required; one missing is refused. */
+    @Test
+    void theAikenProjectIsCheckedByEachOfItsMarks() throws IOException {
+        for (String t : List.of("node", "web")) {
+            assertThat(Scaffold.checkAikenWritten(aikenProject(tmp.resolve("ok-" + t), t), t)).as(t).isEmpty();
+            // Another contracts directory, with the Counter in it, is followed.
+            Path moved = aikenProject(tmp.resolve("moved-" + t), t);
+            Files.move(moved.resolve("contracts"), moved.resolve("src"));
+            Files.writeString(moved.resolve("joust.config.json"), "{\"onchain\": \"aiken\", \"contracts\": \"src\"}");
+            assertThat(Scaffold.checkAikenWritten(moved, t)).as(t).isEmpty();
+            // No "contracts": the default directory.
+            Path dflt = aikenProject(tmp.resolve("default-" + t), t);
+            Files.writeString(dflt.resolve("joust.config.json"), "{\"onchain\": \"aiken\"}");
+            assertThat(Scaffold.checkAikenWritten(dflt, t)).as(t).isEmpty();
+        }
+        var cases = new java.util.LinkedHashMap<String, Edit>();
+        cases.put("has no readable joust.config.json", p -> Files.delete(p.resolve("joust.config.json")));
+        cases.put("has no \"onchain\": \"aiken\"", p -> Files.writeString(p.resolve("joust.config.json"),
+                "{\"onchain\": \"julc\", \"contracts\": \"contracts\"}"));
+        cases.put("has no .jsc Counter in its contracts directory (elsewhere/app/Counter.jsc)", p -> Files.writeString(
+                p.resolve("joust.config.json"), "{\"onchain\": \"aiken\", \"contracts\": \"elsewhere\"}"));
+        cases.put("outside the project (../x)", p -> Files.writeString(p.resolve("joust.config.json"),
+                "{\"onchain\": \"aiken\", \"contracts\": \"../x\"}"));
+        cases.put("has no contracts directory", p -> Files.writeString(p.resolve("joust.config.json"),
+                "{\"onchain\": \"aiken\", \"contracts\": 7}"));
+        cases.put("has no .jsc Counter in its contracts directory (contracts/app/Counter.jsc)",
+                p -> Files.writeString(p.resolve("contracts/app/Counter.java"), "x"));
+        cases.put("has no .jsc Counter in its contracts directory", p -> Files.delete(p.resolve("contracts/app/Counter.jsc")));
+        cases.put("in package.json's devDependencies", p -> Files.delete(p.resolve("package.json")));
+        cases.put("has no @julclang/joust-aiken", p -> Files.writeString(p.resolve("package.json"),
+                "{\"devDependencies\": {\"@aiken-lang/aiken\": \"" + Scaffold.AIKEN_VERSION + "\"}}"));
+        cases.put("@aiken-lang/aiken@" + Scaffold.AIKEN_VERSION, p -> Files.writeString(p.resolve("package.json"),
+                "{\"devDependencies\": {\"@aiken-lang/aiken\": \"1.1.22\", \"@julclang/joust-aiken\": \"1\"}}"));
+        cases.put("devDependencies ", p -> Files.writeString(p.resolve("package.json"),
+                "{\"dependencies\": {\"@aiken-lang/aiken\": \"" + Scaffold.AIKEN_VERSION + "\", \"@julclang/joust-aiken\": \"1\"}}"));
+        int i = 0;
+        for (String t : List.of("node", "web")) {
+            for (var c : cases.entrySet()) {
+                Path p = aikenProject(tmp.resolve("bad" + i++), t);
+                c.getValue().apply(p);
+                assertThat(Scaffold.checkAikenWritten(p, t)).as(t + ": " + c.getKey()).get().asString()
+                        .startsWith("this create-joust ignored --onchain aiken: " + p + " ").contains(c.getKey())
+                        .contains("left in place");
+            }
+            // The other template's project, and a mix of both.
+            String other = t.equals("node") ? "web" : "node";
+            assertThat(Scaffold.checkAikenWritten(aikenProject(tmp.resolve("other-" + t), other), t)).as(t).get().asString()
+                    .contains("is not the " + t + " template");
+            Path both = aikenProject(tmp.resolve("both-" + t), t);
+            aikenProject(both, other);
+            assertThat(Scaffold.checkAikenWritten(both, t)).as(t).get().asString().contains("is not the " + t + " template");
+        }
     }
 
     @Test

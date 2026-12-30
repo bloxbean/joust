@@ -73,7 +73,7 @@ function newOptions(rest) {
     const a = rest[i];
     const eq = a.indexOf('=');
     const name = a.startsWith('-') && eq > 0 ? a.slice(0, eq) : a;
-    if (names[name]) {
+    if (Object.hasOwn(names, name)) {   // not an inherited name: a directory called constructor stays a directory
       o[names[name]] = name === a ? rest[++i] : a.slice(eq + 1);
     } else if (!a.startsWith('-') && o.dir === undefined) {
       o.dir = a;

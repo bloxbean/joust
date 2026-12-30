@@ -154,6 +154,10 @@ test('new runs nothing and says what does', () => {
     [['new', '--package=org.x', '--onchain=aiken', 'g'], 'joust new g --onchain aiken -p org.x'],
     [['new', 'g', '-t=gradle', '-l=jsc'], 'joust new g -t gradle -l jsc'],
     [['new', 'my app', '-p', 'a.b'], "joust new 'my app' -p a.b"],
+    // PR #282 review F7: a directory named after an Object property is a directory, not an option.
+    [['new', 'constructor', '-t', 'gradle', '-l', 'java'], 'joust new constructor -t gradle -l java'],
+    [['new', '__proto__', '-p', 'a'], 'joust new __proto__ -p a'],
+    [['new', 'toString', '--template=gradle', 'hasOwnProperty'], 'joust new toString -t gradle'],
   ];
   for (const [argv, want] of cases) {
     r = run(dir, argv);
@@ -165,6 +169,7 @@ test('new runs nothing and says what does', () => {
     [['new', 'n', '--onchain=aiken'], 'npm create joust n -- --onchain aiken'],
     [['new', 'n', '-t=web', '-l', 'jsc', '--onchain', 'aiken'], 'npm create joust n -- --template web --lang jsc --onchain aiken'],
     [['new'], 'npm create joust joust-app'],
+    [['new', 'valueOf', '-t', 'web'], 'npm create joust valueOf -- --template web'],
   ]) {
     r = run(dir, argv);
     assert.equal(r.status, 2, argv.join(' '));

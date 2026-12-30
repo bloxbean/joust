@@ -159,7 +159,14 @@ final class Scaffold {
     static void checkCreateJoustOnchain(String spec) throws Refused {
         if (!spec.startsWith("create-joust@")) return;   // a tarball: checked after it ran (checkAikenWritten)
         String v = spec.substring("create-joust@".length());
-        if (JOUST_VERSION.matcher(v).matches() && compareVersions(v, LAST_CREATE_JOUST_WITHOUT_ONCHAIN) <= 0) {
+        // A version outside JOUST's grammar (0.0.9-beta.1) has no place in the order: it cannot be shown to have
+        // --onchain, so it is refused too (PR #282 review F6).
+        if (!JOUST_VERSION.matcher(v).matches()) {
+            throw new Refused(spec + ": cannot tell whether this create-joust has --onchain (its version is not of JOUST's"
+                    + " form X.Y.Z[-preN[-rcN]]): use a create-joust release newer than " + LAST_CREATE_JOUST_WITHOUT_ONCHAIN
+                    + " or a .tgz for --onchain aiken");
+        }
+        if (compareVersions(v, LAST_CREATE_JOUST_WITHOUT_ONCHAIN) <= 0) {
             throw new Refused(spec + " predates --onchain (create-joust " + LAST_CREATE_JOUST_WITHOUT_ONCHAIN
                     + " and older have none): use a newer create-joust for --onchain aiken, or drop --onchain");
         }
@@ -188,19 +195,52 @@ final class Scaffold {
     }
 
     /**
-     * After create-joust exited 0 for {@code --onchain aiken}: the project it wrote must be the Aiken one (a .jsc Counter,
-     * {@code "onchain": "aiken"}). An initializer that ignores unknown arguments (pre1-rc7) writes its own template and
-     * exits 0 (PR #282 review F1). The project is left as written, as after any create-joust failure.
+     * After create-joust exited 0 for {@code --onchain aiken}: the project must be what create-joust's
+     * {@code --onchain aiken} writes for the template asked for, checked by a few of its marks (not a project validator):
+     * {@code "onchain": "aiken"} in joust.config.json; the .jsc Counter (and no Java one) under its {@code contracts}
+     * directory (default {@code contracts}, inside the project); {@code @julclang/joust-aiken} and the pinned
+     * {@code @aiken-lang/aiken} in package.json's devDependencies; and the template's own files (node: {@code index.js}
+     * and no page; web: {@code vite.config.js} and {@code page/index.html}). An initializer that ignores unknown arguments
+     * (pre1-rc7) writes its own template and exits 0 (PR #282 reviews F1, F5). The project is left as written, as after
+     * any create-joust failure.
      */
-    static Optional<String> checkAikenWritten(Path target) {
-        Object onchain = Json.readSmall(target.resolve("joust.config.json")).map(m -> m.get("onchain")).orElse(null);
-        boolean jsc = Files.isRegularFile(target.resolve("contracts/app/Counter.jsc"))
-                && !Files.exists(target.resolve("contracts/app/Counter.java"));
-        if ("aiken".equals(onchain) && jsc) return Optional.empty();
-        return Optional.of("this create-joust ignored --onchain aiken: " + target + " has "
-                + (!"aiken".equals(onchain) ? "no \"onchain\": \"aiken\" in joust.config.json" : "no .jsc Counter")
-                + " (it predates --onchain, as create-joust " + LAST_CREATE_JOUST_WITHOUT_ONCHAIN + " and older do)."
-                + " The project it wrote is left in place: remove it and run joust new again with a newer create-joust");
+    static Optional<String> checkAikenWritten(Path target, String template) {
+        Optional<String> wrong = aikenMismatch(target, template);
+        return wrong.map(w -> "this create-joust ignored --onchain aiken: " + target + " " + w + " (it predates --onchain,"
+                + " as create-joust " + LAST_CREATE_JOUST_WITHOUT_ONCHAIN + " and older do). The project it wrote is left"
+                + " in place: remove it and run joust new again with a newer create-joust");
+    }
+
+    private static Optional<String> aikenMismatch(Path target, String template) {
+        Optional<Map<String, Object>> config = Json.readSmall(target.resolve("joust.config.json"));
+        if (config.isEmpty()) return Optional.of("has no readable joust.config.json");
+        if (!"aiken".equals(config.get().get("onchain"))) return Optional.of("has no \"onchain\": \"aiken\" in joust.config.json");
+        Object contracts = config.get().getOrDefault("contracts", "contracts");
+        if (!(contracts instanceof String dir) || dir.isEmpty()) return Optional.of("has no contracts directory in joust.config.json");
+        Path app;
+        try {
+            Path root = target.toAbsolutePath().normalize();
+            Path c = root.resolve(dir).normalize();
+            if (!c.startsWith(root)) return Optional.of("names a contracts directory outside the project (" + dir + ")");
+            app = c.resolve("app");
+        } catch (java.nio.file.InvalidPathException e) {
+            return Optional.of("names a contracts directory that is not a path (" + dir + ")");
+        }
+        if (!Files.isRegularFile(app.resolve("Counter.jsc")) || Files.exists(app.resolve("Counter.java"))) {
+            return Optional.of("has no .jsc Counter in its contracts directory (" + dir + "/app/Counter.jsc)");
+        }
+        Object dev = Json.readSmall(target.resolve("package.json")).map(m -> m.get("devDependencies")).orElse(null);
+        if (!(dev instanceof Map<?, ?> d) || !d.containsKey("@julclang/joust-aiken")
+                || !(AIKEN_VERSION.equals(d.get("@aiken-lang/aiken")))) {
+            return Optional.of("has no @julclang/joust-aiken and @aiken-lang/aiken@" + AIKEN_VERSION
+                    + " in package.json's devDependencies");
+        }
+        boolean node = Files.isRegularFile(target.resolve("index.js")) && !Files.exists(target.resolve("vite.config.js"))
+                && !Files.exists(target.resolve("page"));
+        boolean web = Files.isRegularFile(target.resolve("vite.config.js")) && Files.isRegularFile(target.resolve("page/index.html"))
+                && !Files.exists(target.resolve("index.js"));
+        if (template.equals("node") ? !node : !web) return Optional.of("is not the " + template + " template");
+        return Optional.empty();
     }
 
     /** The project name Gradle and the README use: the directory's name, made safe. */
@@ -452,7 +492,7 @@ final class Scaffold {
             Path bin = Tarball.bin(pkg, "create-joust");
             int code = sys.run(createJoustCommand(node, bin, target, template(r), lang(r), onchain(r)), tmp, childEnv(sys.env()));
             if (code == 0 && onchain(r).equals("aiken")) {
-                Optional<String> wrong = checkAikenWritten(target);
+                Optional<String> wrong = checkAikenWritten(target, template(r));
                 if (wrong.isPresent()) {
                     sys.err().println("joust new: " + wrong.get());
                     return 1;
