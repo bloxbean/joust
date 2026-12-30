@@ -205,6 +205,10 @@ tasks.named('test', Test) {
     inputs.files(rootProject.file('gradle/joust-quick.gradle'), rootProject.file('gradle/joust-aiken-required.gradle'))
             .withPropertyName('quickScript').withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty 'joust.quick.script', rootProject.file('gradle/joust-quick.gradle').absolutePath
+    // JoustQuickScriptTest's TestKit and project directories (emptied before each run; `clean` removes them).
+    def quickTestDir = layout.buildDirectory.dir('quick-script-test').get().asFile
+    systemProperty 'joust.quick.testDir', quickTestDir.absolutePath
+    doFirst { new File(quickTestDir, 'projects').deleteDir() }
     // JoustQuickScriptTest reads the release workflow's build line (#288 F7).
     inputs.file(rootProject.file('.github/workflows/release.yml')).withPropertyName('releaseWorkflow').withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty 'joust.aiken.fixture', rootProject.file('fixtures/aiken/m1.json').absolutePath

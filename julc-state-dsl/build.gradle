@@ -40,6 +40,30 @@ tasks.named('test') {
     inputs.dir(rootProject.file('examples/dsl/src/main/jsc')).withPropertyName('dslExamples').withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
+// #288 r2: JscLangScalingTest compares wall-clock times (8n against n, and its negative controls). Under --parallel on a
+// 4-core runner other test JVMs slowed its samples unevenly: a linear shape measured 17.45 against its bound of 16, and a
+// quadratic control 14.11. It runs in a task of its own, after every other test task of the build, so that no other test
+// JVM shares the machine with it; check, and so build, runs it.
+def scalingClass = 'org.julclang.state.dsl.v2.JscLangScalingTest'
+tasks.named('test', Test) { filter { excludeTestsMatching scalingClass } }
+def scalingTest = tasks.register('scalingTest', Test) {
+    group = 'verification'
+    description = 'Runs JscLangScalingTest\'s timing checks after every other test task (no test JVM beside it)'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    systemProperty 'jsc.profileScaling', System.getProperty('jsc.profileScaling', 'false')
+    filter {
+        includeTestsMatching scalingClass
+        failOnNoMatchingTests = true
+    }
+    onlyIf('not -PdevnetOnly') { !rootProject.hasProperty('devnetOnly') }
+}
+tasks.named('check') { dependsOn scalingTest }
+gradle.projectsEvaluated {
+    def others = rootProject.allprojects.collectMany { p -> p.tasks.withType(Test).toList() }.findAll { it.path != ':julc-state-dsl:scalingTest' }
+    scalingTest.configure { mustRunAfter others }
+}
+
 // Coverage-guided fuzzing (gradle/jazzer-fuzz.gradle): the Java and JavaScript IR readers against each other.
 dependencies {
     testImplementation libs.jazzer.junit

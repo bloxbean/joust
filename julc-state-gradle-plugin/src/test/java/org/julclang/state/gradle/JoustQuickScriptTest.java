@@ -4,7 +4,7 @@ import org.gradle.testkit.runner.BuildResult;
 import org.gradle.testkit.runner.GradleRunner;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.TestInfo;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -24,13 +24,17 @@ import static org.junit.jupiter.api.Assertions.*;
  * or a compiler path on the command line, and quickCheck's abbreviations turn it on.
  */
 class JoustQuickScriptTest {
-    @TempDir Path temp;
-    @TempDir Path testKit;
+    // Under the module's build directory, not JUnit temporary directories: TestKit's daemon can still be writing in them
+    // when JUnit deletes them (CI's build job at 4907da57a: "Failed to delete temp directory"). One TestKit directory for
+    // the class (one daemon), and a fresh project per test.
+    static final Path ROOT = Path.of(System.getProperty("joust.quick.testDir"));
+    static final Path TEST_KIT = ROOT.resolve("testkit");
     Path project;
 
     @BeforeEach
-    void project() throws IOException {
-        project = Files.createDirectory(temp.resolve("app")).toRealPath();
+    void project(TestInfo test) throws IOException {
+        project = Files.createDirectories(ROOT.resolve("projects").resolve(test.getTestMethod().orElseThrow().getName()
+                + "-" + System.nanoTime())).toRealPath();
         Files.writeString(project.resolve("settings.gradle"), "rootProject.name = 'app'\n");
         Files.writeString(project.resolve("build.gradle"), """
                 apply from: '%s'
@@ -53,7 +57,7 @@ class JoustQuickScriptTest {
         var all = new ArrayList<>(List.of(args));
         // The test JVM's -Djoust.aiken.required=true (CI's Aiken jobs) can reach TestKit's daemon: the Gradle property wins.
         if (all.stream().noneMatch(a -> a.startsWith("-Pjoust.aiken.required"))) all.add("-Pjoust.aiken.required=false");
-        return GradleRunner.create().withTestKitDir(testKit.toFile()).withProjectDir(project.toFile()).withArguments(all)
+        return GradleRunner.create().withTestKitDir(TEST_KIT.toFile()).withProjectDir(project.toFile()).withArguments(all)
                 .withEnvironment(env);
     }
 

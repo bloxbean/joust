@@ -52,8 +52,10 @@ through [SECURITY.md](SECURITY.md) instead, never a public issue.
   small machine.
 
 The whole-corpus script-hash checks are not part of `:julc-state-toolchain:test`. They run in three parallel parts as
-`:julc-state-toolchain:hashTest`, and `checkHashTestResults` checks that all three ran. `check`, and so `build`, runs
-both.
+`:julc-state-toolchain:hashTest`, and `checkHashTestResults` checks that all three ran. `JscLangScalingTest`, which
+compares wall-clock times, is not part of `:julc-state-dsl:test` either: it runs as `:julc-state-dsl:scalingTest`, after
+every other test task, so that no other test JVM runs beside it under `--parallel`. `check`, and so `build`, runs all
+three.
 
 On a GraalVM JDK, test JVMs and the Aiken mutation runs' child JVMs use HotSpot's C2 compiler (`-XX:-UseJVMCICompiler`).
 With GraalVM's own JIT, they now and then fail with `NoClassDefFoundError` or "invalid header field" on intact jars.
