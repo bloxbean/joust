@@ -136,6 +136,8 @@ final class AikenTestSupport {
 
     /** The pinned compiler's path, or a skip (a failure under {@code joust.aiken.required=true}). */
     static synchronized Path aiken() {
+        // -Pjoust.quick (gradle/joust-quick.gradle): the backend is off, whatever compiler is installed.
+        if (compilerPath == null && missing == null && Boolean.getBoolean("joust.aiken.off")) missing = "the Aiken backend is off (-Pjoust.quick)";
         if (compilerPath == null && missing == null) {
             String explicit = System.getProperty("joust.aiken");
             try {

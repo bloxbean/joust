@@ -38,11 +38,15 @@ def locate = {
     return [null, null]
 }
 
-def found = locate()
+// -Pjoust.quick (the root build.gradle's joustQuick; absent where this script is applied on its own, as in JoustAikenScriptTest).
+boolean quick = rootProject.findProperty('joustQuick') == true
+def found = quick ? [null, null] : locate()
 File aikenBinary = found[0]
 String version = null       // the whole answer to --version, e.g. "aiken v1.1.23+8949565" (a compileJava input)
 String reason = null
-if (aikenBinary == null) {
+if (quick) {
+    reason = '-Pjoust.quick (quickCheck): the Aiken backend is off'
+} else if (aikenBinary == null) {
     reason = 'no Aiken compiler: set -Pjoust.aiken=<path> or JOUST_AIKEN, or put aiken on PATH (aikup install v' + pinned +
             ', or npm i -D @aiken-lang/aiken@' + pinned + ')'
 } else if (!aikenBinary.isFile() || !aikenBinary.canExecute()) {
@@ -82,7 +86,7 @@ def checkAiken = tasks.register('checkAikenCompiler') {
 }
 
 if (!available && !required) {
-    logger.warn("[aiken] ${project.path} SKIPPED: ${reason} (set -Pjoust.aiken.required=true to fail instead)")
+    logger.warn("[aiken] ${project.path} SKIPPED: ${reason}" + (quick ? '' : ' (set -Pjoust.aiken.required=true to fail instead)'))
     // Every task of the module but the check itself: nothing is generated, compiled or tested without the compiler.
     tasks.configureEach { t -> if (t.name != 'checkAikenCompiler') t.enabled = false }
 }

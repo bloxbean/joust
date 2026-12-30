@@ -132,9 +132,107 @@ tasks.named('test') {
             ':examples:upgrade:classes', ':examples:locker:classes', ':examples:registry:classes'
 }
 
+// The two whole-corpus script-hash checks (JscV2HashStabilityTest's behaviour-neutral edits, JscFormatHashTest's
+// formatting and layouts; about 46 of this module's 67 test minutes on CI) in HashStabilityPart.PARTS parts, one test JVM
+// each, side by side (maxParallelForks): every example is built in exactly one part, as one whole run built it
+// (HashStabilityPartsTest, in test, checks the parts). Part of check. Their builds are independent, so the parts share
+// nothing but the read-only sources.
+def hashParts = 3
+def hashPartClasses = (0..<hashParts).collect { "org.julclang.state.toolchain.HashStabilityPart${it}Test".toString() }
+tasks.named('test', Test) {
+    filter { hashPartClasses.each { excludeTestsMatching it } }
+}
+def hashTest = tasks.register('hashTest', Test) {
+    group = 'verification'
+    description = 'Runs the whole-corpus script-hash checks in parallel parts (HashStabilityPart<k>Test)'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    maxParallelForks = hashParts
+    filter {
+        hashPartClasses.each { includeTestsMatching it }
+        failOnNoMatchingTests = true
+    }
+    fourWayInputs(it)
+    dependsOn tasks.named('test').get().dependsOn
+    // -PdevnetOnly (CI's DevKit shards' configuration) runs only tests tagged devnet: none of these (#288 F54).
+    onlyIf('not -PdevnetOnly') { !rootProject.hasProperty('devnetOnly') }
+}
+// #288 F3: the parts all ran. failOnNoMatchingTests holds only for the three together, so this reads hashTest's JUnit XML
+// and requires exactly the part classes, each with its two tests, all passed (none skipped, failed or missing).
+def hashPartTests = ['behaviourNeutralEdits_leaveEveryScriptHash', 'formattingAndLayouts_leaveEveryScriptHash']
+def checkHashParts = tasks.register('checkHashTestResults') {
+    group = 'verification'
+    description = 'Checks from hashTest\'s JUnit XML that every HashStabilityPart<k>Test ran both its tests and passed'
+    dependsOn hashTest
+    onlyIf('not -PdevnetOnly') { !rootProject.hasProperty('devnetOnly') }
+    // No outputs: it runs whenever check does, on what hashTest last wrote (hashTest itself up to date or not).
+    def results = hashTest.get().reports.junitXml.outputLocation
+    def classes = hashPartClasses
+    def tests = hashPartTests
+    doLast {
+        def dir = results.get().asFile
+        def problems = []
+        def seen = [:]
+        (dir.listFiles({ f -> f.name.endsWith('.xml') } as FileFilter) ?: []).sort().each { f ->
+            def dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+            dbf.setFeature('http://apache.org/xml/features/disallow-doctype-decl', true)
+            def suite = dbf.newDocumentBuilder().parse(f).documentElement
+            String name = suite.getAttribute('name')
+            if (!(name in classes)) { problems << "${f.name}: an unexpected class ${name}"; return }
+            if (seen.containsKey(name)) problems << "${name}: reported twice"
+            def cases = suite.getElementsByTagName('testcase')
+            def ran = []
+            for (int i = 0; i < cases.length; i++) {
+                def c = cases.item(i)
+                String test = c.getAttribute('name').replaceAll(/\(\)$/, '')
+                ran << test
+                ['skipped', 'failure', 'error'].each { kind ->
+                    if (c.getElementsByTagName(kind).length > 0) problems << "${name}.${test}: ${kind}"
+                }
+            }
+            if (ran.sort() != tests.sort()) problems << "${name}: ran ${ran.sort()}, not ${tests.sort()}"
+            seen[name] = ran
+        }
+        classes.findAll { !seen.containsKey(it) }.each { problems << "${it}: no results in ${dir}" }
+        if (problems) throw new GradleException("hashTest did not run every part's tests:\n  " + problems.join('\n  '))
+        logger.lifecycle("[hash] ${classes.size()} parts, ${tests.size()} tests each: all passed")
+    }
+}
+tasks.named('check') { dependsOn hashTest, checkHashParts }
+
+// #288 F50: examples:dsl-aiken's mutation runs start the four-way tests in JVMs of their own on this module's test class
+// path. Under --parallel a project may resolve only its own configurations, so this task (here, under this project's
+// lock) writes the class path, in order, one entry per line, and examples:dsl-aiken reads the file.
+def aikenLegClasspathFile = layout.buildDirectory.file('aiken-leg/test-runtime-classpath.txt')
+tasks.register('aikenLegClasspath') {
+    description = 'Writes the test runtime class path, in order, for examples:dsl-aiken\'s four-way JVMs (ADR-0026 M2)'
+    def cp = sourceSets.test.runtimeClasspath
+    inputs.files(cp).withPropertyName('testRuntimeClasspath').withNormalizer(ClasspathNormalizer)
+    // The normalizer ignores where an entry is (#288 F5): the file holds the paths, so they are an input too, in order.
+    inputs.property('testRuntimeClasspathPaths', providers.provider { cp.files.collect { it.absolutePath } })
+    outputs.file(aikenLegClasspathFile)
+    def out = aikenLegClasspathFile
+    doLast {
+        def f = out.get().asFile
+        f.parentFile.mkdirs()
+        f.text = cp.files.collect { it.absolutePath }.join('\n') + '\n'
+    }
+}
+
 // ADR-0026 M1: the four-way tests of the M1 contracts with the Aiken leg on (AikenLegFourWayTest): examples:dsl-aiken's
 // validators, read from its classes by path, evaluated on every context the validator leg evaluates. Part of check.
 // Without the pinned compiler examples:dsl-aiken is skipped, and so is this task (-Pjoust.aiken.required=true fails).
+// Whether each producer built its Aiken validators in this build (its gradle/joust-aiken.gradle found the pinned
+// compiler), read once every project is configured. Without it the producer's tasks are disabled and its classes may be
+// an older build's: the leg tasks below then skip rather than test those stale outputs (-Pjoust.quick or
+// -Pjoust.aiken=<nothing usable> after an Aiken build).
+def aikenProducersOn = [:]
+gradle.projectsEvaluated {
+    [':examples:dsl-aiken', ':examples:dsl-aiken-m3', ':examples:dsl-aiken-m4'].each { path ->
+        def producer = project(path)
+        aikenProducersOn[path] = producer.hasProperty('joustAiken') && producer.joustAiken.available
+    }
+}
 def aikenClasses = project(':examples:dsl-aiken').layout.buildDirectory.dir('classes/java/main')
 // TEST ONLY (#245): the JuLC build of examples:dsl-aiken's probes (its probe source set), for AikenProbeFourWayTest.
 def aikenProbeClasses = project(':examples:dsl-aiken').layout.buildDirectory.dir('classes/java/probe')
@@ -173,10 +271,11 @@ def aikenLegTest = tasks.register('aikenLegTest', Test) {
     // built, and checks it against the build records' traceLevel.
     systemProperty 'joust.aiken.traces', (project.hasProperty('joust.traces') && project.property('joust.traces').toString() != 'false').toString()
     onlyIf('examples:dsl-aiken built its Aiken validators') {
-        if (!records.isDirectory() && required) {
+        def built = aikenProducersOn[':examples:dsl-aiken'] && records.isDirectory()
+        if (!built && required) {
             throw new GradleException("aikenLegTest: examples:dsl-aiken built no Aiken validators ($records), and -Pjoust.aiken.required is set")
         }
-        records.isDirectory()
+        built
     }
 }
 tasks.named('check') { dependsOn aikenLegTest }
@@ -217,10 +316,11 @@ def aikenLegM3Common = { Test t ->
     t.systemProperty 'joust.aiken.leg.traces', traced
     def name = t.name
     t.onlyIf('examples:dsl-aiken-m3 built its Aiken validators') {
-        if (!records.isDirectory() && required) {
+        def built = aikenProducersOn[':examples:dsl-aiken-m3'] && records.isDirectory()
+        if (!built && required) {
             throw new GradleException("$name: examples:dsl-aiken-m3 built no Aiken validators ($records), and -Pjoust.aiken.required is set")
         }
-        records.isDirectory()
+        built
     }
 }
 def aikenLegM3NativeTest = tasks.register('aikenLegM3NativeTest', Test) {
@@ -276,10 +376,11 @@ def aikenLegM4Common = { Test t ->
     t.systemProperty 'joust.aiken.leg.traces', traced
     def name = t.name
     t.onlyIf('examples:dsl-aiken-m4 built its Aiken validators') {
-        if (!records.isDirectory() && required) {
+        def built = aikenProducersOn[':examples:dsl-aiken-m4'] && records.isDirectory()
+        if (!built && required) {
             throw new GradleException("$name: examples:dsl-aiken-m4 built no Aiken validators ($records), and -Pjoust.aiken.required is set")
         }
-        records.isDirectory()
+        built
     }
 }
 def aikenLegM4NativeTest = tasks.register('aikenLegM4NativeTest', Test) {

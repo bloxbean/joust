@@ -12,6 +12,21 @@ repositories {
     mavenCentral()
 }
 
+// -Pjoust.quick, or the quickCheck task: CI's `build` job configuration for the everyday local loop (ext.joustQuick).
+apply from: rootProject.file('gradle/joust-quick.gradle')
+
+// Whether a JDK runs the JVMCI compiler (GraalVM) as its JIT: its release file names a GraalVM version and a JVMCI
+// runtime (#288 F51; the test JVMs' -XX:-UseJVMCICompiler, below). Read once per installation.
+def jvmciJdks = new java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+ext.jvmciJdk = { launcher ->
+    File home = launcher.metadata.installationPath.asFile
+    jvmciJdks.computeIfAbsent(home.absolutePath) {
+        File release = new File(home, 'release')
+        String text = release.isFile() ? release.getText('UTF-8') : ''
+        text.contains('GRAALVM_VERSION=') && (text =~ /(?m)^JAVA_RUNTIME_VERSION=".*jvmci/).find()
+    }
+}
+
 // Development snapshots carry the commit (release-ops docs/12): 0.1.0-pre1-SNAPSHOT -> 0.1.0-pre1-<sha7>-SNAPSHOT, one version
 // per commit in https://repo.bloxbean.org/maven/snapshots. Plain git rather than grgit, which can't open worktrees.
 if (version.toString().endsWith('-SNAPSHOT')) {
@@ -140,13 +155,23 @@ subprojects {
             // CI splits the build (.github/workflows/build.yml): -PnoDevnet runs every test but the DevKit ones
             // (@Tag("devnet")), -PdevnetOnly runs only those. Without either, everything runs and DevKit tests skip
             // themselves when DevKit is not reachable.
-            if (rootProject.hasProperty('noDevnet')) excludeTags 'devnet'
+            if (rootProject.hasProperty('noDevnet') || rootProject.joustQuick) excludeTags 'devnet'
             if (rootProject.hasProperty('devnetOnly')) includeTags 'devnet'
         }
         jvmArgs '--enable-native-access=ALL-UNNAMED'
         maxHeapSize = '1g'
         // MerkleMap mirrors in memory for tests (ADR-0015 §13.12 M3: applications default to RocksDB).
         systemProperty 'joust.mapStore', 'memory'
+        // gradle/joust-quick.gradle: every Aiken test support skips (never locates a compiler) under -Pjoust.quick.
+        if (rootProject.joustQuick) systemProperty 'joust.aiken.off', 'true'
+        // #288 F51: on a GraalVM JDK (Oracle GraalVM's or GraalVM CE's JVMCI compiler as the JIT), test JVMs fail now and
+        // then with NoClassDefFoundError or "invalid header field" on intact jars (14 in 1,200 runs; none with C2 or on
+        // Temurin, which CI uses). Its test JVMs use HotSpot's C2 instead (-XX:-UseJVMCICompiler, a product flag of every
+        // JVMCI build); -Pjoust.jvmciJit=true keeps the GraalVM JIT.
+        if (!rootProject.findProperty('joust.jvmciJit')?.toString()?.strip()?.equalsIgnoreCase('true')) {
+            def launcher = javaLauncher
+            jvmArgumentProviders.add({ rootProject.ext.jvmciJdk(launcher.get()) ? ['-XX:-UseJVMCICompiler'] : [] } as CommandLineArgumentProvider)
+        }
         if (project.hasProperty('joust.failedTerm')) systemProperty 'joust.failedTerm', 'true'
         if (project.hasProperty('joust.dumpTx')) systemProperty 'joust.dumpTx', project.property('joust.dumpTx')
         // A hung test (a DevKit call that never returns) fails after 10 minutes with its stack trace, rather than

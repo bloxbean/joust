@@ -339,8 +339,9 @@ jobs:
           fi
 
       # Tests tagged devnet skip themselves: no Yaci DevKit runs here (build.yml runs them on every PR).
+      # -Pjoust.quick=false: the full build, whatever a gradle.properties says (gradle/joust-quick.gradle; #288 F1).
       - name: Build with Gradle
-        run: ./gradlew clean build verifyMavenReleasePublicationScope --stacktrace
+        run: ./gradlew clean build verifyMavenReleasePublicationScope -Pjoust.quick=false --stacktrace
 
       # Learns the artifactIds this build owns; unsigned, its staged files are discarded.
       - name: Discover the Maven publications

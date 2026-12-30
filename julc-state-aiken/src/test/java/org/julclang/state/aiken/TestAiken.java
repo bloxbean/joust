@@ -39,6 +39,12 @@ final class TestAiken {
      * skipped with a notice, or fails under {@code joust.aiken.required=true}.
      */
     static synchronized AikenCompiler compiler() {
+        // -Pjoust.quick (gradle/joust-quick.gradle): the backend is off, whatever compiler is installed.
+        if (compiler == null && Boolean.getBoolean("joust.aiken.off")) {
+            if (REQUIRED) Assertions.fail("the pinned Aiken compiler is required (joust.aiken.required=true), but joust.aiken.off is set");
+            System.out.println("[aiken] SKIPPED: the Aiken backend is off (-Pjoust.quick)");
+            Assumptions.abort("the Aiken backend is off (-Pjoust.quick)");
+        }
         if (compiler == null && missing == null) {
             String explicit = System.getProperty("joust.aiken");
             try {

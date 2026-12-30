@@ -52,6 +52,12 @@ class JscV2AikenCompileTest {
      */
     @BeforeAll
     static void compiler() {
+        // -Pjoust.quick (gradle/joust-quick.gradle): the backend is off, whatever compiler is installed.
+        if (Boolean.getBoolean("joust.aiken.off")) {
+            if (REQUIRED) fail("the pinned Aiken compiler is required (joust.aiken.required=true), but joust.aiken.off is set");
+            System.out.println("[aiken] SKIPPED: the Aiken backend is off (-Pjoust.quick)");
+            assumeTrue(false, "the Aiken backend is off (-Pjoust.quick)");
+        }
         String explicit = System.getProperty("joust.aiken");
         AikenException missing;
         try {

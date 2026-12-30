@@ -63,7 +63,7 @@ def fuzzShortTask = tasks.register('fuzzShort') {
     group = 'verification'
     description = 'Fuzzes each listed @FuzzTest target for -Pfuzz.short (default 20s), or -Pfuzz.duration with -Pfuzz'
 }
-if (!rootProject.hasProperty('noFuzz')) {
+if (!rootProject.hasProperty('noFuzz') && rootProject.findProperty('joustQuick') != true) {
     tasks.named('check') { dependsOn fuzzShortTask }
 }
 

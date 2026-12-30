@@ -201,6 +201,16 @@ tasks.named('test', Test) {
     // gradle/joust-aiken.gradle, the same wiring for the JOUST build's own modules (JoustAikenScriptTest).
     inputs.file(rootProject.file('gradle/joust-aiken.gradle')).withPropertyName('aikenScript').withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty 'joust.aiken.script', rootProject.file('gradle/joust-aiken.gradle').absolutePath
+    // gradle/joust-quick.gradle, the quick build's switch and its refusals (JoustQuickScriptTest).
+    inputs.files(rootProject.file('gradle/joust-quick.gradle'), rootProject.file('gradle/joust-aiken-required.gradle'))
+            .withPropertyName('quickScript').withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty 'joust.quick.script', rootProject.file('gradle/joust-quick.gradle').absolutePath
+    // JoustQuickScriptTest's TestKit and project directories (emptied before each run; `clean` removes them).
+    def quickTestDir = layout.buildDirectory.dir('quick-script-test').get().asFile
+    systemProperty 'joust.quick.testDir', quickTestDir.absolutePath
+    doFirst { new File(quickTestDir, 'projects').deleteDir() }
+    // JoustQuickScriptTest reads the release workflow's build line (#288 F7).
+    inputs.file(rootProject.file('.github/workflows/release.yml')).withPropertyName('releaseWorkflow').withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty 'joust.aiken.fixture', rootProject.file('fixtures/aiken/m1.json').absolutePath
     systemProperty 'joust.aiken.required', joustAikenRequired.toString()   // gradle/joust-aiken-required.gradle (#234 review C22)
     inputs.property('joust.aiken.required', joustAikenRequired)

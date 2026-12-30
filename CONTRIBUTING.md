@@ -24,10 +24,47 @@ through [SECURITY.md](SECURITY.md) instead, never a public issue.
 ## Build and test
 
 ```bash
-./gradlew build -PnoDevnet          # everything except the DevKit tests (what CI's build job runs)
+./gradlew quickCheck --parallel     # what CI's build job runs: no Aiken backend, no DevKit, no short fuzz runs
+./gradlew build -PnoDevnet          # everything except the DevKit tests (Aiken suites too, if aiken is installed)
 ./gradlew build                     # everything; DevKit tests run if DevKit is up
 ./gradlew :examples:vault:test      # one module
 ```
+
+`quickCheck` (the same as `./gradlew build -Pjoust.quick`) is the everyday loop:
+
+- **What it leaves out.** It turns the Aiken backend off: every Aiken suite skips with a notice, even when
+  `~/.aiken/bin/aiken` is installed, and a `joust.aiken` set in a `gradle.properties` is ignored. It also leaves out the
+  DevKit tests and the short fuzz runs. CI runs all of those in its own jobs (the `aiken*` jobs, the DevKit shards and
+  the fuzz step).
+- **CI-only checks.** CI's build job also passes `-PjoustHostTrace`, which runs the dev host's tests under `strace` in a
+  network namespace. That needs Linux, so a local build does not run it.
+- **How long it takes.** From clean it took about 25 minutes (`--parallel --no-daemon`) on an Apple M4 Max (16 cores, 128 GB),
+  with other builds running.
+- **Before a compiler change.** Before a change to the `.jsc` compiler, the Aiken backend or the processor, also run
+  `./gradlew build -PnoDevnet` with the pinned Aiken installed.
+- **When it refuses to run.** It refuses:
+  - `-Pjoust.aiken.required=true`;
+  - `-Pjoust.aiken=<path>` on the command line;
+  - any run on CI (the `CI` or `GITHUB_ACTIONS` variable set) unless you pass `-Pjoust.quick.allowCi=true`.
+
+  Gradle's abbreviations (`quickC`, `qC`) select it too.
+- **On a small machine.** `--parallel` runs several test JVMs at once, with 1 to 2 GB of heap each. Leave it out on a
+  small machine.
+
+The whole-corpus script-hash checks are not part of `:julc-state-toolchain:test`. They run in three parallel parts as
+`:julc-state-toolchain:hashTest`, and `checkHashTestResults` checks that all three ran. `JscLangScalingTest`, which
+compares wall-clock times, is not part of `:julc-state-dsl:test` either: it runs as `:julc-state-dsl:scalingTest`, after
+every other test task, so that no other test JVM runs beside it under `--parallel`. `check`, and so `build`, runs all
+three.
+
+On a GraalVM JDK, test JVMs and the Aiken mutation runs' child JVMs use HotSpot's C2 compiler (`-XX:-UseJVMCICompiler`).
+With GraalVM's own JIT, they now and then fail with `NoClassDefFoundError` or "invalid header field" on intact jars.
+`-Pjoust.jvmciJit=true` keeps the GraalVM JIT.
+
+The Gradle JVM itself can fail the same way on GraalVM, which the flag does not reach. It has been seen in `--parallel`
+builds as a `compileJava` failure: "Failed to load json schema", then `NoClassDefFoundError: com/networknt/schema/Error`.
+Run Gradle on Temurin 25 (`JAVA_HOME`); keep GraalVM for `-PgraalvmHome` and the native `joust` only. Temurin, which CI
+uses, is not affected.
 
 Snapshot and development builds are not signed; a release version signs unless you pass `-PskipSigning`.
 
@@ -89,7 +126,8 @@ Bug fixes and changes within an accepted ADR do not need a new one.
 1. Branch from `main`: `feat/<name>`, `fix/<name>`, `docs/<name>` or `chore/<name>`.
 2. Add tests with the change. For a validator change, add on-chain harness tests and make sure the attack suite
    still rejects every mutation; for a fix, start with a failing test.
-3. Run `./gradlew build -PnoDevnet` (and the DevKit tests, if your change touches the runtime or the JS packages).
+3. Run `./gradlew quickCheck --parallel`, and `./gradlew build -PnoDevnet` with Aiken installed if your change touches the
+   compiler or the Aiken backend (and the DevKit tests, if it touches the runtime or the JS packages).
 4. Open a pull request against `main` that says what changed and why, and how you tested it.
 5. CI must pass: the build, the JavaScript tests and the DevKit shards.
 

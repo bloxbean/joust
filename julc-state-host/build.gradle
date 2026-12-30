@@ -68,16 +68,10 @@ tasks.named('test') {
     doFirst { systemProperty 'joust.host.testClassPath', sourceSets.test.runtimeClasspath.asPath }
 }
 
-// The dApp exercises the HTTP adapter and must still ship without the stdio host (§8).
-def dappRuntime = project(':examples:dapp').configurations.named('runtimeClasspath')
-def dappPackaging = tasks.register('checkDappHostIsolation') {
-    def components = dappRuntime.map { it.incoming.resolutionResult.allComponents.collect { c -> c.moduleVersion?.name } }
-    inputs.property('components', components)
-    doLast {
-        if ('julc-state-host' in components.get()) throw new GradleException('examples/dapp ships julc-state-host')
-    }
-}
-tasks.named('check') { dependsOn dappPackaging }
+// The dApp exercises the HTTP adapter and must still ship without the stdio host (§8): examples:dapp's
+// checkDappHostIsolation, which resolves its own runtimeClasspath (a task here may not resolve another project's
+// configuration under --parallel: "attempted without an exclusive lock").
+tasks.named('check') { dependsOn ':examples:dapp:checkDappHostIsolation' }
 
 if (providers.gradleProperty('joustHostTrace').isPresent()) {
     tasks.named('test', Test) {
