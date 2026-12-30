@@ -34,3 +34,14 @@ tasks.register('jsClients', Exec) {
     workingDir projectDir
     commandLine(['node', '../../js/state-client/bin/joust-gen.js'] + descriptions.files.collect { it.path } + ['--out', 'frontend/src/generated'])
 }
+
+// The dApp exercises julc-state-host's HTTP adapter and must still ship without the stdio host (julc-state-host §8; its
+// check depends on this task). Here, beside the configuration it resolves, so that it also runs under --parallel.
+def dappPackaging = tasks.register('checkDappHostIsolation') {
+    def components = configurations.named('runtimeClasspath').map { it.incoming.resolutionResult.allComponents.collect { c -> c.moduleVersion?.name } }
+    inputs.property('components', components)
+    doLast {
+        if ('julc-state-host' in components.get()) throw new GradleException('examples/dapp ships julc-state-host')
+    }
+}
+tasks.named('check') { dependsOn dappPackaging }
