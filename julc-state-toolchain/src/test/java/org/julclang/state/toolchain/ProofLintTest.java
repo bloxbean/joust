@@ -36,4 +36,28 @@ class ProofLintTest {
                     && d.message().contains(fragment) && d.line() > 0), () -> result.diagnostics().toString());
         }
     }
+
+    @Test
+    void reachablePooledCodeCannotExecuteProofMethods() {
+        var result = Toolchain.build(Map.of("app/V.java", """
+                package app;
+                import java.math.BigInteger;
+                import org.julclang.stdlib.annotation.*;
+                @SpendingValidator public class V {
+                    @Entrypoint public static boolean validate(BigInteger r, BigInteger c) { return ex.lib.L.valid(r); }
+                }
+                """), Map.of(), Map.of("ex/lib/L.java", """
+                package ex.lib;
+                import java.math.BigInteger;
+                import org.julclang.stdlib.annotation.OnchainLibrary;
+                import org.julclang.state.api.ProofInvariant;
+                @OnchainLibrary public class L {
+                    public static boolean valid(BigInteger r) { return predicate(r); }
+                    @ProofInvariant static boolean predicate(BigInteger r) { return r.signum() > 0; }
+                }
+                """));
+        assertFalse(result.ok());
+        assertTrue(result.diagnostics().stream().anyMatch(d -> d.source().equals("joust-lint")
+                && d.message().contains("proof-only method")), () -> result.diagnostics().toString());
+    }
 }

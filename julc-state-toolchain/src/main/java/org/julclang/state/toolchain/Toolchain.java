@@ -755,6 +755,9 @@ public final class Toolchain {
                     }
                 }
             }
+            SubsetLint.Reporter lintReporter = (trees, node, cu, message) ->
+                    diagnostics.add(new Diagnostic(Severity.ERROR, message, cu.getSourceFile().getName(),
+                            line(trees, cu, node), "joust-lint"));
             for (CompilationUnitTree unit : units) {
                 // A @StateContract on a type that is not top-level (a member, a local class in a method) is refused, as the
                 // processor's ContractReader refuses it, never left out of a build that then succeeds (reviews C23, C30).
@@ -762,6 +765,8 @@ public final class Toolchain {
                 for (Tree decl : unit.getTypeDecls()) {
                     if (!(decl instanceof ClassTree)) continue;
                     if (!(attribution.trees().getElement(new TreePath(new TreePath(unit), decl)) instanceof TypeElement top)) continue;
+                    // Executable references in reachable library sources obey the same proof-only boundary.
+                    ProofLint.check(attribution.trees(), top, lintReporter);
                     for (TypeElement type : OnchainBindings.allTypes(top)) {
                         Tree at = attribution.trees().getTree(type) == null ? decl : attribution.trees().getTree(type);
                         if (OnchainBindings.read(type).present()) {
@@ -786,16 +791,10 @@ public final class Toolchain {
                 }
             }
             if (diagnostics.size() > before) return false;
-            SubsetLint.Reporter lintReporter = (trees, node, cu, message) -> {
-                long pos = trees.getSourcePositions().getStartPosition(cu, node);
-                diagnostics.add(new Diagnostic(Severity.ERROR, message, cu.getSourceFile().getName(),
-                        pos < 0 ? -1 : cu.getLineMap().getLineNumber(pos), "joust-lint"));
-            };
             for (CompilationUnitTree unit : attribution.roots()) {
                 for (Tree decl : unit.getTypeDecls()) {
                     if (!(decl instanceof ClassTree)) continue;
                     var element = attribution.trees().getElement(new TreePath(new TreePath(unit), decl));
-                    if (element instanceof TypeElement root) ProofLint.check(attribution.trees(), root, lintReporter);
                     if (element instanceof TypeElement type && validatorPurpose(type) != null) {
                         String qualified = type.getQualifiedName().toString();
                         try {

@@ -80,6 +80,7 @@
     "demo.Counter/invariant/nonNegative" : [ "init", "increment", "reset" ]
   },
   "javaFeature" : 25,
+  "julc" : "0.1.0-pre24",
   "limits" : {
     "solverMs" : 5000,
     "wallMs" : 10000,

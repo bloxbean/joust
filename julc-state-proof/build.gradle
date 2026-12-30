@@ -7,6 +7,13 @@ dependencies {
     implementation libs.bouncycastle.bcprov
 }
 
+// The development runner uses class directories, so it cannot rely on a jar manifest.
+tasks.named('processResources') {
+    def julc = libs.versions.julc.get()
+    inputs.property('julc', julc)
+    filesMatching('**/proof-julc-version.txt') { expand(julc: julc) }
+}
+
 tasks.register('verifyContracts', JavaExec) {
     group = 'verification'
     description = 'Run the proof CLI with --args="--src <directory> ..."'

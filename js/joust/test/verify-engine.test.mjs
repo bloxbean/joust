@@ -70,6 +70,29 @@ test('verify the create-joust counter, reject a false proof, and keep the ABI ga
   const witnesses = negative.results.filter((r) => r.status === 'REFUTED');
   assert.deepEqual(witnesses.map((r) => r.route).sort(), ['init', 'reset']);
   assert.ok(witnesses.every((r) => r.replay.javascript === 'matched'));
+
+  // The same properties have the same source queries under ADR-0026, with distinct build evidence.
+  assert.equal(report.candidates['app.Counter'].backend, 'julc');
+  contract('>= 0');
+  symlinkSync(fileURLToPath(new URL('../../joust-aiken/', import.meta.url)),
+    join(root, 'node_modules/@julclang/joust-aiken'), 'junction');
+  writeFileSync(join(root, 'joust.config.json'), JSON.stringify({ onchain: 'aiken' }));
+  function aiken(...args) {
+    const before = new Set(readdirSync(out));
+    const result = cli('verify', ...args);
+    assert.equal(result.status, args.length ? 1 : 0, result.stderr + result.stdout);
+    const [run] = readdirSync(out).filter((name) => !before.has(name));
+    return JSON.parse(readFileSync(join(out, run, 'report.json'), 'utf8'));
+  }
+  const checkedAiken = aiken();
+  const candidate = checkedAiken.candidates['app.Counter'];
+  assert.equal(candidate.backend, 'aiken');
+  assert.match(candidate.compiler, /1\.1\.23/);
+  assert.notEqual(candidate.scriptHash, report.candidates['app.Counter'].scriptHash);
+  assert.deepEqual(checkedAiken.results.map(r => r.querySha256), report.results.map(r => r.querySha256));
+  const artifact = aiken('--assurance', 'high').results.filter(r => r.subject === 'artifact');
+  assert.equal(artifact.length, 3);
+  assert.ok(artifact.every(r => r.backend === 'aiken' && r.status === 'UNSUPPORTED' && r.dispatch));
 });
 
 test('Java Counter uses the same JVM proof runner and the Wasm build preserves its script', { timeout: 900_000 }, (t) => {

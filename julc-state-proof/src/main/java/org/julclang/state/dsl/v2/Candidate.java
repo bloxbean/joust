@@ -27,15 +27,19 @@ record Candidate(JsonNode description, Map<String,String> identity) {
                 && schema.path("validator").asText().equals(name + "Validator"), "wrong contract or language");
         require(schema.has("params") == template, "description parameter mismatch");
         String cbor, hash;
+        JsonNode record;
         if (npm) {
             cbor = Files.readString(root.resolve(name + ".plutus")).strip();
             var lock = ProofMain.JSON.readTree(root.resolve("joust.lock.json").toFile());
             require(lock.path("contracts").path(fq).isObject(), "contract missing from build lock");
-            hash = lock.path("contracts").path(fq).path("scriptHash").asText("");
+            var contract = lock.path("contracts").path(fq);
+            hash = contract.path("scriptHash").asText("");
+            record = contract.path("onchain");
             int found = 0;
             for (var entry : ProofMain.JSON.readTree(root.resolve("contracts.json").toFile())) {
                 if (ProofMain.JSON.readTree(entry.path("description").asText()).equals(doc)) {
                     require(cbor.equals(entry.path("script").asText()), "bundle script differs");
+                    require(record.equals(entry.path("built").path("onchain")), "bundle backend differs from build lock");
                     found++;
                 }
             }
@@ -49,6 +53,9 @@ record Candidate(JsonNode description, Map<String,String> identity) {
             require(template == !meta.path("params").asText().isEmpty(), "parameter mismatch");
             cbor = meta.path("cborHex").asText();
             hash = meta.path("hash").asText();
+            var provenance = root.resolve("META-INF/joust/onchain/" + fq + ".json");
+            record = Files.exists(provenance) ? ProofMain.JSON.readTree(provenance.toFile())
+                    : com.fasterxml.jackson.databind.node.MissingNode.getInstance();
         }
         var bytes = HexFormat.of().parseHex(cbor);
         var identity = new TreeMap<String,String>();
@@ -56,7 +63,23 @@ record Candidate(JsonNode description, Map<String,String> identity) {
         identity.put("descriptionSha256", IrJson.sourceHash(ProofMain.JSON.writeValueAsString(doc)));
         identity.put("cborSha256", sha256(bytes));
         String computed = scriptHash(bytes);
-        require(template || computed.equals(hash), "script hash mismatch");
+        require(template ? hash.isEmpty() : computed.equals(hash), "script hash mismatch");
+        // ADR-0026 D6. An Aiken hand-off uses the same script envelope as JuLC.
+        // Check its separate build record, including the unapplied hash for templates.
+        var onchain = schema.path("onchain");
+        if (onchain.isMissingNode() && record.isMissingNode()) {
+            identity.put("backend", "julc");
+        } else {
+            require("aiken".equals(onchain.path("backend").asText()) && "aiken".equals(record.path("backend").asText()),
+                    "missing or inconsistent Aiken build record");
+            require(computed.equals(onchain.path("scriptHash").asText()) && computed.equals(record.path("scriptHash").asText()),
+                    "Aiken build record or description script hash mismatch");
+            String version = record.at("/compiler/version").asText();
+            require(!version.isBlank(), "missing Aiken compiler version");
+            identity.put("backend", "aiken");
+            identity.put("compiler", version);
+            identity.put("buildRecordSha256", IrJson.sourceHash(ProofMain.JSON.writeValueAsString(record)));
+        }
         identity.put(template ? "templateHash" : "scriptHash", computed);
         return new Candidate(doc, identity);
     }

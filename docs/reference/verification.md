@@ -28,6 +28,28 @@ The application commands compile first. Resolve any ABI or lock changes through 
 review process. Regular builds check the declarations without starting Z3. The npm verification
 command requires Java too. Neither runner installs a solver.
 
+### Use the configured on-chain backend
+
+For a JSC project, keep the default JuLC backend or use the project's usual Aiken configuration
+(`"onchain": "aiken"` in `joust.config.json` or `joust { onchain = 'aiken' }` in Gradle).
+Aiken builds require the pinned Aiken v1.1.23 compiler and, for npm, the matching
+`@julclang/joust-aiken` package. Run the same verification command in either project.
+`--backend z3` selects the solver. The JSC properties and solver queries stay the same
+when you switch compilers. The compiler's own restrictions on contracts still apply.
+
+For the JSC Counter from `create-joust`, put this block inside `contract Counter` and run
+`npx joust verify` from the project root.
+
+```text
+verify action increment {
+  ensures grows = next.count > old.count
+}
+```
+
+Expect `MODEL-VALID` for `app.Counter/action/increment/grows`. Change the guard from
+`by > 0` to `by >= 0` and run again. The result becomes `REFUTED` with a zero increment.
+Restore the guard before continuing.
+
 ## Declare checks
 
 Inside the contract, select an existing executable invariant or define a proof-only predicate.
@@ -71,6 +93,9 @@ runtime invariant can be selected by ID without a verify declaration.
 For strict CI, review the successful run's `inventory.json`, copy it outside the output tree,
 commit it and pass `--expected path/to/reviewed.json` with the same selection. The runner solves
 again and compares sources, checks, selection, statuses, query digests, limits and solver version.
+The inventory also records the JuLC dependency version and the build candidate for each selected
+contract. Look under `candidates` for the backend, script or template hash and, for Aiken, compiler
+version and build record digest. Switching backends requires a fresh review.
 It never trusts a previous success report. Review any changed inventory before replacing it.
 
 ## Exact validator assurance
@@ -79,9 +104,11 @@ It never trusts a previous success report. Review any changed inventory before r
 Plutus V3 script hash, and reports the required mint or spend dispatch separately from each
 source row. This is an integrity check on build outputs. It does not establish equivalence
 between source and validator. Missing or inconsistent artifacts are errors.
-[The JuLC pre22 pilot](../research/formal-verification/baseline.md) reproduced the exact
-Counter scripts but could not project their inline State decoder. Reset, increment and mint
-remain unsupported. No Blaster certificate is produced or accepted.
+The [JuLC pilot](../research/formal-verification/baseline.md) reproduced the Counter scripts.
+The follow-up with [JuLC #381](https://github.com/bloxbean/julc/pull/381) projected the
+inline State decoder but timed out without a verdict. Upgrading to JuLC 0.1.0-pre24 does
+not supply that missing evidence. No Blaster certificate is produced or accepted.
+Source results establish no property of generated Aiken code or compiled UPLC.
 
 ## Java contracts
 

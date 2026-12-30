@@ -6,7 +6,7 @@
 
 **Tracks** — [#135](https://github.com/bloxbean/joust/issues/135). Coordinates with [#41](https://github.com/bloxbean/joust/issues/41) and [#93](https://github.com/bloxbean/joust/issues/93).
 
-**Baseline** — Joust `b1cc69e9`, JuLC [`0.1.0-pre22`](../../gradle/libs.versions.toml).
+**Baseline** — Joust `b1cc69e9`, JuLC `0.1.0-pre22`. The source preview now targets [JuLC 0.1.0-pre24](../../gradle/libs.versions.toml).
 
 **Builds on** — [ADR-0009 D4](0009-option-i-params-auth-invariants-events.md), [ADR-0018](0018-jsc-2-immutable-contract-language.md),
 [ADR-0017](0017-joust-cli-and-gradle-plugin.md), [ADR-0020 §12](0020-offchain-uplc-transitions.md) and
@@ -498,15 +498,22 @@ admissions remain outside the model. The [verification guide](../reference/verif
 lists the remaining limits. The Java projection is unchanged.
 
 The [M5 corpus test](../../julc-state-proof/src/test/java/org/julclang/state/dsl/v2/ExampleCoverageTest.java)
-uses 66 of the 67 contracts in `examples/dsl`. Guarded requires an external Java library.
-Coverage rose from 20 to 107 of 221 direct creation and action routes, and from five to 20
-contracts with every such route translated. The 107 routes include 58 initializers and 49 actions
-across 61 contracts. Each supported route has a solver-generated
+uses 67 of the 68 contracts in `examples/dsl`. Guarded requires an external Java library.
+Coverage rose from 20 to 108 of 224 direct creation and action routes, and from five to 20
+contracts with every such route translated. The 108 routes include 59 initializers and 49 actions
+across 62 contracts. Each supported route has a solver-generated
 successful call replayed on the JVM and, with the CI runner configured, in JavaScript.
 These counts measure coverage of the source model. The probe uses a constant true predicate.
 Property and mutation tests separately check the strength of individual claims.
 
 The [exact-script pilot](../research/formal-verification/baseline.md) is the M3 release gate.
 The preview recomputes the candidate's hash and checks dispatch metadata. No property mapping
-is enabled. A reviewed upstream inline State decoder and positive and negative certificate tests
-are still required before any high-assurance success can be reported.
+is enabled. The [JuLC #381](https://github.com/bloxbean/julc/pull/381) experiment supplied
+the missing State projection but timed out before a verdict. A route-specific accepted witness
+and positive and negative certificate tests remain prerequisites for high assurance.
+
+Under ADR-0026 the application compiles with the selected on-chain backend before verification.
+Both backends use the same JSC source model. The inventory records the JuLC version and the
+candidate backend. For Aiken it checks the description against the separate compiler record and
+the recomputed script hash. No validation of a build record implies a proof of the Aiken source
+or of the final validator.

@@ -1,5 +1,8 @@
 # ADR-0025 M0 · Counter baselines
 
+These historical experiments used pre22. For the current source verifier, see the
+[verification guide](../../reference/verification.md). The probes below pin the original toolchain.
+
 Reproduce from a Joust checkout with JDK 25, Node 22, Z3 and a JuLC 0.1.0-pre22 JVM CLI.
 
 ```sh

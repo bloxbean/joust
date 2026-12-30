@@ -38,6 +38,13 @@ class ProofDslTest {
         assertEquals(7, report.path("inventory").size());
         args.addAll(List.of("--expected", run.resolve("inventory.json").toString()));
         assertTrue(ProofMain.run(args));
+        Path policy = run.resolve("inventory.json");
+        String reviewed = Files.readString(policy);
+        String julc = report.path("julc").asText();
+        assertFalse(julc.isBlank());
+        Files.writeString(policy, reviewed.replace(julc, "different-compiler"));
+        assertFalse(ProofMain.run(args));
+        Files.writeString(policy, reviewed);
         Files.writeString(file, example());
         assertFalse(ProofMain.run(args));
     }

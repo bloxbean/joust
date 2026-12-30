@@ -277,7 +277,8 @@ class JoustPluginTest {
                 "--ir-root", root.resolve("build/generated/sources/jsc/java/main").toString());
         Files.createDirectories(root.resolve("build/generated/sources/jsc/java/main"));
         Files.createDirectories(root.resolve("src/main/java"));
-        assertThat(verify.arguments()).containsSubsequence("--src", root.resolve("src/main/java").toString())
+        Files.writeString(root.resolve("src/main/java/C.java"), "class C {}");
+        assertThat(verify.arguments()).containsSubsequence("--src", root.resolve("build/tmp/joustVerify/java").toString())
                 .doesNotContainSequence("--src", root.resolve("build/generated/sources/jsc/java/main").toString());
         assertThat(p.getTasks().getByName("build").getDependsOn()).doesNotContain(verify);
     }
@@ -305,7 +306,7 @@ class JoustPluginTest {
             var result = runner(script, opts).build();
             assertThat(result.task(":classes")).isNotNull();
             assertThat(result.task(":test")).isNull();
-            assertThat(result.getOutput()).contains("--src|" + src.toRealPath(),
+            assertThat(result.getOutput()).contains("--src|" + dir.toRealPath().resolve("build/tmp/joustVerify/java"),
                     "--property|app.C/action/a/x|--property|app.C/invariant/y|--backend|z3|--assurance|high|--expected|proof file.json",
                     i == 0 ? "Configuration cache entry stored" : "Configuration cache entry reused");
         }

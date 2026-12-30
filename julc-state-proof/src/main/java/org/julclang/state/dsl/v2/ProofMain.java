@@ -139,12 +139,13 @@ public final class ProofMain {
                     var exact = new LinkedHashMap<String,Object>();
                     for (String key : List.of("id","file","line","column","route","routeLine")) exact.put(key, row.get(key));
                     exact.put("subject", "artifact");
-                    exact.put("backend", "julc");
+                    exact.put("backend", candidate == null ? "unknown" : candidate.identity().get("backend"));
                     boolean mint = route.kind().createsInstance();
                     exact.put("goal", mint ? "creation" : claim.action() == null ? "output enforcement" : "accepted spend");
                     exact.put("status", "UNSUPPORTED");
-                    exact.put("reason", p.params() != null ? "unapplied template" : mint ? "no reviewed mint mapping"
-                            : "no reviewed spend mapping: JuLC pre22 projects raw Data without the inline State decoder");
+                    exact.put("reason", "aiken".equals(exact.get("backend")) ? "no reviewed Aiken validator proof"
+                            : p.params() != null ? "unapplied template" : mint ? "no reviewed mint mapping"
+                            : "no reviewed spend proof for this validator and source property");
                     try {
                         if (candidate == null) throw new IllegalArgumentException(error == null ? "missing build artifacts" : error);
                         candidate.dispatch(exact, route.name(), mint);
@@ -176,6 +177,10 @@ public final class ProofMain {
     }
 
     private void analyze() throws IOException {
+        try (var version = ProofMain.class.getResourceAsStream("proof-julc-version.txt")) {
+            if (version == null) throw new IOException("missing proof runner version metadata");
+            report.put("julc", new String(version.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).strip());
+        }
         report.put("z3", Z3.version());
         for (Path root : roots) read(root);
         if (lock != null) {
@@ -219,7 +224,7 @@ public final class ProofMain {
 
     private void evidence(Path run) throws IOException {
         var policy = new TreeMap<String,Object>();
-        for (String key : List.of("schema","javaFeature","candidates","inventory","excludedRoutes","domain","environment","limits","assurance","sources","z3","selection","selected"))
+        for (String key : List.of("schema","javaFeature","julc","candidates","inventory","excludedRoutes","domain","environment","limits","assurance","sources","z3","selection","selected"))
             policy.put(key, report.get(key));
         var checks = new ArrayList<Object>();
         for (var row : rows) {

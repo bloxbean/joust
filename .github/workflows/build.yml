@@ -1050,6 +1050,11 @@ jobs:
       - name: Install Aiken v1.1.23
         run: .github/ci/install-aiken.sh
 
+      - name: Verify the same JSC contract through both Gradle backends
+        run: |
+          export JOUST_JSC_RUN_VECTORS="$PWD/js/jsc-interpreter/bin/run-vectors.js"
+          ./gradlew :julc-state-gradle-plugin:test --tests '*AikenConsumerTest.verifiesSourceOnBothBackends' -PjoustProof -Pjoust.aiken="$AIKEN_BIN" --stacktrace
+
       - name: Test the Aiken engine in Node
         run: >-
           ./gradlew --no-watch-fs :julc-state-toolchain:toolchainAikenWasmTest -Pjoust.aiken.required=true
@@ -1071,7 +1076,7 @@ jobs:
 
       - name: Verify contracts with the npm CLI and the matching Wasm and JVM builds
         working-directory: js/joust
-        run: ../../scripts/node-test.sh joust-verify test/verify-engine.test.mjs
+        run: PATH="$(dirname "$AIKEN_BIN"):$PATH" ../../scripts/node-test.sh joust-verify test/verify-engine.test.mjs
 
       # ADR-0021 M5a, M5b: the language core in this commit's engine. JscLangTest writes the JVM's document models; the
       # engine's must be byte-identical, the build's errors must be among its diagnostics (L1, on the path the server

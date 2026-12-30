@@ -121,9 +121,19 @@ For JSC, use `verify invariant` or a `verify action` block. In the Java preview,
 `@Invariant` with `@VerifyInvariant`, or add a proof-only `@ProofInvariant` or `@Ensures(action = "increment")`
 method. The Java verifier reads attributed source and replays the translated model without running user classes.
 
+JSC verification follows the project's `onchain` setting (`julc` or `aiken`). The solver checks
+the JSC source model. The report identifies the compiler backend and the script built for that run.
+To try it, add this declaration inside the JSC template's Counter and run `npx joust verify`.
+
+```text
+verify action increment {
+  ensures grows = next.count > old.count
+}
+```
+
 Both commands check the ABI and library lock before invoking the verifier. Review and accept changes separately.
 Repeat `--property` to select exact IDs, including a named runtime invariant. This produces a partial run.
-`--assurance high` also requires a proof of the compiled script. An unsupported selection fails.
+`--assurance high` also requires a proof of the compiled script. This mode currently fails on both backends.
 Read the report under `build/joust/verification/run-*/`. After reviewing a successful run, commit a copy
 of its `inventory.json` and pass its path to `--expected` to catch changes in CI. A source proof concerns
 the model described in the report. Empty selections, inconclusive checks and failed checks exit nonzero.

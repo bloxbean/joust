@@ -5,6 +5,8 @@ import org.gradle.api.GradleException;
 import org.gradle.api.Project;
 import org.gradle.api.file.ConfigurableFileCollection;
 import org.gradle.api.file.DirectoryProperty;
+import org.gradle.api.file.DuplicatesStrategy;
+import org.gradle.api.file.FileSystemOperations;
 import org.gradle.api.file.RegularFileProperty;
 import org.gradle.api.plugins.JavaPluginExtension;
 import org.gradle.api.provider.ListProperty;
@@ -51,9 +53,7 @@ public abstract class JoustVerify extends DefaultTask {
                 task.getIrRoot().set(project.getLayout().getBuildDirectory().dir("generated/sources/jsc/java/main"));
                 task.getLibraryLock().set(project.getLayout().getProjectDirectory().file("joust.lock"));
             }
-            // The lowering already accounts for each JSC file. Do not re-read its generated Java.
-            var generated = project.getLayout().getBuildDirectory().dir("generated/sources/jsc/java/main");
-            task.getSourceRoots().from(main.getJava().getSourceDirectories().minus(project.files(generated)));
+            task.getJavaSources().from(compile.map(JavaCompile::getSource));
             task.getRunnerClasspath().from(proof);
             task.getContractClasspath().from(compile.map(JavaCompile::getClasspath));
             task.getClassesDirectory().set(compile.flatMap(JavaCompile::getDestinationDirectory));
@@ -64,6 +64,8 @@ public abstract class JoustVerify extends DefaultTask {
     }
 
     @Inject protected abstract ExecOperations getExecOperations();
+    @Inject protected abstract FileSystemOperations getFileSystemOperations();
+    @Internal public abstract ConfigurableFileCollection getJavaSources();
     @Nested public abstract Property<JavaLauncher> getLauncher();
     @Classpath public abstract ConfigurableFileCollection getRunnerClasspath();
     @Classpath public abstract ConfigurableFileCollection getContractClasspath();
@@ -94,6 +96,24 @@ public abstract class JoustVerify extends DefaultTask {
         for (File root : getSourceRoots()) {
             if (root.isDirectory()) args.addAll(List.of("--src", root.getAbsolutePath()));
         }
+        // Preserve compileJava's includes and excludes. Never lower the generated JSC holders twice.
+        File staged = new File(getTemporaryDir(), "java");
+        var generated = getIrRoot().isPresent() ? getIrRoot().get().getAsFile().toPath() : null;
+        getFileSystemOperations().sync(spec -> {
+            spec.into(staged);
+            spec.from(getJavaSources());
+            spec.include("**/*.java");
+            spec.setIncludeEmptyDirs(false);
+            spec.setDuplicatesStrategy(DuplicatesStrategy.FAIL);
+            spec.eachFile(file -> {
+                var path = file.getFile().toPath();
+                if (generated != null && path.startsWith(generated)) file.exclude();
+                else if (java.nio.file.Files.isSymbolicLink(path))
+                    throw new GradleException("Symbolic link in verification inputs " + path);
+            });
+        });
+        if (staged.isDirectory() && staged.list().length > 0)
+            args.addAll(List.of("--src", staged.getAbsolutePath()));
         if (args.isEmpty()) throw new GradleException("joustVerify: no contract source directories");
         args.addAll(List.of("--out", getReportDirectory().get().getAsFile().getAbsolutePath(),
                 "--artifacts", getClassesDirectory().get().getAsFile().getAbsolutePath(),

@@ -55,6 +55,6 @@ class ExampleCoverageTest {
         System.out.printf("%d/%d routes modeled, all routes for %d/%d contracts%n", modeled.size(), routes, complete, contracts);
         System.out.println("Modeled " + modeled);
         assertTrue(failures.isEmpty(), failures::toString);
-        assertTrue(routes >= 221 && modeled.size() >= 107 && complete >= 20);
+        assertTrue(routes >= 224 && modeled.size() >= 108 && complete >= 20);
     }
 }

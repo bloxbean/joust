@@ -40,6 +40,29 @@ class CandidateTest {
         }
     }
 
+    @Test void aikenCandidateRequiresMatchingProvenance(@TempDir Path root) throws Exception {
+        stage(root);
+        assertEquals("julc", Candidate.read(root,"Counter","demo",false).identity().get("backend"));
+        Path meta = root.resolve("META-INF/joust");
+        var doc = ProofMain.JSON.readTree(DESC);
+        ((com.fasterxml.jackson.databind.node.ObjectNode) doc.path("x-joust")).putObject("onchain")
+                .put("backend", "aiken").put("scriptHash", HASH);
+        Files.writeString(meta.resolve("demo.Counter.json"), doc.toString());
+        assertThrows(IllegalArgumentException.class, () -> Candidate.read(root,"Counter","demo",false));
+        Path record = Files.createDirectory(meta.resolve("onchain")).resolve("demo.Counter.json");
+        String valid = """
+                {"backend":"aiken","compiler":{"version":"v1.1.23"},"scriptHash":"%s"}
+                """.formatted(HASH);
+        Files.writeString(record, valid);
+        var identity = Candidate.read(root,"Counter","demo",false).identity();
+        assertEquals("aiken", identity.get("backend"));
+        assertEquals("v1.1.23", identity.get("compiler"));
+        for (var bad : List.of(valid.replace(HASH,"wrong"),valid.replace("aiken","julc"),valid.replace("v1.1.23",""))) {
+            Files.writeString(record, bad);
+            assertThrows(IllegalArgumentException.class, () -> Candidate.read(root,"Counter","demo",false));
+        }
+    }
+
     @Test @Tag("z3") void highCannotSucceedOnSourceAlone(@TempDir Path root) throws Exception {
         stage(root);
         Path out = root.resolve("out");
