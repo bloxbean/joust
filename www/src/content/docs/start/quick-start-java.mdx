@@ -33,6 +33,14 @@ entry on the [releases page](https://github.com/bloxbean/joust/releases) whose t
 
 ## Create, build and run
 
+{/* unreleased: native .jsc default and --onchain */}
+<Aside type="note" title="In the next release">
+On `main` the native `joust new my-counter` defaults to `.jsc` with JuLC. The latest
+[release](https://github.com/bloxbean/joust/releases) defaults to Java for Gradle.
+The explicit language options below work on both. The next release also adds
+[`--onchain aiken`](/apps/gradle-builds/#the-aiken-backend) for `.jsc` projects.
+</Aside>
+
 <Steps>
 
 1. **Create the project.**
@@ -57,15 +65,15 @@ entry on the [releases page](https://github.com/bloxbean/joust/releases) whose t
    </Tabs>
 
    ```text
-   Created /path/to/my-counter (Gradle, java, JOUST <version>)
+   Created /path/to/my-counter (Gradle, jsc, JOUST <version>)
 
      cd my-counter
      ./gradlew build     # the validator, the client, the description; and the tests
      ./gradlew run       # the counter on Yaci DevKit: yaci-devkit up --enable-yaci-store
    ```
 
-   With `-l jsc` it says `(Gradle, jsc, JOUST <version>)`, and adds a note that `.jsc` is a language preview. The
-   directory must be new or empty. It holds a `Counter` contract, its tests, a small app that runs it on DevKit,
+   The `.jsc` project also prints a language preview notice. With `-l java` the first line says
+   `(Gradle, java, JOUST <version>)`. The directory must be new or empty. It holds a `Counter` contract, its tests, a small app that runs it on DevKit,
    and the Gradle wrapper ([what it wrote](#what-joust-new-wrote)).
 
 2. **Check the JOUST version.** It is the version on the plugin line of `build.gradle`:

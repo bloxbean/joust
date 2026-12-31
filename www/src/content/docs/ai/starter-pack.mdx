@@ -38,10 +38,10 @@ machine ingestion. For people, start at [How JOUST works](/start/how-it-works/).
   the pinned Aiken compiler; the client, the description and the transactions do not change. Java contracts always
   build with JuLC. See 2.3.
 
-{/* unreleased: Aiken backend, joust scenario, explore, visualize, abi diff --upgrade, test --coverage */}
+{/* unreleased: Aiken backend, joust scenario, explore, visualize, abi diff --upgrade, test --coverage, verification, native defaults */}
 <Aside type="note" title="In the next release">
-The Aiken backend, and the commands `joust scenario`, `joust explore`, `joust visualize`, `joust abi diff --upgrade`
-and `joust test --coverage`, are on `main` and come with the next JOUST release; the newest
+The Aiken backend and the commands `joust scenario`, `joust explore`, `joust visualize`, `joust abi diff --upgrade`,
+`joust test --coverage` and `joust verify` are on `main` and come with the next JOUST release; the newest
 [release](https://github.com/bloxbean/joust/releases) does not have them yet.
 </Aside>
 
@@ -163,6 +163,9 @@ Build outputs for `com.example.Counter`:
 changed ABI manifest. Processor options (`options.compilerArgs += [...]`): `-Ajulc.blueprint=false` is required for
 contracts with `@Votes` or `@Propose` handlers.
 
+From the next release `joust new my-app` defaults to `.jsc` on Gradle too.
+Use `joust new my-app --onchain aiken` to create a Gradle project with the Aiken backend.
+
 ### 2.3 The Aiken backend (`.jsc` only, a preview, in the next release)
 
 - Turn it on per project: `npm create joust@latest my-app -- --onchain aiken`, or `"onchain": "aiken"` in
@@ -175,6 +178,13 @@ contracts with `@Votes` or `@Propose` handlers.
 - Limits: a construct the backend does not support yet, or an Aiken script over the 15,000-byte reference-script limit,
   is `JSC1400` (build with JuLC instead). The npm playground refuses an Aiken project (the Gradle playground runs it); pages and `joust dev` serve it. Java contracts always
   build with JuLC. Script sizes differ by contract: do not assume Aiken is smaller.
+
+### 2.4 Source verification (preview in the next release)
+
+[Source verification](/apps/verification/) requires JDK 25 and Z3. For npm projects add
+`@julclang/joust-proof` at the exact version of `@julclang/joust` and run `npx joust verify`.
+In Gradle run `./gradlew joustVerify`. Check the report for assumptions, excluded routes and counterexamples.
+`MODEL-VALID` applies to the source model. Compiled validator proofs are unavailable.
 
 ## 3. .jsc contracts (the default language)
 
@@ -236,6 +246,7 @@ Full reference: [.jsc reference](/languages/jsc-reference/); functions: [.jsc st
 |---|---|
 | Options | `contract Name(maxDatumBytes = 192)`: `minAda`, `maxDatumBytes` (default 512), `maxValidityMs` (default 3600000), `assetSlots`, and the flag `stakeSelf` |
 | Types | `Int` (unbounded), `Bool`, `Bytes`, `Key` (28-byte key hash), `Hash` (28-byte script hash or policy id), `List<T>`, `Option<T>`, `Map<K, V>` (inline, canonical key order), `BigMap<K, Int \| Bytes>` (a Merkle map: a state field only), `Value`, `Address`, `Credential`, `type R = { a: Int }`, `enum E { A, B { x: Int } }` |
+| Proof declarations (next release) | `verify invariant name` selects an executable invariant. `verify invariant name = expr` and `verify action increment { ensures grows = next.count > old.count }` are proof-only |
 | Members | `state { owner: Key, goal: Int }`, `params { ... }`, `init(...)`, `action name(...) mods { ... }`, `destroy name(...) mods { ... }`, `view name(...): T = expr`, `fn name(...): T = expr`, `event Paid { to: Key, amount: Int }`, `invariant name = expr` |
 | Owned objects | `owned Account { owner: Key, saved: Int }`, `owned init Account.open(bank: shared) payable { ... }`, `owned action Account.m(...) mods { ... }`, `owned destroy Account.close() only owner { ... }`; keyed: `owned T keyed by f { ... }` |
 | Modifiers | `payable`, `only <field>`, `after <field>`, `before <field>`, `open`, `batched`, `batched only`, `quorum <keys> <threshold>`, `authorized <credential>`, `receives [T]`, `admits T`, `retire`, `migrates to <field>` |
@@ -691,6 +702,9 @@ All in `org.julclang.state.api`.
 | Annotation | Target | Elements | Meaning |
 |---|---|---|---|
 | `@StateContract` | class | see 5.5 | marks the contract |
+| `@VerifyInvariant` | method | | also check an existing `@Invariant` with Z3 (next release) |
+| `@ProofInvariant` | method | | proof-only predicate over one state (next release) |
+| `@Ensures` | method | `String action` | proof-only postcondition over the old state, ordered arguments and new state (next release) |
 | `@Init` | method | | creates an instance (exactly one per contract) |
 | `@Action` | method | | a state transition |
 | `@Destroy` | method | | ends the instance, burns its token, pays everything out |

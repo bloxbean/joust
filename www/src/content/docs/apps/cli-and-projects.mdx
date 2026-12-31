@@ -31,10 +31,10 @@ independent security review of how `.jsc` compiles to the validator is pending. 
 | | `@julclang/joust` (npm) | The native `joust` |
 |---|---|---|
 | Install | nothing to install: `npm create joust` adds it to the project; run it as `npx joust` or through `npm run` | `brew install bloxbean/tap/joust`, or a release archive ([Install JOUST](/start/install/)); macOS arm64, Linux x86_64 and arm64 |
-| Runs on | Node 22 or newer; no JDK, no Gradle | nothing: it is a single binary |
+| Runs on | Node 22 or newer. Only source verification needs JDK 25 and Z3 | nothing: it is a single binary |
 | Creates projects | no: `joust new` prints the `npm create joust` command to run | yes: `joust new` writes a Gradle project, or (with `-t node` or `-t web`) an npm project |
 | In an npm project | runs every command itself | hands every command but `new`, `version` and `help` to the project's own `@julclang/joust` |
-| In a Gradle project | refuses, except `playground`, `visualize` and `scenario` | `build`, `test` and `run` run `./gradlew build`, `test` and `run`; `playground`, `visualize` and `scenario` run its own copy of `@julclang/joust` over the build |
+| In a Gradle project | refuses, except `playground`, `visualize` and `scenario` | `build`, `test` and `run` run `./gradlew build`, `test` and `run`. From the next release `verify` runs `./gradlew joustVerify`. For `playground`, `visualize` and `scenario` the native CLI runs its own copy of `@julclang/joust` over the build |
 
 So in an npm project `joust build` does the same, whichever binary `PATH` finds: the project chooses the
 implementation, never a global copy. Keep the native `joust` global and `@julclang/joust` per project. Do not install
@@ -68,9 +68,10 @@ Options go after `--` with `npm create`; `npx create-joust my-app --lang java` t
 {/* unreleased: the Aiken backend and the new CLI commands (scenario, explore, visualize, abi diff --upgrade, test --coverage) */}
 <Aside type="note" title="In the next release">
 `--onchain aiken` (and `"onchain"` in `joust.config.json`), `joust scenario`, `joust explore`, `joust visualize`,
-`joust abi diff --upgrade` and `joust test --coverage` are on `main` and come with the next JOUST release; the newest
+`joust abi diff --upgrade`, `joust test --coverage` and [`joust verify`](/apps/verification/) are on `main` and come with the next JOUST release; the newest
 [release](https://github.com/bloxbean/joust/releases) does not have them yet. With it, `--onchain` is refused as an
 unknown option, and an `"onchain"` line in `joust.config.json` is ignored.
+On `main` the native `joust new` also accepts `--onchain` and defaults to `.jsc` even for Gradle projects.
 </Aside>
 
 The project, with the `node` template (the `web` template has `page/` and `vite.config.js` instead of `index.js`):
@@ -140,6 +141,7 @@ Use `npx joust ...` for anything else, such as `npx joust playground` or `npx jo
 
 | Command | What it does |
 |---|---|
+| `joust verify` or `joust build --verify` | [Check declared source properties](/apps/verification/) with JDK 25, Z3 and `@julclang/joust-proof` (next release) |
 | `joust build [--accept-abi[=<Contract>@<committed>..<new>]] [--accept-lock] [--traces]` | compiles `contracts/` into `build/joust/` ([below](#joust-build)) |
 | `joust test [--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>] [-- <node --test args>]` | builds, then runs `test/*.test.js` offline ([below](#joust-test)) |
 | `joust fmt [--check] [<file or dir>...]` | formats the `.jsc` files (`contracts/` by default) in place; `--check` lists the ones that are not |
@@ -388,7 +390,8 @@ joust new my-app -l java    # the contract in Java, at src/main/java/app/Counter
 | Option | Values |
 |---|---|
 | `-t`, `--template` | `gradle` (the default): a Gradle project. `node`, `web`: the npm projects [above](#an-npm-project) |
-| `-l`, `--lang` | `jsc` or `java`. Always give it: the default depends on the template, and may change |
+| `-l`, `--lang` | `jsc` or `java`. Use `-l jsc` for Gradle across releases. From the next release `jsc` is the default for every template |
+| `--onchain` | Next release. `julc` (default) or `aiken` (`.jsc` only). `joust new my-app --onchain aiken` configures the [Gradle build](/apps/gradle-builds/#the-aiken-backend) |
 | `-p`, `--package` | the Java package of a Gradle project (default `app`) |
 
 <FileTree>
@@ -418,6 +421,7 @@ The Java code (`CounterMain`, `CounterTest`) is the same for both languages: a `
 | Command | Runs |
 |---|---|
 | `joust build` | `./gradlew build`: the validator, the client, the description, and the tests |
+| `joust verify`, `joust build --verify` | `./gradlew joustVerify`, `./gradlew build joustVerify` (next release) |
 | `joust test` | `./gradlew test` |
 | `joust run` | `./gradlew run`: the counter on Yaci DevKit |
 | `joust playground`, `joust visualize`, `joust scenario` | the `@julclang/joust` of this `joust`'s own version, installed once into `~/.joust/playground/<version>` (needs Node 22), over `./gradlew build joustHostSpec` |

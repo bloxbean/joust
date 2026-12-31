@@ -69,6 +69,7 @@ export const SIDEBAR = [
     items: [
       { label: 'Projects and the joust CLI', slug: 'apps/cli-and-projects' },
       { label: 'Testing', slug: 'contracts/testing' },
+      { label: 'Verifying a contract', slug: 'apps/verification' },
       { label: 'The playground', slug: 'apps/playground' },
       { label: 'On-chain backends: JuLC and Aiken', slug: 'languages/aiken-backend', badge: { text: 'Preview', variant: 'caution' } },
       { label: 'Networks and chain providers', slug: 'apps/networks-and-providers' },

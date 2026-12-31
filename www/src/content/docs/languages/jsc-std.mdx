@@ -138,14 +138,6 @@ structural equality of `==`.
 | `withoutLovelace` | `withoutLovelace(Value): Value` | any value; its native assets | yes | `ValueAdapter.withoutLovelace` (direct) |
 | `scale` | `scale(Int, Value): Value` | every product within the 128-bit range, else a failure (the ledger's scaleValue); 0 gives the empty value | no | `ValueAdapter.scale` (adapter) |
 
-{/* unreleased: the withoutLovelace fix */}
-<Aside type="note" title="In the next release">
-A fix to `withoutLovelace` is on `main` and comes with the next JOUST release. In the newest
-[release](https://github.com/bloxbean/joust/releases), the JVM and the `.jsc` interpreters drop the whole empty
-policy, so a value holding a token with a non-empty name under the empty policy loses that token off chain, while the
-validator keeps it. On `main` they remove only the lovelace entry, as the validator does.
-</Aside>
-
 ### `std/address`
 
 | Function | Signature | Domain | A time value as an argument | Target (policy) |
@@ -171,6 +163,14 @@ validator keeps it. On `main` they remove only the lovelace entry, as the valida
 | `windowEnd` | `windowEnd(): Int` | validTo: the window's end, to store | yes | none (generated) |
 
 {/* std:end */}
+
+{/* unreleased: the withoutLovelace fix */}
+<Aside type="note" title="In the next release">
+A fix to `withoutLovelace` is on `main` and comes with the next JOUST release. In the newest
+[release](https://github.com/bloxbean/joust/releases), the JVM and the `.jsc` interpreters drop the whole empty
+policy, so a value holding a token with a non-empty name under the empty policy loses that token off chain, while the
+validator keeps it. On `main` they remove only the lovelace entry, as the validator does.
+</Aside>
 
 ## Under the Aiken backend
 

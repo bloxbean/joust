@@ -49,6 +49,7 @@ revision resolved every finding. The resolution is recorded in the ADR itself.
 | [0022](#adr-0022-a-dev-host-for-ides) | A dev host: the project's own JOUST, driven by an IDE over stdio | Proposed (r8); protocol 1 and both hosts implemented (#145–#176) | [The dev host](/apps/dev-host/) |
 | [0023](#adr-0023-the-dev-host-serves-params-contracts-and-governor-calls) | The dev host serves `@Params` contracts and `@AuthorizedBy` calls (ADR-0022 Q7) | Proposed (r22); design only | – |
 | [0024](#adr-0024-a-dev-playground) | A dev playground: one generated UI over the dev host, offline and on DevKit | Accepted (r3); M1–M4 implemented (#174, #178, #179, #180) | [The playground](/apps/playground/) |
+| [0025](#adr-0025-native-formal-verification-for-joust-contracts) | Native formal verification for JOUST contracts | Proposed (r2), source preview on `main` | [Verifying a contract](/apps/verification/) |
 | [0026](#adr-0026-an-optional-aiken-on-chain-backend-for-jsc) | An optional Aiken on-chain backend for `.jsc` contracts | Proposed (r37); M1–M4 implemented on `main`, in the next release | [On-chain backends](/languages/aiken-backend/) |
 
 ## The base
@@ -425,6 +426,17 @@ it, as a wallet's page would. A session can be saved as a scenario and replayed 
 the transitions view and coverage report show which of a contract's transitions a session or a test suite reached.
 
 Covered in: [The playground](/apps/playground/), [the joust CLI](/reference/joust-cli/#scenario-tests).
+
+### ADR-0025: Native formal verification for JOUST contracts
+
+[`0025-native-formal-verification.md`](https://github.com/bloxbean/joust/blob/main/docs/adr/0025-native-formal-verification.md)
+· Proposed (r2), source preview implemented for the next release
+
+JOUST checks declared `.jsc` and Java properties with Z3 and replays concrete counterexamples.
+Each run records its assumptions, checks and exclusions. The preview covers source models.
+The separate question of whether the compiled validator implements the same rules remains open.
+
+Covered in [Verifying a contract](/apps/verification/).
 
 ### ADR-0026: An optional Aiken on-chain backend for .jsc
 

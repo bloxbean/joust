@@ -1,0 +1,103 @@
+---
+title: Verifying a contract
+description: Check a Counter property with Z3, reproduce a counterexample and review the assumptions in a source verification report.
+---
+
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+
+Does every successful call to `increment` increase the count? A test can try `by = 1`.
+Source verification asks Z3 to find **any** input and starting state that let the call succeed
+without increasing the count.
+
+{/* unreleased: source verification */}
+<Aside type="note" title="In the next release">
+This preview is on `main`. The latest [release](https://github.com/bloxbean/joust/releases)
+does not include it yet. Older npm CLIs can ignore `--verify` on a build.
+Use `joust verify` and check the report from that run.
+</Aside>
+
+## Add a property
+
+Start with the `Counter` from [Quick start](/start/quick-start/). Put this block inside
+`contract Counter` in `contracts/app/Counter.jsc`, just before the final `}`.
+For a Gradle project use `src/main/jsc/app/Counter.jsc`.
+
+```jsc
+verify action increment {
+  ensures grows = next.count > old.count
+}
+```
+
+`grows` is a **postcondition**, a claim about the result of a successful call. An ordinary build checks
+its syntax and types. Only verification checks whether the claim holds. Adding this declaration leaves
+the on-chain checks unchanged.
+
+You can also [check an invariant](/languages/jsc-reference/#source-verification-preview) on creation and
+on each supported action that produces a successor state. For Java, use
+[`@Ensures`, `@VerifyInvariant` and `@ProofInvariant`](/reference/annotations/#proof-declarations).
+
+## Run the check
+
+Both paths need JDK 25 and the Z3 solver on `PATH` for verification. Check with `java -version`
+and `z3 --version`. Regular npm builds still work without either tool.
+
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+With the project's dependencies installed, add the optional runner at the exact version of the local CLI.
+Run from the project root.
+
+```sh
+version=$(node -p "require('./node_modules/@julclang/joust/package.json').version")
+npm install --save-dev --save-exact "@julclang/joust-proof@$version"
+npx joust verify
+```
+
+`npx joust build --verify` runs the same check. The CLI checks that the runner matches its build.
+
+</TabItem>
+<TabItem label="Gradle">
+
+The plugin resolves the matching runner. From the project root run
+
+```sh
+./gradlew joustVerify
+```
+
+The native `joust verify` runs that task. `joust build --verify` runs both `build` and `joustVerify`.
+
+</TabItem>
+</Tabs>
+
+Both paths compile first. Review ABI or library lock changes in a separate build.
+Keep the project's usual [JuLC or Aiken backend](/languages/aiken-backend/). The same `.jsc`
+property is checked on either path. `--backend z3` selects the solver.
+
+## Read the result
+
+Look for `MODEL-VALID` beside `app.Counter/action/increment/grows`. The guard `by > 0`
+and the update `count + by` rule out a successful call that leaves the count unchanged or smaller.
+
+In a local copy, change the guard to `by >= 0` and run verification again. Expect a nonzero exit
+and `REFUTED`. The counterexample uses `by = 0`. The guard now accepts it and the count stays the same.
+Restore `by > 0` and rerun the check.
+
+Read the new report directory printed by the command, normally under `build/joust/verification/`.
+Review the assumptions, the checks that ran, the excluded routes and any replayed counterexample.
+An unsupported property, an empty selection or an inconclusive check also fails the command.
+
+**What a pass means.** The property holds for the modelled direct calls under the reported assumptions.
+The model can include starting states that the application never reaches. A pass gives no guarantee about
+the compiled validator, transaction acceptance or execution budgets. `--assurance high` asks for a proof
+about the compiled validator and always fails in this preview. Keep running your [tests](/contracts/testing/).
+
+## Keep track of coverage in CI
+
+For a focused run use `--property app.Counter/action/increment/grows`. Filtered runs are marked partial.
+For a full check, review `inventory.json` from an unfiltered passing run. Copy it outside the build directory,
+commit it and pass its path to [`--expected`](/reference/joust-cli/#source-verification-preview) on subsequent
+runs with the same selection. JOUST solves the properties again and compares the evidence. A change of
+compiler backend also changes the inventory.
+
+The [verification guide in the repository](https://github.com/bloxbean/joust/blob/main/docs/reference/verification.md)
+covers the supported expressions, solver settings, time and payment claims, and replay limits.

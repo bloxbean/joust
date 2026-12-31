@@ -106,6 +106,7 @@ The plugin does what the hand-written `build.gradle` [below](#the-build-files-by
 | `generateJsc`, when `src/main/jsc` exists: `.jsc` contracts lowered to Java (into `build/generated/sources/jsc/java/main`) before compiling | the build |
 | with it, the [ABI manifest](/languages/jsc-reference/#the-abi-manifest) tasks: `checkJscAbi` (part of `check`), `acceptJscAbi` (writes the manifests, to review and commit; `--contract C --committed-sha256 h1 --sha256 h2` accepts one reviewed change) and `jscAbiDiff --contract C` (prints the committed manifest and the one the build computes now, with their SHA-256) | the build |
 | with it, `acceptJoustLock` (writes `joust.lock`, the hashes of the libraries the build uses) and `remapJscDiagnostics` (javac's errors on the generated Java, reported again at their `.jsc` positions) | the build |
+| `joustVerify` (next release) checks [source properties](/apps/verification/) with Z3, using the plugin's matching `julc-state-proof` runner | `build/joust/verification/` |
 | `joustHostSpec`: what `joust playground` and editor plugins run to start [the dev host](/apps/dev-host/) | `build/joust/host-spec.json` |
 | Under `onchain = 'aiken'`, the `.jsc` contracts' validators built by the pinned Aiken compiler instead of JuLC ([below](#the-aiken-backend)) | `generateJsc` and the annotation processor |
 
@@ -141,6 +142,10 @@ yourself: `tasks.named('compileJava') { options.compilerArgs += ['-Ajoust.traces
 </Aside>
 
 ### The Aiken backend
+
+From the next release, `joust new my-counter` defaults to `.jsc` with JuLC.
+Use `joust new my-counter --onchain aiken` to generate the Aiken configuration below.
+`-l java` requires JuLC.
 
 `onchain = 'aiken'` (or `./gradlew build -Pjoust.onchain=aiken`) builds every `.jsc` contract's validator with
 [Aiken](https://aiken-lang.org) instead of JuLC: `generateJsc` also writes the contracts' Aiken modules (under

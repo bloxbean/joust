@@ -85,6 +85,7 @@ is kept for audit. Java contracts always build with JuLC. See [For Aiken develop
 |---|---|
 | `julc-state-api` | What contracts use: the annotations, `Ctx`, `Payout`/`Payouts`, `Require`, `Clock`, `SortedMaps`, `MerkleMaps`, `Funds`, `Send`. JuLC-compilable and JVM-runnable: its sources are shipped to JuLC as library sources |
 | `julc-state-dsl` | The `.jsc` lexer, parser, checker and lowering (to Java, and to Aiken modules for the Aiken backend) |
+| `julc-state-proof` | Optional [source verification](/apps/verification/) with Z3 and counterexample replay (next release) |
 | `julc-state-processor` | The annotation processor: `ContractReader` (shape rules), the State IR, the generators, `SubsetLint` |
 | `julc-state-toolchain` | The build without Gradle (javac, the processor and JuLC in one process), compiled to the toolchain engine |
 | `julc-state-runtime` | The off-chain runtime the generated clients drive: locate, run, build, check, submit, confirm, retry. Compiled to the runtime engine for Node and pages |

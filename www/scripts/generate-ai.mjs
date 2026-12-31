@@ -143,6 +143,7 @@ export async function generateAi({ outDir, logger = console }) {
     '- **The validator** is compiled by JuLC (Java to UPLC), the default. The **Aiken backend** (a preview, in the next release, .jsc only) writes the validator as an Aiken project, kept in `.joust/aiken/`, and compiles it with the pinned Aiken compiler; the client and the transactions do not change: `npm create joust@latest my-app -- --onchain aiken`, `"onchain": "aiken"` in joust.config.json, or Gradle `joust { onchain = \'aiken\' }`. Java contracts always build with JuLC.',
     '- **.jsc rules:** values are immutable (`const`, no reassignment); `Int` is unbounded; `==` compares by value; rules are `require(cond, "message")`; payouts are `pay(to, amount)`; modifiers `only <field>`, `after <field>`, `before <field>`, `payable`, `open`; an action that can pay needs `only <field>` or `open`; compare times only with `after(t)`/`before(t)`, at the top of a `require`; `<Contract>.abi.json` is committed beside the .jsc file.',
     '- **Java rules:** contract code is the **JuLC subset of Java**: records and sealed interfaces, `BigInteger` (never int/long), immutable locals, `Require.that(cond, "msg")`, `ByteStringLib.equals` for byte arrays (never `==` or `.equals`), no generic records, no exceptions. Java projects use JDK 25 and Gradle: the native `joust new my-app -l java` (or `-l jsc`) writes a build with the Gradle plugin `org.julclang.joust`; the generated `<Name>Client` runs on cardano-client-lib (`CounterClient.deploy(runtime, account)`).',
+    '- **Source verification** (preview in the next release) uses `joust verify` with JDK 25 and Z3. npm needs `@julclang/joust-proof` matching `@julclang/joust`. Gradle provides `./gradlew joustVerify`. A pass covers declared source properties under the reported assumptions. It gives no guarantee about compiled validators.',
     '- State lives in one UTxO per instance (inline datum + a one-shot thread token). Larger state: BigMaps (`BigMap<K, V>` in .jsc, `MerkleMap` in Java: an off-chain trie whose proofs are checked on chain), owned objects (one UTxO each), keyed objects (one per key), batched intents.',
     '- Status: experimental and pre-release, not for production. Releases: https://github.com/bloxbean/joust/releases (never guess a version: `npm view @julclang/joust version`). The npm packages are on npmjs.org; the Maven modules and the Gradle plugin are in the BloxBean release repository (https://repo.bloxbean.org/maven/releases), recent releases on Maven Central too.',
     '',
@@ -179,14 +180,14 @@ export async function generateAi({ outDir, logger = console }) {
     examples: await examples(),
     packages: {
       // npm (npmjs.org): create-joust writes a project; @julclang/joust is the npm joust CLI and toolchain;
-      // @julclang/joust-aiken is the Aiken backend (next release).
-      npm: ['create-joust', '@julclang/joust', '@julclang/joust-runtime', '@julclang/state-client', '@julclang/joust-aiken'],
+      // @julclang/joust-aiken is the Aiken backend and @julclang/joust-proof supplies the optional verification runner (next release).
+      npm: ['create-joust', '@julclang/joust', '@julclang/joust-runtime', '@julclang/state-client', '@julclang/joust-aiken', '@julclang/joust-proof'],
       // Maven (the BloxBean release repository; recent releases on Maven Central too): the published modules
-      // (build.gradle's publishedModules; julc-state-aiken from the next release). The Gradle plugin adds them.
+      // (build.gradle's publishedModules; julc-state-aiken and julc-state-proof from the next release). The Gradle plugin adds them.
       maven: ['org.julclang:julc-state-api', 'org.julclang:julc-state-processor', 'org.julclang:julc-state-runtime',
         'org.julclang:julc-state-testkit', 'org.julclang:julc-state-verifier', 'org.julclang:julc-state-dsl',
         'org.julclang:julc-state-serve', 'org.julclang:julc-state-host', 'org.julclang:julc-state-server',
-        'org.julclang:julc-state-aiken'],
+        'org.julclang:julc-state-aiken', 'org.julclang:julc-state-proof'],
       gradlePlugin: 'org.julclang.joust',
     },
     // npm: the project's own joust (npx joust, npm test). native: the joust from Homebrew (bloxbean/tap/joust) or a

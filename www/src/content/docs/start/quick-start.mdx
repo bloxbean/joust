@@ -354,7 +354,7 @@ Three options of `npm create joust` change what it writes (after `--`, as `npm c
 |---|---|---|
 | `--template` | `node` (the default): `index.js`; `web`: a browser page instead ([below](#a-browser-page)) | `-t node`, `-t web` |
 | `--lang` | `jsc` (the default) or `java`: the same counter in Java, `contracts/app/Counter.java` | `-l jsc`, `-l java` |
-| `--onchain` | `julc` (the default): JuLC compiles the validator; `aiken`: the validator is generated in Aiken, for `.jsc` contracts only | not yet: use `npm create joust` |
+| `--onchain` | `julc` (the default): JuLC compiles the validator; `aiken`: the validator is generated in Aiken, for `.jsc` contracts only | `-t node --onchain aiken` or `-t web --onchain aiken` (next release) |
 
 ```sh
 npm create joust@latest my-app -- --lang java      # the contract in Java, built in Node: still no JDK

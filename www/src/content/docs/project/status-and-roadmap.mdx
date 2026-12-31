@@ -28,16 +28,18 @@ still change.
 | `.jsc` | The default language of new projects, and a **preview**: compiled hashes may still change, and an independent security review of how `.jsc` compiles to the validator is pending |
 | Java contracts | Supported, on both paths |
 | The Aiken backend (`.jsc` contracts compiled by Aiken) | **Preview**, in the next release |
+| [Source verification](/apps/verification/) for `.jsc` and Java | Preview on `main`. `joust verify` checks declared properties with Z3. Compiled validator proofs remain open |
 | The playground and the dev host | Experimental |
 | `joust scenario`, `joust explore`, `joust visualize`, `joust abi diff --upgrade`, `joust test --coverage` | On `main`, in the next release |
 | The `.jsc` language server and the VS Code extension | Pre-release |
 | The native `joust` | macOS arm64, Linux x86_64 and arm64 |
 | The optimistic L2 rollup | A spike, not a product |
 
-{/* unreleased: aiken backend, joust-aiken, scenario/explore/visualize/coverage tools */}
+{/* unreleased: aiken backend, joust-aiken, scenario/explore/visualize/coverage tools, source verification, native defaults */}
 <Aside type="note" title="In the next release">
-The Aiken backend (with `@julclang/joust-aiken`), the scenario, coverage, explore and visualize tools, and the smaller
-JuLC scripts are on `main` and come with the next JOUST release; the newest
+The native `joust new` now defaults to `.jsc` on `main`, including for Gradle.
+The Aiken backend, source verification and the scenario, coverage, explore and visualisation tools
+come with the next JOUST release. The newest
 [release](https://github.com/bloxbean/joust/releases) does not have them yet. The next release also brings a JuLC
 whose scripts are smaller, so every JuLC script hash, and with it every contract's address and policy, moves:
 instances deployed with an earlier release stay at their old addresses.
@@ -56,7 +58,8 @@ release brings the JuLC and cardano-client-lib versions it was built with (`grad
 | GitHub releases | The native `joust` (macOS arm64, Linux x86_64 and arm64) with SHA-256 sums and provenance; the Homebrew formula `bloxbean/tap/joust` follows it. Releases that include the editor assets list the VS Code extension (`vscode-joust-<ext>.vsix`) and the tree-sitter grammar (`tree-sitter-jsc-<version>.tar.gz`) among their assets ([Editors](/languages/editors/)) |
 | Visual Studio Marketplace | The listing is `julc.vscode-joust`: a release that includes the extension publishes the same attested `.vsix` there ([Editors](/languages/editors/)) |
 
-Features on `main` come with the next release.
+The next release adds the optional `@julclang/joust-proof` package for npm verification and
+`julc-state-proof` for Gradle. Both need JDK 25 and a local Z3 installation.
 
 ## What works today
 

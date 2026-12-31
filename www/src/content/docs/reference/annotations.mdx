@@ -13,14 +13,14 @@ the rules quoted below come from the processor's
 [`ContractReader`](https://github.com/bloxbean/joust/blob/main/julc-state-processor/src/main/java/org/julclang/state/processor/ContractReader.java),
 which reports each one as a compile error.
 
-All annotations have `CLASS` retention: they exist for the annotation processor and are not read at run time.
+The [proof declarations](#proof-declarations) have `SOURCE` retention. The other annotations use `CLASS` retention.
 
 <Aside type="note" title="Writing .jsc?">
 This is the Java reference, part of JOUST for Java. A `.jsc` contract has no annotations: it is lowered to a Java
 contract carrying these annotations, so the rules below apply to it too, and the checker reports them at the `.jsc`
-position. The `.jsc` column below gives the spelling of each annotation, taken from the contracts in
-[`examples/dsl`](https://github.com/bloxbean/joust/tree/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl);
-the [.jsc reference](/languages/jsc-reference/) has the full grammar.
+position. The `.jsc` column shows the corresponding syntax. See
+[`examples/dsl`](https://github.com/bloxbean/joust/tree/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl)
+for executable examples and the [.jsc reference](/languages/jsc-reference/) for the full grammar.
 </Aside>
 
 ## At a glance
@@ -57,6 +57,9 @@ the [.jsc reference](/languages/jsc-reference/) has the full grammar.
 | [`@MigrateTo`](#migrateto) | method | `value` | Upgrades | `migrates to successor`, on a `destroy` |
 | [`@Migrate`](#migrate) | method | `from` | Upgrades | `init migrate from params.previous(old: CounterV1.State)` |
 | [`@Invariant`](#invariant) | method | none | Invariants | `invariant reachable = expr`; for an owned type `invariant Hero.heroLevel = expr` |
+| [`@VerifyInvariant`](#proof-declarations) | method | none | Source verification | `verify invariant name` |
+| [`@ProofInvariant`](#proof-declarations) | method | none | Source verification | `verify invariant name = expr` |
+| [`@Ensures`](#proof-declarations) | method | `action` | Source verification | `verify action name { ensures property = expr }` |
 
 <Aside>
 Events are not an annotation. A method emits them by returning a result record with an `events` component
@@ -810,6 +813,35 @@ public static boolean reachable(State s) {
 In `.jsc`: `invariant reachable = quorum > 0 && quorum <= council.length` (`examples/dsl/.../Treasury.jsc`); an owned type's invariant names the type, `invariant Hero.heroLevel = level > 0` (`examples/dsl/.../Guild.jsc`).
 
 Guide: [Params, invariants and events](/contracts/params-invariants-events/).
+
+### Proof declarations
+
+{/* unreleased: source verification */}
+<Aside type="note" title="In the next release">
+These three annotations are on `main` for the [source verification preview](/apps/verification/).
+They are absent from the latest [release](https://github.com/bloxbean/joust/releases).
+</Aside>
+
+Add `@VerifyInvariant` to an existing `@Invariant` method to check its executable predicate.
+Use `@ProofInvariant` for a separate predicate over a state. A postcondition takes the old state,
+the action arguments in declaration order and the new state. Its `@Ensures` annotation names the action.
+
+```java
+@ProofInvariant
+static boolean nonNegative(State state) {
+    return state.count().signum() >= 0;
+}
+
+@Ensures(action = "increment")
+static boolean exactDelta(State old, BigInteger by, State next) {
+    return next.count().equals(old.count().add(by));
+}
+```
+
+These two proof-only methods must be static and return a single pure boolean expression.
+Executable code cannot call them. See the
+[Java Counter](https://github.com/bloxbean/joust/blob/main/examples/counter/src/main/java/org/julclang/state/examples/counter/Counter.java)
+and [how to run the verifier](/apps/verification/#run-the-check).
 
 ## Next steps
 

@@ -68,7 +68,9 @@ Three readers, and the advanced reader each of them becomes:
   </Aside>
   ```
 
-  Not in the newest release: the Aiken backend (`--onchain aiken`, `onchain = 'aiken'`, `@julclang/joust-aiken`);
+  Not in the newest release: native `joust new` defaulting to `.jsc` on Gradle, source verification
+  (`joust verify`, `build --verify`, `joustVerify` and `@julclang/joust-proof` require JDK 25 and Z3),
+  the Aiken backend (`--onchain aiken`, `onchain = 'aiken'`, `@julclang/joust-aiken`);
   `joust scenario`, `joust explore`, `joust visualize`, `joust abi diff --upgrade`, `joust test --coverage`, the
   playground's transitions and coverage view and `TransitionCoverage`; the smaller JuLC scripts (sizes measured on
   `main`); the `withoutLovelace` fix; the Gradle plugin's `-Pjoust.traces`; Gradle's `joust visualize` and
@@ -96,7 +98,8 @@ Three readers, and the advanced reader each of them becomes:
   `version '1.2.3'`, `org.julclang:julc-state-api:1.2.3`), and prints how many markers it honoured.
 - **Getting started goes through npm:** pages tell a new reader to run `npm create joust@latest my-app` (Node 22).
   Java readers use the native `joust new` (Homebrew or a release's archives); give it `-l jsc` for a `.jsc` Gradle
-  project. Then the reader checks the project's JOUST version against the releases page.
+  project across releases. On main the native CLI also defaults to `.jsc` and accepts `--onchain julc|aiken`.
+  Then the reader checks the project's JOUST version against the releases page.
   A JOUST checkout (`git clone`) is for running the examples or building unreleased code, never the first step.
 - **Java path:** JDK 25 and Gradle. JOUST's releases (pre-releases so far) are in the BloxBean release repository,
   `https://repo.bloxbean.org/maven/releases`, with the JuLC they need (recent releases are on Maven Central too). `joust new`

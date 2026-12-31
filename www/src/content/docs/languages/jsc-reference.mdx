@@ -57,6 +57,8 @@ member    = "state" "{" { field [","] } "}"          (exactly once)
           | "params" "{" { field [","] } "}"          (at most once)
           | "event" Name [ "{" { field [","] } "}" ]
           | "invariant" [ Name "." ] Ident ( "=" expr | block )                    (Name.: an owned type's invariant)
+          | "verify" "invariant" Ident [ "=" expr ]
+          | "verify" "action" Ident "{" "ensures" Ident "=" expr { "ensures" Ident "=" expr } "}"
           | "init" params [ "payable" ] block
           | ( "action" | "destroy" ) Ident params { modifier } block
           | "view" Ident params ":" typeRef ( "=" expr | block )
@@ -336,6 +338,33 @@ The adopting version imports a previous version that declares a migrating destro
 
 **Invariants** are checked by the validator on every state it accepts as an output (a creation and every action; a
 destroy has none), and by the runtime before it submits. A state that breaks one can only be destroyed.
+
+### Source verification preview
+
+{/* unreleased: source verification */}
+<Aside type="note" title="In the next release">
+`verify` declarations and [source verification](/apps/verification/) are on `main`. The latest
+[release](https://github.com/bloxbean/joust/releases) cannot parse them yet.
+</Aside>
+
+Inside a contract, `verify invariant nonNegative` selects an existing executable invariant named `nonNegative`.
+Give the declaration its own expression to define a proof-only invariant instead. A `verify action` block
+contains one or more named postconditions for a direct call. Use one block per action.
+
+```jsc
+verify invariant lowerBound = state.count >= 0
+
+verify action increment {
+  ensures grows = next.count > old.count
+  ensures exactDelta = next.count == old.count + args.by
+}
+```
+
+`old` and `next` are the states before and after the action. `args` holds its arguments.
+Time and balance claims require transaction context. An owner signature or a reference input alone
+does not supply it. An ordinary build checks the declarations for syntax and type errors.
+The proof-only clauses add no on-chain conditions. Run [`joust verify`](/reference/joust-cli/#source-verification-preview)
+to check them with Z3.
 
 ## Modifiers
 
@@ -754,6 +783,7 @@ against the sources by a test, is the
 | `JSC12xx` | owned and keyed objects |
 | `JSC13xx` | script purposes and migration |
 | `JSC14xx` | the Aiken backend |
+| `JSC1501`–`JSC1504` | duplicate or missing verification targets, invalid predicates and unsupported expressions |
 | `JSC9xxx` | warnings |
 
 A diagnostic of javac or the JOUST processor on generated Java is reported at the `.jsc` line and column the source

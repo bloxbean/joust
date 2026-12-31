@@ -152,7 +152,9 @@ A project pins its JOUST version in one place. Upgrading JOUST means changing th
 "@julclang/state-client": "<version>"
 ```
 
-All three are released together, at the same version (an Aiken project's `@julclang/joust-aiken` dev dependency too).
+Keep all three at the same version. From the next release, match the optional `@julclang/joust-aiken`
+and `@julclang/joust-proof` packages to that version too. Only [source verification](/apps/verification/)
+needs JDK 25 and Z3 in an npm project.
 `npx joust version` prints the one the project uses, and `npm view @julclang/joust version` the newest on npm.
 
 </TabItem>
