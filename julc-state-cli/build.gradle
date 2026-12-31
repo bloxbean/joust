@@ -45,6 +45,14 @@ sourceSets.main.resources.srcDir(files(generated).builtBy(cliResources))
 
 tasks.named('test', Test) {
     systemProperty 'joust.version', project.version.toString()
+    // ScaffoldTest: the Aiken version joust new names is the backend's pin and create-joust's.
+    def aikenPins = rootProject.file('julc-state-aiken/src/main/java/org/julclang/state/aiken/AikenPins.java')
+    def createJoust = rootProject.file('js/create-joust/src/scaffold.js')
+    def readme = file('README.md')
+    inputs.files(aikenPins, createJoust, readme).withPropertyName('aikenPins').withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty 'joust.aikenPins', aikenPins.absolutePath
+    systemProperty 'joust.createJoust.scaffold', createJoust.absolutePath
+    systemProperty 'joust.cli.readme', readme.absolutePath
 }
 
 graalvmNative {

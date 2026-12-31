@@ -15,7 +15,7 @@ const USAGE = `Usage: npm create joust@latest [dir] -- [--template node|web] [--
                aiken: the validator generated as Aiken and compiled by the pinned Aiken compiler (${AIKEN_NPM}@${AIKEN_VERSION},
                       a dev dependency, with @julclang/joust-aiken); .jsc contracts only (ADR-0026)
 
-A Java/Gradle project instead: the native joust, joust new <dir> (brew install bloxbean/tap/joust).`;
+A Gradle (JDK) project instead: the native joust, joust new <dir> (brew install bloxbean/tap/joust).`;
 
 let args;
 try {

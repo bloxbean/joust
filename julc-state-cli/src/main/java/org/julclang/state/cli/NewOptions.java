@@ -12,12 +12,17 @@ final class NewOptions {
     String dir;
 
     @Option(names = {"-t", "--template"}, paramLabel = "<template>",
-            description = "gradle (default): a Java/Gradle project; node: a Node script; web: a browser page.")
+            description = "gradle (default): a Gradle project (tests and a DevKit demo in Java); node: a Node script;"
+                    + " web: a browser page.")
     String template;
 
     @Option(names = {"-l", "--lang"}, paramLabel = "<lang>",
-            description = "The contract language: java (default for gradle) or jsc (default for node and web).")
+            description = "The contract language: jsc (default), JOUST's contract language; or java.")
     String lang;
+
+    @Option(names = "--onchain", paramLabel = "<backend>",
+            description = "The validator's compiler: julc (default); or aiken, the pinned Aiken compiler (.jsc only).")
+    String onchain;
 
     @Option(names = {"-p", "--package"}, paramLabel = "<package>",
             description = "The Java package of a Gradle project (default: app).")
@@ -32,6 +37,6 @@ final class NewOptions {
     String joustRepository;
 
     Scaffold.Request request() {
-        return new Scaffold.Request(dir, template, lang, pkg, createJoust, joustRepository);
+        return new Scaffold.Request(dir, template, lang, onchain, pkg, createJoust, joustRepository);
     }
 }

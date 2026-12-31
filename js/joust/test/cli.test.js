@@ -141,8 +141,41 @@ test('new runs nothing and says what does', () => {
   assert.equal(r.status, 2);
   assert.match(r.stderr, /npm create joust my-app -- --template node --lang java/);
   assert.ok(!existsSync(join(dir, 'my-app')));
+  r = run(dir, ['new', '--onchain', 'aiken', 'ak-app', '-t', 'web']);
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /npm create joust ak-app -- --template web --onchain aiken\n/);
   r = run(dir, ['new', 'g', '-t', 'gradle']);
-  assert.match(r.stderr, /native joust .*brew install bloxbean\/tap\/joust/);
+  assert.match(r.stderr, /native joust .*brew install bloxbean\/tap\/joust.*: joust new g -t gradle\n/);
+  // PR #282 review F2: every option asked for is kept, in both forms (-l java, --lang=java), in both hints.
+  const cases = [
+    [['new', 'g', '-t', 'gradle', '-l', 'java'], 'joust new g -t gradle -l java'],
+    [['new', 'g', '--template=gradle', '--lang=java', '-p', 'org.example'], 'joust new g -t gradle -l java -p org.example'],
+    [['new', 'g', '-t', 'gradle', '--onchain', 'aiken'], 'joust new g -t gradle --onchain aiken'],
+    [['new', '--package=org.x', '--onchain=aiken', 'g'], 'joust new g --onchain aiken -p org.x'],
+    [['new', 'g', '-t=gradle', '-l=jsc'], 'joust new g -t gradle -l jsc'],
+    [['new', 'my app', '-p', 'a.b'], "joust new 'my app' -p a.b"],
+    // PR #282 review F7: a directory named after an Object property is a directory, not an option.
+    [['new', 'constructor', '-t', 'gradle', '-l', 'java'], 'joust new constructor -t gradle -l java'],
+    [['new', '__proto__', '-p', 'a'], 'joust new __proto__ -p a'],
+    [['new', 'toString', '--template=gradle', 'hasOwnProperty'], 'joust new toString -t gradle'],
+  ];
+  for (const [argv, want] of cases) {
+    r = run(dir, argv);
+    assert.equal(r.status, 2, argv.join(' '));
+    assert.ok(r.stderr.endsWith(`: ${want}\n`), `${argv.join(' ')}: ${r.stderr}`);
+  }
+  for (const [argv, want] of [
+    [['new', 'n', '--template=node', '--lang=java'], 'npm create joust n -- --template node --lang java'],
+    [['new', 'n', '--onchain=aiken'], 'npm create joust n -- --onchain aiken'],
+    [['new', 'n', '-t=web', '-l', 'jsc', '--onchain', 'aiken'], 'npm create joust n -- --template web --lang jsc --onchain aiken'],
+    [['new'], 'npm create joust joust-app'],
+    [['new', 'valueOf', '-t', 'web'], 'npm create joust valueOf -- --template web'],
+  ]) {
+    r = run(dir, argv);
+    assert.equal(r.status, 2, argv.join(' '));
+    assert.ok(r.stderr.includes(`\n  ${want}\n`), `${argv.join(' ')}: ${r.stderr}`);
+  }
+  assert.ok(!existsSync(join(dir, 'g')) && !existsSync(join(dir, 'n')));
 });
 
 test('unsupported commands and options name the npm joust', () => {
