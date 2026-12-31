@@ -2,7 +2,7 @@
 
 > JOUST: write Cardano smart contracts in Java as state plus actions. The same method runs on chain and off; JOUST generates the validator and a typed client on cardano-client-lib. Also .jsc, and JavaScript (experimental).
 
-Source: https://joust.julc.dev/ (generated 2026-12-30)
+Source: https://joust.julc.dev/ (generated 2026-12-31)
 
 ## Start here
 
@@ -303,6 +303,7 @@ In detail, inside the build:
 | `julc-state-runtime` | The off-chain runtime the generated clients drive: locate, run, build, check, submit, confirm, retry |
 | `julc-state-testkit` | `StateHarness` (evaluates the compiled validator) and `Attacks` (the attack suite) |
 | `julc-state-verifier` | Shared withdraw-zero scripts: the MerkleMap verifier and the output verifier |
+| `julc-state-proof` | Checks JSC and Java source properties with Z3 and replays witnesses |
 | `julc-state-dsl` | The `.jsc` lexer, parser, checker and lowering to Java |
 | `julc-state-serve` | Calls generated clients and converts their arguments and results to JSON |
 | `julc-state-host` | Prepares unsigned transactions for IDE clients over stdio |
@@ -14022,6 +14023,8 @@ member    = "state" "{" { field [","] } "}"          (exactly once)
           | "params" "{" { field [","] } "}"          (at most once)
           | "event" Name [ "{" { field [","] } "}" ]
           | "invariant" [ Name "." ] Ident ( "=" expr | block )                    (T.name: M3a3)
+          | "verify" "invariant" Ident [ "=" expr ]
+          | "verify" "action" Ident "{" "ensures" Ident "=" expr { "ensures" Ident "=" expr } "}"
           | "init" params [ "payable" ] block
           | ( "action" | "destroy" ) Ident params { modifier } block
           | "view" Ident params ":" typeRef ( "=" expr | block )
@@ -14283,6 +14286,25 @@ instance of that version: only `init migrate` adopts one.
 
 **Invariants** (ADR-0009 D4) are checked by the validator on every state it accepts as an output (a creation and every
 action; a destroy has none), and by the runtime before it submits. A state that breaks one can only be destroyed.
+
+###### Source verification preview
+
+Inside a contract, `verify invariant name` selects an existing executable invariant.
+`verify invariant name = expr` declares a proof-only invariant. Inside one block per action,
+name each postcondition with `ensures`.
+
+```jsc
+verify invariant nonNegative = state.count >= 0
+verify action increment {
+  ensures grows = next.count > old.count
+  ensures exact = next.count == old.count + args.by
+}
+```
+
+Run [`joust verify`](https://joust.julc.dev/reference/joust-cli/#source-verification-preview) to check these properties.
+A plain build checks their syntax and types without running a solver. Proof-only declarations
+add no on-chain condition. Time and balance claims require an action with transaction context.
+An owner signature or a reference input alone does not supply that context.
 
 ##### Modifiers
 
@@ -15564,6 +15586,9 @@ All annotations have `CLASS` retention: they exist for the annotation processor 
 | [`@Propose`](#propose) | method | none | Purposes and governance |
 | [`@MigrateTo`](#migrateto) | method | `value` | Upgrades |
 | [`@Migrate`](#migrate) | method | `from` | Upgrades |
+| [`@VerifyInvariant`](#proof-declarations) | method | none | Source verification |
+| [`@ProofInvariant`](#proof-declarations) | method | none | Source verification |
+| [`@Ensures`](#proof-declarations) | method | `action` | Source verification |
 | [`@Invariant`](#invariant) | method | none | Invariants |
 
 > **Note:** 
@@ -16229,6 +16254,27 @@ public static State adopt(Config cfg, CounterV1.State old) {
 ```
 
 ##### Invariants
+
+###### Proof declarations
+
+Use `@VerifyInvariant` on a method with `@Invariant` to select its runtime check for
+[verification](https://joust.julc.dev/reference/joust-cli/#source-verification-preview). Use `@ProofInvariant`
+for a separate predicate over one state, or `@Ensures(action = "increment")` for a
+postcondition over the old state, action arguments in order and new state. These proof-only
+methods are static, return a boolean with one pure expression and cannot be called from
+executable code.
+
+```java
+@ProofInvariant
+static boolean nonNegative(State state) {
+    return state.count().signum() >= 0;
+}
+
+@Ensures(action = "increment")
+static boolean grows(State old, BigInteger by, State next) {
+    return next.count().compareTo(old.count()) > 0;
+}
+```
 
 ###### @Invariant
 
@@ -17709,7 +17755,8 @@ shows all recorded networks by default and requires an explicit network for inst
 
 | Command | Flags | What it does |
 |---|---|---|
-| `joust build` | `--src <dir>` (default config `contracts`), `--out <dir>` (default config `out`), `--accept-abi`, `--accept-lock`, `--traces` | compiles every `.java` and `.jsc` file under the source folder into the output folder, with the libraries of the project's npm packages (`joust-lib/`); exits 1 on a compile error, on a `.jsc` ABI manifest that is missing or changed unless `--accept-abi` writes it ([the ABI manifest](https://joust.julc.dev/languages/jsc/#the-abi-manifest)), or on a library from a package that `joust.lock` does not pin at its hash unless `--accept-lock` writes it ([library packages](https://joust.julc.dev/languages/jsc-reference/#library-packages-and-joustlock)). `--traces` keeps the contracts' traces in the scripts (larger scripts; for debugging) |
+| `joust verify` | `--property <id>` (repeatable), `--backend z3`, `--expected <file>`, `--assurance high` | Builds and checks [source properties](#source-verification-preview). |
+| `joust build` | `--verify`, `--src <dir>` (default config `contracts`), `--out <dir>` (default config `out`), `--accept-abi`, `--accept-lock`, `--traces` | compiles every `.java` and `.jsc` file under the source folder into the output folder, with the libraries of the project's npm packages (`joust-lib/`); exits 1 on a compile error, on a `.jsc` ABI manifest that is missing or changed unless `--accept-abi` writes it ([the ABI manifest](https://joust.julc.dev/languages/jsc/#the-abi-manifest)), or on a library from a package that `joust.lock` does not pin at its hash unless `--accept-lock` writes it ([library packages](https://joust.julc.dev/languages/jsc-reference/#library-packages-and-joustlock)). `--traces` keeps the contracts' traces in the scripts (larger scripts; for debugging) |
 | `joust fmt` | `[--check]`, `[<file or dir>...]` (default: the configured contracts directory, only inside the project) | formats `.jsc` files in place, changing only whitespace (style version 1: [editors](https://joust.julc.dev/languages/editors/)). A file that does not parse, is not valid UTF-8, or is read-only is refused and left as it was; a formatted file keeps its permissions. `--check` writes nothing and lists the files that are not formatted. Exits 0 formatted (with `--check`: already was), 1 not formatted (`--check`), 2 a file refused, 3 a usage error. Gradle projects use `JscMain --fmt [--check]`, with the same codes |
 | `joust test` | `[--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>] [-- <node --test args>]` | builds, then runs `test/*.test.js` with Node's test runner (one file at a time). Tests that use `@julclang/joust/test` run offline: see [offline tests](#offline-tests) |
 | `joust visualize` | `<Contract> --output <file.html>` | export an offline [diagram and interactive reference](https://joust.julc.dev/apps/playground/#transitions) |
@@ -17731,6 +17778,29 @@ with `joust.config.json`, or a `package.json` that depends on `@julclang/joust`)
 `joust` with no command prints the usage; an unknown command prints it and exits 1. Errors are printed as
 `joust: <message>` with exit status 1. `joust dev` and `joust serve` bind to `127.0.0.1` and stop on `SIGINT` or
 `SIGTERM`.
+
+###### Source verification preview
+
+Install `@julclang/joust-proof` as a development dependency at the same version as
+`@julclang/joust`. Put JDK 25 and Z3 on PATH. In a Gradle application the plugin resolves
+the verifier when you run `./gradlew joustVerify`.
+
+```sh
+npx joust verify
+npx joust build --verify
+npx joust verify --property app.Counter/action/increment/grows
+```
+
+The first two commands check all declared properties. The last checks one property and
+marks the report as partial. Read the assumptions, excluded routes and counterexamples
+under `build/joust/verification/`. Copy a reviewed inventory outside the build directory
+and pass it to `--expected` in CI. Each run writes a new directory, retained until cleaned.
+A failed, inconclusive or unsupported check returns a nonzero status.
+
+Both on-chain backends use the same JSC source model. `--assurance high` requests a compiled
+validator proof, which is unavailable and always fails. See the
+[verification guide](https://github.com/bloxbean/joust/blob/main/docs/reference/verification.md)
+for the supported constructs and [Java annotations](https://joust.julc.dev/reference/annotations/#proof-declarations).
 
 ###### Outputs of `joust build`
 
@@ -18048,7 +18118,7 @@ archives (macOS arm64, Linux x86_64 and arm64). It creates projects and hands pr
 | `joust version` | `joust <version> (native)`, and in an npm project `project: @julclang/joust <version> (npm)` |
 | `joust help`, `<command> --help` | the usage; never runs a command |
 | any other command, in an npm project | the project's own `@julclang/joust` (`node_modules`), at the project's root, with the arguments unchanged and its exit code; `run npm install first` if it is missing, never a stand-in |
-| `joust build`, `test`, `run`, in a Gradle build | the build's `./gradlew <task>` (a subproject's directory selects the subproject); `deploy`, `dev` and `serve` explain that they are npm commands |
+| `joust build`, `test`, `run`, `verify`, in a Gradle build | the build's `./gradlew <task>` (a subproject's directory selects the subproject); `deploy`, `dev` and `serve` explain that they are npm commands |
 | `joust playground`, in a Gradle build | the `@julclang/joust` of this `joust`'s own version, installed once into `~/.joust/playground/<version>` (needs Node 22), over `./gradlew build joustHostSpec` and the JVM dev host; never a copy from the project |
 
 Both `joust` commands answer `new`, `version` and `help` themselves, and both hand project commands to the project's
@@ -21080,6 +21150,11 @@ prepared in the page's worker, verified by the page and signed by a browser wall
 
 ###### Experimental
 
+- **Source verification** (ADR-0025) checks declared JSC and Java properties with Z3.
+  [Try the Counter example](https://github.com/bloxbean/joust/blob/main/docs/reference/verification.md)
+  with `joust verify` or `./gradlew joustVerify`. The JSC checks work with JuLC and Aiken.
+  The preview makes no claim about the compiled validator.
+
 - **Option F** is a spike, not a product. ADR-0006 §3 lists what is not built: data availability at scale, deposits
   and exits, large states, liveness and censorship resistance, and generating the L2 program from a contract.
 
@@ -21147,7 +21222,7 @@ The process is in [`docs/release-ops.md`](https://github.com/bloxbean/joust/blob
 | [`.github/workflows/docs.yml`](https://github.com/bloxbean/joust/blob/main/.github/workflows/docs.yml) | This site: builds it (with its link and version checks) on pull requests that change it; from `main`, pushes it to the `gh-pages` branch, which GitHub Pages serves once its deployment is approved |
 
 The published Maven modules are `julc-state-api` (with its `onchain` jar, the on-chain sources for a consumer's
-annotation processor path), `julc-state-dsl`, `julc-state-processor`, `julc-state-runtime`, `julc-state-serve`, `julc-state-host`, `julc-state-server`,
+annotation processor path), `julc-state-dsl`, `julc-state-proof`, `julc-state-processor`, `julc-state-runtime`, `julc-state-serve`, `julc-state-host`, `julc-state-server`,
 `julc-state-testkit`, `julc-state-verifier` and `julc-state-aiken` (the optional Aiken backend's build side), and the Gradle plugin `julc-state-gradle-plugin` (`org.julclang.joust`).
 The toolchain and the runtime engine ship only inside the npm packages.
 

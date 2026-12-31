@@ -2,7 +2,7 @@
   "name": "JOUST",
   "url": "https://joust.julc.dev",
   "repo": "https://github.com/bloxbean/joust",
-  "generatedAt": "2026-12-30T04:58:33.347Z",
+  "generatedAt": "2026-12-31T12:28:23.861Z",
   "annotations": [
     {
       "name": "@Action",
@@ -72,6 +72,21 @@
       ],
       "summary": "Ends the instance: `public static JulcList<Payout> name(S state, args... [, Ctx])`. The thread token is burned and the returned payouts must allocate the contract's whole balance.",
       "elements": []
+    },
+    {
+      "name": "@Ensures",
+      "target": [
+        "METHOD"
+      ],
+      "summary": "Declares a proof-only postcondition for `joust verify`. The static boolean method takes the input state, the action's declared user arguments in order and the returned state. Its body must be one pure return expression. The validator does not enforce this method.",
+      "elements": [
+        {
+          "name": "action",
+          "type": "String",
+          "default": null,
+          "doc": "Declares a proof-only postcondition for `joust verify`. The static boolean method takes the input state, the action's declared user arguments in order and the returned state. Its body must be one pure return expression. The validator does not enforce this method. / @Retention(RetentionPolicy.SOURCE) @Target(ElementType.METHOD) public @interface Ensures { /** The name of the direct {@link Action} method to verify."
+        }
+      ]
     },
     {
       "name": "@Init",
@@ -243,6 +258,14 @@
       "elements": []
     },
     {
+      "name": "@ProofInvariant",
+      "target": [
+        "METHOD"
+      ],
+      "summary": "Declares a proof-only invariant for `joust verify`. Use a static boolean method whose single argument is the contract state and whose body is one pure return expression. The validator does not enforce this method. Use `Invariant` for runtime enforcement.",
+      "elements": []
+    },
+    {
       "name": "@Propose",
       "target": [
         "METHOD"
@@ -385,6 +408,14 @@
           "doc": "The transaction's validity interval must end at or before the time (POSIX ms, `BigInteger`) held in the named field of the current state. / @Retention(RetentionPolicy.CLASS) @Target(ElementType.METHOD) public @interface ValidBefore { /** Name of a `BigInteger` component of the state record."
         }
       ]
+    },
+    {
+      "name": "@VerifyInvariant",
+      "target": [
+        "METHOD"
+      ],
+      "summary": "Selects an existing `Invariant` for `joust verify`. The method must take just the contract state and return a primitive boolean in a single pure return expression. This annotation preserves the existing validator check.",
+      "elements": []
     },
     {
       "name": "@View",
