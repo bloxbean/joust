@@ -60,6 +60,10 @@ tasks.register('stageNpmProof', Sync) {
 
 // Keep a plain build independent of a local solver. CI explicitly opts in to the pinned worker.
 tasks.named('test') {
+    // Supply javac the CLI libraries only when this worker runs. Other projects
+    // can realize this task without holding the proof project's resolution lock.
+    def proofClasspath = sourceSets.main.runtimeClasspath
+    doFirst { systemProperty 'proof.test.classpath', proofClasspath.asPath }
     if (!project.hasProperty('joustProof') && !providers.environmentVariable('JOUST_Z3_VERSION').isPresent()) {
         useJUnitPlatform { excludeTags 'z3' }
     }
@@ -75,11 +79,6 @@ tasks.named('test') {
 
 tasks.named('jar') {
     manifest.attributes('Implementation-Version': project.version.toString(), 'JuLC-Version': libs.versions.julc.get())
-}
-
-// The Gradle test worker has a separate classloader. Supply javac the same library path as the CLI.
-tasks.named('test') {
-    systemProperty 'proof.test.classpath', sourceSets.main.runtimeClasspath.asPath
 }
 
 // Exercise the witness decoder and replay boundary without an external solver.
