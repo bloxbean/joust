@@ -514,8 +514,10 @@ def engineClassDirs = files(
         sourceSets.main.output.classesDirs,
         sourceSets.wasm.output.classesDirs,
         sourceSets.wasmAiken.output.classesDirs)
-def engineClassTasks = [':julc-state-processor:classes', ':julc-state-dsl:classes', ':julc-state-aiken:classes', ':julc-state-runtime:classes',
-                        ':julc-state-api:classes', 'classes', 'wasmClasses', 'wasmAikenClasses']
+// :examples:dsl-aiken also uses the test dependencies. Relative names would resolve in that project.
+def engineClassTasks = [':julc-state-processor:classes', ':julc-state-dsl:classes', ':julc-state-aiken:classes',
+                        ':julc-state-runtime:classes', ':julc-state-api:classes', ':julc-state-toolchain:classes',
+                        ':julc-state-toolchain:wasmClasses', ':julc-state-toolchain:wasmAikenClasses']
 def checkWasmUnreachable = tasks.register('checkWasmUnreachable') {
     group = 'verification'
     description = 'Checks that -H:AbortOnTypeReachable covers every Aiken class and every class that runs a process (ADR-0026 Q5)'
