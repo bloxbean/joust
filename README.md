@@ -58,7 +58,7 @@ The [npm CLI guide in this checkout](js/joust/README.md) may describe features a
 
 | Area | Where to look |
 |---|---|
-| Contract API and compilation | [API](julc-state-api), [annotation processor](julc-state-processor), [JSC compiler](julc-state-dsl) |
+| Contract API and compilation | [API](julc-state-api), [annotation processor](julc-state-processor), [JSC compiler](julc-state-dsl), [source verification](julc-state-proof) |
 | Java development | [Runtime](julc-state-runtime), [test kit](julc-state-testkit), [map verifier](julc-state-verifier) |
 | Project tools | [Gradle plugin](julc-state-gradle-plugin), [native CLI](julc-state-cli), [npm scaffolder](js/create-joust), [npm CLI](js/joust) |
 | Clients and engines | [JS client and transaction verifier](js/state-client), [JS runtime](js/joust-runtime), [compiler Wasm](julc-state-toolchain), [runtime Wasm](julc-state-runtime-wasm) |

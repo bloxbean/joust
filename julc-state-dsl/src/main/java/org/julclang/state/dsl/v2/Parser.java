@@ -161,7 +161,7 @@ final class Parser {
 
     /** Where the recovering parser resumes at a file's top level, and among a contract's members. */
     private static final Set<String> FILE_SYNC = Set.of("import", "type", "enum", "fn", "contract", "function", "class");
-    private static final Set<String> MEMBER_SYNC = Set.of("state", "params", "event", "invariant", "init", "action", "destroy", "view",
+    private static final Set<String> MEMBER_SYNC = Set.of("verify", "state", "params", "event", "invariant", "init", "action", "destroy", "view",
             "fn", "type", "enum", "function", "owned", "withdraw", "certify", "vote", "propose");
     /** Where it resumes among a block's statements (a keyword that starts a statement, at the start of its line). */
     private static final Set<String> STMT_SYNC = Set.of("const", "let", "var", "require", "pay", "for", "if", "match", "return", "send",
@@ -863,6 +863,7 @@ final class Parser {
         Pos paramsPos = null;
         var events = new ArrayList<VariantDecl>();
         var invariants = new ArrayList<InvariantDecl>();
+        var proofs = new ArrayList<Proof>();
         var methods = new ArrayList<Method>();
         var fns = new ArrayList<Fn>();
         var types = new ArrayList<TypeDecl>();
@@ -883,7 +884,7 @@ final class Parser {
             int from = i, sd = spans == null ? 0 : spans.depth(), nesting = depth, errs = errors();
             int declsBefore = spans == null ? 0 : spans.decls.size();
             memberDecls = declsBefore;
-            int[] sizes = {methods.size(), fns.size(), types.size(), enums.size(), events.size(), invariants.size(), owned.size()};
+            int[] sizes = {methods.size(), fns.size(), types.size(), enums.size(), events.size(), invariants.size(), owned.size(), proofs.size()};
             try {
             if (t.is("owned") && peek(1).kind() == K.IDENT && (peek(2).is("{") || peek(2).is("keyed"))) {
                 // M3a (ADR-0003 D1, ADR-0012 D1): owned T { … }, an owned object's record. M3b (ADR-0016 D1): owned T keyed
@@ -949,6 +950,48 @@ final class Parser {
                 String n = ident("an event name");
                 named(nt);
                 events.add(new VariantDecl(n, at("{") ? fieldBlock("field") : List.of(), vp));
+                closeDecl();
+            } else if (t.is("verify")) {
+                next();
+                // Record the full member extent even on recovery. Anchor requests on 'verify':
+                // their targets are references to the executable declarations, not new bindings.
+                if (eat("invariant")) {
+                    openDecl("verifyInvariant", t);
+                    Tok proofName = peek();
+                    String n = ident("the invariant to verify");
+                    Expr predicate = null;
+                    if (eat("=")) {
+                        named(proofName);
+                        predicate = expr();
+                    } else {
+                        if (spans != null) spans.name(t, "verify invariant " + n);
+                        late(proofName, "verifyInvariant");
+                    }
+                    proofs.add(new Proof(n, null, predicate, t.pos(), false));
+                } else {
+                    openDecl("verifyAction", t);
+                    expect("action");
+                    Tok target = peek();
+                    String action = ident("the action to verify");
+                    if (spans != null) spans.name(t, "verify action " + action);
+                    late(target, "verifyAction");
+                    boolean firstClause = true;
+                    Tok brace = expect("{");
+                    do {
+                        Tok clause = expect("ensures");
+                        openDecl("ensures", clause);
+                        Tok property = peek();
+                        String n = ident("a postcondition name");
+                        named(property);
+                        expect("=");
+                        proofs.add(new Proof(n, action, expr(), clause.pos(), firstClause));
+                        closeDecl();
+                        firstClause = false;
+                        semis();
+                    } while (at("ensures"));
+                    expect("}");
+                    braces(brace);
+                }
                 closeDecl();
             } else if (t.is("invariant")) {
                 // M2b (ADR-0009 D4): invariant name = e, or invariant name { … e }.
@@ -1068,7 +1111,7 @@ final class Parser {
             } else if (t.is("let") || t.is("const") || t.is("var")) {
                 throw t.pos().error("JSC0124", "a contract holds state, init, actions, destroys, views, fns and types: put a constant in a fn (fn limit(): Int = 10)");
             } else {
-                throw t.pos().error("JSC0125", "expected state, params, event, invariant, init, action, destroy, view, owned, withdraw, certify,"
+                throw t.pos().error("JSC0125", "expected state, params, event, invariant, verify, init, action, destroy, view, owned, withdraw, certify,"
                         + " vote, propose, fn, type or enum but found " + t);
             }
             } catch (JscException e) {
@@ -1084,6 +1127,7 @@ final class Parser {
                 truncate(events, sizes[4]);
                 truncate(invariants, sizes[5]);
                 truncate(owned, sizes[6]);
+                truncate(proofs, sizes[7]);
                 dropMember(declsBefore);
             }
             endMember(member);
@@ -1103,7 +1147,7 @@ final class Parser {
             if (!spans.incomplete) spans.errors.add(e);
             state = List.of();
         }
-        return new Contract(name, options, state, methods, fns, types, enums, p, params, paramsPos, events, invariants, owned);
+        return new Contract(name, options, state, methods, fns, types, enums, p, params, paramsPos, events, invariants, owned, List.copyOf(proofs));
     }
 
     /**

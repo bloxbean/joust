@@ -30,7 +30,7 @@ class JscV2DiagnosticsTest {
     void everyDiagnosticHasACode_andTheCatalogueListsExactlyThem() throws Exception {
         var used = new TreeMap<String, String>();   // code -> severity
         var raisedIn = new TreeMap<String, java.util.Set<String>>();   // code -> source files (review r3: no code reused)
-        for (String f : List.of("Lexer.java", "Parser.java", "Depth.java", "Checker.java", "JscV2.java", "AikenGate.java", "AikenNames.java",
+        for (String f : List.of("Lexer.java", "Parser.java", "Depth.java", "Checker.java", "ProofChecker.java", "JscV2.java", "AikenGate.java", "AikenNames.java",
                 "AikenEmitter.java", "AikenStd.java", "AikenBinding.java")) {
             String s = source(f);
             // Every exception the front end builds goes through Pos.error(code, …) or the coded constructor.

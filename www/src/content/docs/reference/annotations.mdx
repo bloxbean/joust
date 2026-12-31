@@ -48,6 +48,9 @@ All annotations have `CLASS` retention: they exist for the annotation processor 
 | [`@Propose`](#propose) | method | none | Purposes and governance |
 | [`@MigrateTo`](#migrateto) | method | `value` | Upgrades |
 | [`@Migrate`](#migrate) | method | `from` | Upgrades |
+| [`@VerifyInvariant`](#proof-declarations) | method | none | Source verification |
+| [`@ProofInvariant`](#proof-declarations) | method | none | Source verification |
+| [`@Ensures`](#proof-declarations) | method | `action` | Source verification |
 | [`@Invariant`](#invariant) | method | none | Invariants |
 
 <Aside>
@@ -714,6 +717,27 @@ public static State adopt(Config cfg, CounterV1.State old) {
 ```
 
 ## Invariants
+
+### Proof declarations
+
+Use `@VerifyInvariant` on a method with `@Invariant` to select its runtime check for
+[verification](/reference/joust-cli/#source-verification-preview). Use `@ProofInvariant`
+for a separate predicate over one state, or `@Ensures(action = "increment")` for a
+postcondition over the old state, action arguments in order and new state. These proof-only
+methods are static, return a boolean with one pure expression and cannot be called from
+executable code.
+
+```java
+@ProofInvariant
+static boolean nonNegative(State state) {
+    return state.count().signum() >= 0;
+}
+
+@Ensures(action = "increment")
+static boolean grows(State old, BigInteger by, State next) {
+    return next.count().compareTo(old.count()) > 0;
+}
+```
 
 ### @Invariant
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // joust: JOUST contracts with npm only (ADR-0015 D9), the npm side of ADR-0017's one `joust` command.
 //   joust build                 compile contracts/ (.java, .jsc) into build/joust/
+//   joust verify                build and check declared properties with the JVM runner and Z3 (ADR-0025)
 //   joust fmt [--check] [paths] format the .jsc files (contracts/ by default) in place
 //   joust deploy [--network n]  publish the reference scripts; write build/joust/deployments.<n>.json
 //   joust dev [--network n] [--port p]  attach to the chain (DevKit/Yaci Store, or Blockfrost), build, deploy, rebuild
@@ -28,7 +29,8 @@ delete process.env.JOUST_DEFERRED;
 const handedOver = deferredTo === SELF;
 
 const COMMANDS = {
-  build: 'build [--accept-abi[=<Contract>@<committed>..<new>]] [--accept-lock] [--traces]   compile contracts/ (.java, .jsc) into build/joust/',
+  verify: 'verify [--property <id>]... [--backend z3] [--assurance high] [--expected <file>] [--traces] [--src <dir>] [--out <dir>]   source-model preview (JDK 25, Z3 and @julclang/joust-proof)',
+  build: 'build [--verify | [--accept-abi[=<Contract>@<committed>..<new>]] [--accept-lock]] [--traces]   compile contracts/ (.java, .jsc) into build/joust/',
   scenario: 'scenario replay <file.json> | scenario test [dir] [--profile] [--compare <file.json>] [--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>]   replay Playground scenarios offline',
   explore: 'explore <Contract> --output <file.html> [--network <name> [--instance <unit>]]   browse deployments and optional token history',
   visualize: 'visualize <Contract> --output <file.html>   export an offline instance lifecycle and operation list',
@@ -76,6 +78,21 @@ function newCommand(rest) {
 }
 
 async function project() {
+  // Previous releases ignored unknown build flags. Never send them a verification
+  // request disguised as an ordinary build, even through a global launcher.
+  const delegated = [...args];
+  if (cmd === 'build') {
+    const count = args.filter(a => a === '--verify').length;
+    if (count > 1 || args.some(a => a.startsWith('--verify=')) ||
+        (!count && args.some(a => /^--(?:assurance|expected|property|backend)(?:=|$)/.test(a)))) {
+      console.error('joust build: unsupported option or missing --verify (see joust verify --help)');
+      return 2;
+    }
+    if (count) {
+      delegated[0] = 'verify';
+      delegated.splice(delegated.indexOf('--verify'), 1);
+    }
+  }
   const p = locate();
   if (!p) {
     // No trusted project from here (none, the filesystem root, or one in a directory another user owns): never act on
@@ -109,7 +126,7 @@ async function project() {
       }
       // Ctrl-C reaches the child too: this process waits for it and returns its status (128 + n for a signal).
       process.on('SIGINT', () => {});
-      const r = spawnSync(process.execPath, [own.bin, ...args], {
+      const r = spawnSync(process.execPath, [own.bin, ...delegated], {
         cwd: p.root, stdio: 'inherit', env: { ...process.env, JOUST_DEFERRED: own.bin },
       });
       if (r.status !== null) return r.status;
@@ -123,6 +140,10 @@ async function project() {
     const i = args.indexOf('--' + name);
     return i >= 0 ? args[i + 1] : undefined;
   };
+  if (cmd === 'verify' || (cmd === 'build' && args.some((a) => /^--verify(?:=|$)/.test(a)))) {
+    const { verify } = await import('../src/verify.js');
+    return verify(config, args);
+  }
   switch (cmd) {
     case 'build': {
       const { build } = await import('../src/build.js');
@@ -316,5 +337,5 @@ try {
   if (code !== undefined) process.exit(code);
 } catch (e) {
   console.error('joust: ' + e.message);
-  process.exit(1);
+  process.exit(e.code === 'JOUST_USAGE' ? 2 : 1);
 }

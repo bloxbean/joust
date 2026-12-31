@@ -66,7 +66,8 @@ Neovim, Helix and other editors use the language server you install from npm and
   enums and variants; the params, events and invariants; owned types, their methods (owned init, action and destroy),
   the script purposes' handlers (withdraw, certify, vote, propose) and init migrate.
 - **Highlighting** (the TextMate grammar, which the docs site's Shiki also loads), a language configuration and snippets
-  (`contract`, `action`, `match`, `fn`, `enum`).
+  (`contract`, `action`, `match`, `fn`, `enum`, `verify invariant`, `verify action`). Use `verify invariant` to select an
+  existing invariant. Append `= state.count >= 0` to define a proof-only property under a new name.
 - **JOUST: Build** runs the project's own `joust build` (npm) or `./gradlew build` as a task; its errors land in the
   Problems panel through the `$joust` problem matcher.
 

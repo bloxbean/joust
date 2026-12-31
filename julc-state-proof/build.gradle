@@ -1,0 +1,87 @@
+description = 'Joust source verification and counterexample replay (ADR-0025)'
+
+dependencies {
+    implementation project(':julc-state-dsl')
+    implementation project(':julc-state-api')
+    implementation project(':julc-state-aiken')
+    implementation libs.jackson.databind
+    implementation libs.bouncycastle.bcprov
+}
+
+// The development runner uses class directories, so it cannot rely on a jar manifest.
+tasks.named('processResources') {
+    def julc = libs.versions.julc.get()
+    inputs.property('julc', julc)
+    filesMatching('**/proof-julc-version.txt') { expand(julc: julc) }
+}
+
+tasks.register('verifyContracts', JavaExec) {
+    group = 'verification'
+    description = 'Run the proof CLI with --args="--src <directory> ..."'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'org.julclang.state.dsl.v2.ProofMain'
+}
+
+// ADR-0025 D7. Package the same proof runtime as Gradle with the matching Wasm build.
+// Sync removes obsolete versions. No solver, Node dependencies or JDK are installed here.
+tasks.register('stageNpmProof', Sync) {
+    group = 'distribution'
+    description = 'Stage the JVM proof runner and JSC replay interpreter for @julclang/joust'
+    into rootProject.layout.projectDirectory.dir('js/joust-proof/proof')
+    // Pin the whole optional runtime, including the replay interpreter. Workspace
+    // snapshots can have the same public version even when their contents differ.
+    def pairing = rootProject.layout.projectDirectory.file('js/joust-proof/toolchain-package.json')
+    outputs.file(pairing)
+    doLast {
+        def root = destinationDir.toPath()
+        def digest = java.security.MessageDigest.getInstance('SHA-256')
+        def files = new TreeMap<String, File>()
+        destinationDir.eachFileRecurse(groovy.io.FileType.FILES) { file ->
+            files[root.relativize(file.toPath()).toString().replace(File.separator, '/')] = file
+        }
+        files.each { name, file ->
+            digest.update(name.getBytes('UTF-8'))
+            digest.update((byte) 0)
+            digest.update(java.security.MessageDigest.getInstance('SHA-256').digest(file.bytes))
+        }
+        pairing.asFile.parentFile.mkdirs()
+        pairing.asFile.text = groovy.json.JsonOutput.toJson([type: 'commonjs', joustProof: digest.digest().encodeHex().toString()]) + '\n'
+    }
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    into('lib') {
+        from tasks.named('jar')
+        from configurations.runtimeClasspath
+    }
+    into('jsc-interpreter') {
+        from rootProject.layout.projectDirectory.dir('js/jsc-interpreter')
+        include 'bin/run-vectors.js', 'src/**'
+    }
+}
+
+// Keep a plain build independent of a local solver. CI explicitly opts in to the pinned worker.
+tasks.named('test') {
+    // Supply javac the CLI libraries only when this worker runs. Other projects
+    // can realize this task without holding the proof project's resolution lock.
+    def proofClasspath = sourceSets.main.runtimeClasspath
+    doFirst { systemProperty 'proof.test.classpath', proofClasspath.asPath }
+    if (!project.hasProperty('joustProof') && !providers.environmentVariable('JOUST_Z3_VERSION').isPresent()) {
+        useJUnitPlatform { excludeTags 'z3' }
+    }
+    inputs.property('z3Version', providers.environmentVariable('JOUST_Z3_VERSION').orElse('unversioned'))
+    inputs.dir(rootProject.file('examples/dsl/src/main/jsc'))
+    def replay = providers.environmentVariable('JOUST_JSC_RUN_VECTORS').orElse('').get()
+    inputs.property('jsReplay', replay)
+    if (!replay.isBlank()) {
+        inputs.file(replay)
+        inputs.dir(rootProject.file('js/jsc-interpreter/src'))
+    }
+}
+
+tasks.named('jar') {
+    manifest.attributes('Implementation-Version': project.version.toString(), 'JuLC-Version': libs.versions.julc.get())
+}
+
+// Exercise the witness decoder and replay boundary without an external solver.
+ext.pitTargets = ['org.julclang.state.dsl.v2.ByteRank', 'org.julclang.state.dsl.v2.Replay']
+ext.pitTests = ['org.julclang.state.dsl.v2.ByteRankTest', 'org.julclang.state.dsl.v2.ReplayTest']
+apply from: rootProject.file('gradle/pitest.gradle')

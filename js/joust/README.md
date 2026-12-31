@@ -103,6 +103,44 @@ For CI, `npx joust test --min-coverage 80` enables the reports and fails below 8
 Use 0–100 with up to two decimal places. The exact fraction decides the result, and a positive minimum
 requires at least one declared transition. Failed tests always fail the command.
 
+## `joust verify` (preview)
+
+Install the optional `@julclang/joust-proof` development dependency at the exact version of `@julclang/joust`.
+The CLI compares a digest of the runner and interpreter against its engine metadata.
+For verification, install a JDK 25 distribution
+and a Z3 release and put `java` and `z3` on `PATH`. Ordinary npm builds still run without either. Pin
+`@julclang/joust` in the npm lockfile and pin the JDK and Z3 distributions in CI. Set `JOUST_Z3_VERSION` to
+the exact numeric solver version you installed, for example `4.13.0`.
+
+```sh
+npm i -D --save-exact "@julclang/joust-proof@$(node -p "require('./node_modules/@julclang/joust/package.json').version")"
+npx joust verify                                      # every declared verification request
+npx joust build --verify                              # same checked build and verification
+npx joust verify --property demo.Counter/invariant/nonNegative
+npx joust verify --backend z3 --expected required.json
+```
+
+For JSC, use `verify invariant` or a `verify action` block. In the Java preview, mark an existing
+`@Invariant` with `@VerifyInvariant`, or add a proof-only `@ProofInvariant` or `@Ensures(action = "increment")`
+method. The Java verifier reads attributed source and replays the translated model without running user classes.
+
+JSC verification follows the project's `onchain` setting (`julc` or `aiken`). The solver checks
+the JSC source model. The report identifies the compiler backend and the script built for that run.
+To try it, add this declaration inside the JSC template's Counter and run `npx joust verify`.
+
+```text
+verify action increment {
+  ensures grows = next.count > old.count
+}
+```
+
+Both commands check the ABI and library lock before invoking the verifier. Review and accept changes separately.
+Repeat `--property` to select exact IDs, including a named runtime invariant. This produces a partial run.
+`--assurance high` also requires a proof of the compiled script. This mode currently fails on both backends.
+Read the report under `build/joust/verification/run-*/`. After reviewing a successful run, commit a copy
+of its `inventory.json` and pass its path to `--expected` to catch changes in CI. A source proof concerns
+the model described in the report. Empty selections, inconclusive checks and failed checks exit nonzero.
+
 ## `joust-host --stdio`
 
 An IDE or another protocol-1 client can launch the dev host after `joust build`. Run the installed entry from the project root.

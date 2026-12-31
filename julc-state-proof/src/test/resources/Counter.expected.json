@@ -1,0 +1,112 @@
+{
+  "assurance" : "source",
+  "candidates" : { },
+  "checks" : [ {
+    "assumptions" : [ "arbitrary typed inputs, mathematical integers", "signed caller", "0 < validTo - validFrom <= 3600000 ms", "balance independent of ledger", "received = 0" ],
+    "backend" : "z3",
+    "goal" : "base",
+    "id" : "demo.Counter/invariant/nonNegative",
+    "querySha256" : "a6db690a266c36c2bcaa5a49a0d7f266ab8fba4d37e82f6e649ff2be78958f77",
+    "route" : "init",
+    "status" : "MODEL-VALID",
+    "subject" : "source"
+  }, {
+    "assumptions" : [ "arbitrary typed inputs, mathematical integers", "received = 0", "old state satisfies demo.Counter/invariant/nonNegative" ],
+    "backend" : "z3",
+    "goal" : "preservation",
+    "id" : "demo.Counter/invariant/nonNegative",
+    "querySha256" : "a804ea3277cb5c1028930159c4426a02061756b04667f2eb474f26416295b854",
+    "route" : "increment",
+    "status" : "MODEL-VALID",
+    "subject" : "source"
+  }, {
+    "assumptions" : [ "arbitrary typed inputs, mathematical integers", "received = 0", "signature of owner", "old state satisfies demo.Counter/invariant/nonNegative" ],
+    "backend" : "z3",
+    "goal" : "preservation",
+    "id" : "demo.Counter/invariant/nonNegative",
+    "querySha256" : "3f9c67107bca201b590a9ef238353b9abc2bc438abe1be709bfbe735270b38dc",
+    "route" : "reset",
+    "status" : "MODEL-VALID",
+    "subject" : "source"
+  }, {
+    "assumptions" : [ "arbitrary typed inputs, mathematical integers", "received = 0" ],
+    "backend" : "z3",
+    "goal" : "postcondition",
+    "id" : "demo.Counter/action/increment/exactDelta",
+    "querySha256" : "fe8d39843b946dc73799f44744d25c01c2201f1748428ee3cfff0e2c6c2267dd",
+    "route" : "increment",
+    "status" : "MODEL-VALID",
+    "subject" : "source"
+  }, {
+    "assumptions" : [ "arbitrary typed inputs, mathematical integers", "received = 0" ],
+    "backend" : "z3",
+    "goal" : "postcondition",
+    "id" : "demo.Counter/action/increment/grows",
+    "querySha256" : "e837120b2bc65a090ca5a2a23636d0ce6e4f002d9a2947a3bfd671f570e20ece",
+    "route" : "increment",
+    "status" : "MODEL-VALID",
+    "subject" : "source"
+  }, {
+    "assumptions" : [ "arbitrary typed inputs, mathematical integers", "received = 0" ],
+    "backend" : "z3",
+    "goal" : "postcondition",
+    "id" : "demo.Counter/action/increment/sameOwner",
+    "querySha256" : "02067769d016b5e380b73ef914f53d3b46452ca69f5bcda4db63f8654f7704b6",
+    "route" : "increment",
+    "status" : "MODEL-VALID",
+    "subject" : "source"
+  }, {
+    "assumptions" : [ "arbitrary typed inputs, mathematical integers", "received = 0", "signature of owner" ],
+    "backend" : "z3",
+    "goal" : "postcondition",
+    "id" : "demo.Counter/action/reset/clears",
+    "querySha256" : "cee4230caa0bb5cc8fd93f97cb725ab55793b24e645f25507f4043cd148c636f",
+    "route" : "reset",
+    "status" : "MODEL-VALID",
+    "subject" : "source"
+  }, {
+    "assumptions" : [ "arbitrary typed inputs, mathematical integers", "received = 0", "signature of owner" ],
+    "backend" : "z3",
+    "goal" : "postcondition",
+    "id" : "demo.Counter/action/reset/authorized",
+    "querySha256" : "0848be28d1b7e0946788fda3c0f328e041adb7bbd46d4dd5577ea8b787288a30",
+    "route" : "reset",
+    "status" : "MODEL-VALID",
+    "subject" : "source"
+  } ],
+  "domain" : "JSC and attributed Java direct calls, typed inputs, mathematical integers, content keys, pre-output-check transitions",
+  "environment" : "28-byte keys, declared payouts only, route assumptions listed per source obligation",
+  "excludedRoutes" : {
+    "demo.Counter" : [ "DESTROY close" ]
+  },
+  "inventory" : {
+    "demo.Counter/action/increment/exactDelta" : [ "increment" ],
+    "demo.Counter/action/increment/grows" : [ "increment" ],
+    "demo.Counter/action/increment/sameOwner" : [ "increment" ],
+    "demo.Counter/action/reset/authorized" : [ "reset" ],
+    "demo.Counter/action/reset/clears" : [ "reset" ],
+    "demo.Counter/invariant/nonNegative" : [ "init", "increment", "reset" ]
+  },
+  "javaFeature" : 25,
+  "julc" : "0.1.0-pre24",
+  "limits" : {
+    "wallMs" : 10000,
+    "solverMs" : 5000,
+    "queryBytes" : 1048576,
+    "memoryMiB" : 256
+  },
+  "routeCoverage" : {
+    "demo.Counter" : {
+      "increment" : "modeled",
+      "init" : "modeled",
+      "reset" : "modeled"
+    }
+  },
+  "schema" : 2,
+  "selected" : [ ],
+  "selection" : "declared",
+  "sources" : {
+    "Counter.jsc" : "7c42f86a9402be9cfc0c7fc9d2603570199c1aeb429b070f838455c60776d3f6"
+  },
+  "z3" : "4.13.0"
+}

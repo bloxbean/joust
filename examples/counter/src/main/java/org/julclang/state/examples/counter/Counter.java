@@ -4,10 +4,12 @@ import org.julclang.core.types.JulcList;
 import org.julclang.state.api.Action;
 import org.julclang.state.api.Ctx;
 import org.julclang.state.api.Destroy;
+import org.julclang.state.api.Ensures;
 import org.julclang.state.api.Init;
 import org.julclang.state.api.OnlyOwner;
 import org.julclang.state.api.Payout;
 import org.julclang.state.api.Payouts;
+import org.julclang.state.api.ProofInvariant;
 import org.julclang.state.api.Require;
 import org.julclang.state.api.StateContract;
 import org.julclang.state.api.View;
@@ -58,5 +60,26 @@ public class Counter {
     @View
     public static BigInteger count(State s) {
         return s.count();
+    }
+
+    // These properties are checked by joust verify and add no on-chain conditions.
+    @ProofInvariant
+    static boolean nonNegative(State state) {
+        return state.count().signum() >= 0;
+    }
+
+    @Ensures(action = "increment")
+    static boolean exactDelta(State old, BigInteger by, State next) {
+        return next.count().equals(old.count().add(by));
+    }
+
+    @Ensures(action = "increment")
+    static boolean grows(State old, BigInteger by, State next) {
+        return next.count().compareTo(old.count()) > 0;
+    }
+
+    @Ensures(action = "reset")
+    static boolean clears(State old, State next) {
+        return next.count().signum() == 0;
     }
 }

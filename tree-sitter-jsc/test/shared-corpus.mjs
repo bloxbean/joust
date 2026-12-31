@@ -235,6 +235,16 @@ function shape(file) {
   if (invariants.length) {
     out.push('invariants: ' + join(invariants.map((i) => (fieldOf(i, 'type') ? text(fieldOf(i, 'type')) + '.' : '') + text(fieldOf(i, 'name')))));
   }
+  const proofs = body.children.flatMap((m) => {
+    if (m.kind === 'verify_invariant_declaration') {
+      return [(fieldOf(m, 'value') ? 'invariant ' : 'ref ') + text(fieldOf(m, 'name'))];
+    }
+    if (m.kind === 'verify_action_declaration') {
+      return kids(m, 'ensures_clause').map((q) => text(fieldOf(m, 'name')) + '.' + text(fieldOf(q, 'name')));
+    }
+    return [];
+  });
+  if (proofs.length) out.push('proofs: ' + join(proofs));
   const KINDS = { init_declaration: 'init', action_declaration: 'action', destroy_declaration: 'destroy', view_declaration: 'view',
     owned_init_declaration: 'owned init', owned_action_declaration: 'owned action', owned_destroy_declaration: 'owned destroy',
     // M3c: the script purposes' handlers and init migrate.

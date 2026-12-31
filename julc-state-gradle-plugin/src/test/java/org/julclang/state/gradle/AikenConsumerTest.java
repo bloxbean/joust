@@ -67,6 +67,86 @@ class AikenConsumerTest {
         assertTrue(AikenVersion.probe(plain.toString()).startsWith(AikenVersion.UNUSABLE));
     }
 
+    private Path createProject(String config) throws IOException {
+        project = Files.createDirectory(temp.resolve("app")).toRealPath();
+        Files.writeString(project.resolve("settings.gradle"), """
+                rootProject.name = 'app'
+                dependencyResolutionManagement {
+                    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+                    repositories { maven { url = uri(providers.gradleProperty('testRepo').get()) } }
+                }
+                """);
+        Files.writeString(project.resolve("build.gradle"), """
+                plugins { id 'org.julclang.joust' }
+                joust { blockfrost = false }
+                %s
+                """.formatted(config));
+        Path jsc = Files.createDirectories(project.resolve("src/main/jsc/" + PKG));
+        Path from = Path.of(System.getProperty("joust.aiken.consumer.jsc"));
+        Files.copy(from.resolve("Counter2.jsc"), jsc.resolve("Counter2.jsc"));
+        Files.copy(from.resolve("Counter2.abi.json"), jsc.resolve("Counter2.abi.json"));
+        return jsc;
+    }
+
+    @Test @org.junit.jupiter.api.Tag("z3")
+    void refusesJavaEditedAfterCompilation() throws Exception {
+        createProject("""
+                def source = file("src/main/java/org/julclang/state/examples/counter/Counter.java")
+                classes.doLast { source.text = source.text.replace("by.compareTo(BigInteger.ZERO) >= 0", "by.compareTo(BigInteger.ZERO) > 0") }
+                """);
+        Path source = project.resolve("src/main/java/org/julclang/state/examples/counter/Counter.java");
+        Files.createDirectories(source.getParent());
+        String original = Files.readString(Path.of(System.getProperty("joust.hostSpec.counter")));
+        String weaker = original.replace("by.compareTo(BigInteger.ZERO) > 0", "by.compareTo(BigInteger.ZERO) >= 0");
+        assertNotEquals(original, weaker);
+        Files.writeString(source, weaker);
+        String output = runner("joustVerify", "--configuration-cache").buildAndFail().getOutput();
+        assertTrue(output.contains("source differs from compiled inputs") && !output.contains("MODEL-VALID"), output);
+    }
+
+    @Test @org.junit.jupiter.api.Tag("z3")
+    void verifiesSourceOnBothBackends() throws Exception {
+        Path jsc = createProject("compileJava.exclude('Excluded.java')").resolve("Counter2.jsc");
+        Files.writeString(jsc, Files.readString(jsc).replace("init() {",
+                "verify invariant nonNegative = state.count >= 0\n  init() {"));
+        Path sources = Files.createDirectories(project.resolve("src/main/java"));
+        Files.writeString(sources.resolve("Excluded.java"), "invalid Java");
+        String counter = "org/julclang/state/examples/counter/Counter.java";
+        Files.createDirectories(sources.resolve(counter).getParent());
+        Files.copy(Path.of(System.getProperty("joust.hostSpec.counter")), sources.resolve(counter));
+        var reports = project.resolve("build/joust/verification");
+        var queries = new ArrayList<List<String>>();
+        var hashes = new ArrayList<String>();
+        var seen = new java.util.HashSet<Path>();
+        for (String backend : List.of("julc", "aiken")) {
+            var result = runner("joustVerify", "--configuration-cache", "-Pjoust.onchain=" + backend,
+                    "-Pjoust.aiken=" + System.getProperty("joust.aiken", "aiken")).build();
+            assertEquals(TaskOutcome.SUCCESS, result.task(":joustVerify").getOutcome());
+            Path run;
+            try (var dirs = Files.list(reports)) {
+                run = dirs.filter(p -> !seen.contains(p)).findFirst().orElseThrow();
+            }
+            seen.add(run);
+            var report = new ObjectMapper().readTree(run.resolve("report.json").toFile());
+            assertTrue(report.path("passed").asBoolean());
+            assertTrue(report.path("sources").has(counter));
+            assertEquals("julc", report.at("/candidates/org.julclang.state.examples.counter.Counter/backend").asText());
+            assertFalse(report.path("sources").has("Excluded.java"));
+            var candidate = report.at("/candidates/org.julclang.state.examples.dsl.Counter2");
+            assertEquals(backend, candidate.path("backend").asText());
+            hashes.add(candidate.get("scriptHash").asText());
+            var checks = new ArrayList<String>();
+            for (var row : report.path("results")) {
+                assertEquals("MODEL-VALID", row.path("status").asText());
+                checks.add(row.get("querySha256").toString());
+            }
+            assertEquals(9, checks.size()); // three JSC invariant checks and six Java checks
+            queries.add(checks);
+        }
+        assertEquals(queries.get(0), queries.get(1));
+        assertNotEquals(hashes.get(0), hashes.get(1));
+    }
+
     @Test
     void aConsumerBuildsAJscContractWithTheAikenBackend() throws Exception {
         // -Pjoust.quick (gradle/joust-quick.gradle): the backend is off, whatever compiler is installed.
@@ -88,22 +168,7 @@ class AikenConsumerTest {
             skip(required, real + " reports \"" + version + "\", not the pinned v1.1.23");
             return;
         }
-        project = Files.createDirectory(temp.resolve("app")).toRealPath();
-        Files.writeString(project.resolve("settings.gradle"), """
-                rootProject.name = 'app'
-                dependencyResolutionManagement {
-                    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                    repositories { maven { url = uri(providers.gradleProperty('testRepo').get()) } }
-                }
-                """);
-        Files.writeString(project.resolve("build.gradle"), """
-                plugins { id 'org.julclang.joust' }
-                joust { blockfrost = false; onchain = 'aiken' }
-                """);
-        Path jsc = Files.createDirectories(project.resolve("src/main/jsc/" + PKG));
-        Path from = Path.of(System.getProperty("joust.aiken.consumer.jsc"));
-        Files.copy(from.resolve("Counter2.jsc"), jsc.resolve("Counter2.jsc"));
-        Files.copy(from.resolve("Counter2.abi.json"), jsc.resolve("Counter2.abi.json"));
+        createProject("joust.onchain = 'aiken'");
         // The compiler through a wrapper, which the test then replaces by another (the same compiler).
         Path tool = project.resolve("tools/aiken");
         script(tool, "exec '" + real + "' \"$@\"");

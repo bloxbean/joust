@@ -220,8 +220,8 @@ jobs:
       REPOSITORY_PREFIX: maven/releases
       PUBLIC_REPOSITORY_URL: https://repo.bloxbean.org/maven/releases
       # What the Gradle consumer check resolves, and which of this build's jars it must get (as bloxbean-snapshot.yml).
-      CONSUMER_DEPENDENCIES: org.julclang:julc-state-runtime org.julclang:julc-state-processor org.julclang:julc-state-testkit org.julclang:julc-state-dsl
-      CONSUMER_REQUIRED: julc-state-api julc-state-runtime julc-state-processor julc-state-testkit julc-state-verifier julc-state-dsl julc-state-aiken
+      CONSUMER_DEPENDENCIES: org.julclang:julc-state-runtime org.julclang:julc-state-processor org.julclang:julc-state-testkit org.julclang:julc-state-dsl org.julclang:julc-state-proof
+      CONSUMER_REQUIRED: julc-state-api julc-state-runtime julc-state-processor julc-state-testkit julc-state-verifier julc-state-dsl julc-state-aiken julc-state-proof
       # Absolute, because the stagingRepository hook resolves it against each project's own directory.
       STAGING_DIR: ${{ github.workspace }}/build/bloxbean-maven
       AWS_ENDPOINT_URL: ${{ vars.R2_ENDPOINT }}
@@ -318,6 +318,14 @@ jobs:
           echo "Version $VERSION (final: $IS_FINAL), Maven Central: $MAVEN_CENTRAL_PUBLISH," \
             "BloxBean repository: $BLOXBEAN_REPO_PUBLISH, npm: $NPM_PUBLISH, snapshot dependencies allowed: $ALLOW_SNAPSHOTS," \
             "GitHub release: ${GITHUB_RELEASE:-false}, VS Code assets: ${VSCODE_ASSETS:-false}, Marketplace: ${VSCODE_PUBLISH:-false}"
+
+      - name: Check the optional verifier package before publishing Maven artifacts
+        if: steps.version.outputs.npm_publish == 'true'
+        run: |
+          npm view @julclang/joust-proof versions --registry=https://registry.npmjs.org/ || {
+            echo "::error::Cannot resolve @julclang/joust-proof. Check npm availability and the one-time trusted publishing setup in docs/release-ops.md."
+            exit 1
+          }
 
       # A release that names a snapshot cannot be resolved for long: snapshots are pruned (JuLC keeps 20 commit
       # versions or 60 days), and Central hosts none. allow_snapshot_dependencies=true (rehearsals only, with every
@@ -621,7 +629,7 @@ jobs:
       - name: Build the engines
         run: >-
           ./gradlew :julc-state-runtime-wasm:runtimeWasm :julc-state-toolchain:toolchainWasm
-          :julc-state-toolchain:toolchainAikenWasm -PgraalvmHome="$GRAALVM_HOME" --stacktrace
+          :julc-state-toolchain:toolchainAikenWasm :julc-state-proof:stageNpmProof -PgraalvmHome="$GRAALVM_HOME" --stacktrace
 
       # ADR-0024 D6, Q1: the playground page ships prebuilt (playground/dist/), so an install without Vite (the native
       # joust's per-user cache) serves it. Built with the packages' pinned dependencies (setup-js), before the versions are rewritten.
@@ -642,12 +650,13 @@ jobs:
           set -euo pipefail
           mkdir -p js/joust-runtime/engine js/joust/engine js/joust-aiken/engine
           cp julc-state-runtime-wasm/build/wasm/{joust-runtime.js,joust-runtime.js.wasm,package.json} js/joust-runtime/engine/
-          cp julc-state-toolchain/build/wasm/{joust-toolchain.js,joust-toolchain.js.wasm,package.json} js/joust/engine/
+          cp julc-state-toolchain/build/wasm/{joust-toolchain.js,joust-toolchain.js.wasm} js/joust/engine/
+          cp js/joust-proof/toolchain-package.json js/joust/engine/package.json
           cp julc-state-toolchain/build/wasm-aiken/{joust-toolchain-aiken.js,joust-toolchain-aiken.js.wasm,package.json} js/joust-aiken/engine/
           node - <<'EOF'
           const fs = require('fs');
           const version = process.env.VERSION;
-          const files = ['state-client', 'joust-runtime', 'joust', 'joust-aiken', 'create-joust'].map((p) => `js/${p}/package.json`);
+          const files = ['state-client', 'joust-runtime', 'joust', 'joust-aiken', 'joust-proof', 'create-joust'].map((p) => `js/${p}/package.json`);
           files.push('js/create-joust/template/package.json');
           for (const f of files) {
             const pkg = JSON.parse(fs.readFileSync(f, 'utf8'));
@@ -683,7 +692,7 @@ jobs:
           if [[ "$NPM_PUBLISH" != true ]]; then ARGS+=(--dry-run); fi
           : > "$RUNNER_TEMP/npm-tags.txt"
           rm -rf "$RUNNER_TEMP/npm-pack" && mkdir -p "$RUNNER_TEMP/npm-pack"
-          for p in state-client joust-runtime joust joust-aiken create-joust; do
+          for p in state-client joust-runtime joust joust-aiken joust-proof create-joust; do
             name="$(node -p "require('./js/$p/package.json').name")"
             # Leading ./ : npm would read a bare path as a github:owner/repo shorthand.
             npm pack "./js/$p" --ignore-scripts --pack-destination "$RUNNER_TEMP/npm-pack" --json > "$RUNNER_TEMP/npm-pack/$p.json"
@@ -691,6 +700,16 @@ jobs:
             entry="$(node .github/scripts/npm-dist-tag.mjs pack-entry "$RUNNER_TEMP/npm-pack/$p.json" "$name" "$VERSION" \
               "$RUNNER_TEMP/npm-pack")"
             read -r file integrity <<< "$entry"
+            if [[ "$p" == joust-proof || "$p" == joust ]]; then
+              tar -tzf "$RUNNER_TEMP/npm-pack/$file" > "$RUNNER_TEMP/$p.files"
+              if [[ "$p" == joust-proof ]]; then
+                grep -Fx "package/proof/lib/julc-state-proof-$VERSION.jar" "$RUNNER_TEMP/$p.files"
+                grep -Fx "package/proof/jsc-interpreter/bin/run-vectors.js" "$RUNNER_TEMP/$p.files"
+              else
+                tar -xOzf "$RUNNER_TEMP/npm-pack/$file" package/engine/package.json | grep -E '"joustProof":"[a-f0-9]{64}"'
+                if grep -Eq '\.jar$' "$RUNNER_TEMP/$p.files"; then exit 1; fi
+              fi
+            fi
             tag="$(node .github/scripts/npm-dist-tag.mjs "$name" "$VERSION" --integrity "$integrity")"
             if [[ "$tag" == skip ]]; then
               echo "$name@$VERSION: already published with these bytes, skipped" | tee -a "$RUNNER_TEMP/npm-tags.txt"
@@ -709,7 +728,7 @@ jobs:
             echo "## JOUST \`$VERSION\`: npm packages"
             echo
             if [[ "$NPM_PUBLISH" == true ]]; then
-              echo "Published @julclang/state-client, @julclang/joust-runtime, @julclang/joust, @julclang/joust-aiken and create-joust" \
+              echo "Published @julclang/state-client, @julclang/joust-runtime, @julclang/joust, @julclang/joust-aiken, @julclang/joust-proof and create-joust" \
                 "\`$VERSION\` through npm trusted publishing, if the step above succeeded."
             else
               echo "Checked only (npm_publish=false in gradle.properties): \`npm publish --dry-run\`."
@@ -726,7 +745,7 @@ jobs:
               echo
               echo "Dist-tags on the registry now:"
               echo '```'
-              for p in state-client joust-runtime joust joust-aiken create-joust; do
+              for p in state-client joust-runtime joust joust-aiken joust-proof create-joust; do
                 name="$(node -p "require('./js/$p/package.json').name")"
                 echo "$name: $(npm view "$name" dist-tags --json 2>/dev/null | tr -d '\n ' || echo '(unreadable)')"
               done

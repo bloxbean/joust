@@ -23,6 +23,48 @@ class JscFormatTest {
 
     static final Path DSL = Path.of("../examples/dsl/src/main/jsc/org/julclang/state/examples/dsl");
 
+    @Test
+    void verificationKeepsClauseBoundariesAndComments() {
+        String source = """
+                jsc 1
+                package demo
+                contract C {
+                state {n: Int}
+                init() { return { n: 1 } }
+                action add(by: Int) { return { n: n + by } }
+                invariant positive = n > 0
+                verify invariant positive
+                verify invariant bounded = state . n < 100
+                verify action add {
+                ensures grows = next . n > old.n   // no terminator
+                ensures exact = next.n == old.n + args . by ;
+                }
+                }
+                """;
+        var result = JscFormat.format(source);
+        assertTrue(result.ok(), result.error());
+        assertEquals("""
+                jsc 1
+                package demo
+                contract C {
+                  state { n: Int }
+                  init() { return { n: 1 } }
+                  action add(by: Int) { return { n: n + by } }
+                  invariant positive = n > 0
+                  verify invariant positive
+                  verify invariant bounded = state.n < 100
+                  verify action add {
+                    ensures grows = next.n > old.n // no terminator
+                    ensures exact = next.n == old.n + args.by;
+                  }
+                }
+                """, result.text());
+        assertEquals(result.text(), apply(source, result.edits()));
+        assertEquals(ir(source, "C.jsc"), ir(result.text(), "C.jsc"));
+        assertEquals(result.text(), JscFormat.format(result.text()).text());
+        assertNull(JscFormat.format(source.replace("ensures exact", "ensures")).text());
+    }
+
     /**
      * #120 C3: the formatter's parse reads the import environment the build reads, and guesses nothing. A contract
      * that imports a valid library and builds an undeclared {@code Nope { … }} is refused (the build's parser refuses it,

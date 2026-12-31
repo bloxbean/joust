@@ -55,6 +55,8 @@ member    = "state" "{" { field [","] } "}"          (exactly once)
           | "params" "{" { field [","] } "}"          (at most once)
           | "event" Name [ "{" { field [","] } "}" ]
           | "invariant" [ Name "." ] Ident ( "=" expr | block )                    (T.name: M3a3)
+          | "verify" "invariant" Ident [ "=" expr ]
+          | "verify" "action" Ident "{" "ensures" Ident "=" expr { "ensures" Ident "=" expr } "}"
           | "init" params [ "payable" ] block
           | ( "action" | "destroy" ) Ident params { modifier } block
           | "view" Ident params ":" typeRef ( "=" expr | block )
@@ -316,6 +318,25 @@ instance of that version: only `init migrate` adopts one.
 
 **Invariants** (ADR-0009 D4) are checked by the validator on every state it accepts as an output (a creation and every
 action; a destroy has none), and by the runtime before it submits. A state that breaks one can only be destroyed.
+
+### Source verification preview
+
+Inside a contract, `verify invariant name` selects an existing executable invariant.
+`verify invariant name = expr` declares a proof-only invariant. Inside one block per action,
+name each postcondition with `ensures`.
+
+```jsc
+verify invariant nonNegative = state.count >= 0
+verify action increment {
+  ensures grows = next.count > old.count
+  ensures exact = next.count == old.count + args.by
+}
+```
+
+Run [`joust verify`](/reference/joust-cli/#source-verification-preview) to check these properties.
+A plain build checks their syntax and types without running a solver. Proof-only declarations
+add no on-chain condition. Time and balance claims require an action with transaction context.
+An owner signature or a reference input alone does not supply that context.
 
 ## Modifiers
 

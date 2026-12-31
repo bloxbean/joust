@@ -117,3 +117,30 @@ test('.jsc keyed types (M3b): keyed and by after owned T only, retire a modifier
   assert.equal(asWord.length, 2, JSON.stringify(t.filter((x) => /\bby\b/.test(x.text)).map((x) => [x.text, x.scopes.at(-1)])));
   assert.ok(t.some((x) => /\bby\b/.test(x.text) && x.scopes.at(-1) !== 'storage.modifier.jsc'), 'the field by is a name');
 });
+
+test('proof requests scope their contextual words to the declaration', () => {
+  const t = tokens([
+    'verify invariant positive',
+    'verify action add {',
+    '  ensures grows = next.next == old.next + args.verify',
+    '  ensures approved = signedBy(old.owner)',
+    '  ensures pays = paidTo(old.owner) == args.amount',
+    '  ensures quoted = next.price == reads.feed.price',
+    '}',
+    'fn signedBy(ensures: Int): Int = ensures',
+    'fn paidTo(x: Int): Int = x',
+  ].join('\n'));
+  assert.equal(scopeOf(t, 'verify'), 'keyword.other.verification.jsc');
+  assert.equal(scopeOf(t, 'positive'), 'entity.name.function.jsc');
+  assert.equal(scopeOf(t, 'verify', 1), 'keyword.other.verification.jsc');
+  assert.equal(scopeOf(t, 'add'), 'entity.name.function.jsc');
+  assert.equal(scopeOf(t, 'ensures'), 'keyword.other.verification.jsc');
+  assert.equal(scopeOf(t, 'grows'), 'entity.name.function.jsc');
+  for (const word of ['next', 'old', 'args', 'reads']) assert.equal(scopeOf(t, word), 'variable.language.jsc');
+  for (const word of ['signedBy', 'paidTo']) {
+    assert.equal(scopeOf(t, word), 'support.function.builtin.jsc');
+    assert.equal(scopeOf(t, word, 1), 'entity.name.function.jsc');
+  }
+  assert.equal(t.filter((x) => x.text === 'next' && x.scopes.includes('variable.language.jsc')).length, 2);
+  assert.equal(t.filter((x) => x.scopes.includes('keyword.other.verification.jsc')).length, 6);
+});

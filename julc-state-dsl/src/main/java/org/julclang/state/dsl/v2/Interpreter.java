@@ -968,7 +968,7 @@ public final class Interpreter {
             if (!java.util.Objects.equals(inv.on(), on)) continue;
             boolean holds;
             try {
-                holds = bool(block(inv.body(), null, new Frame(next, null)));
+                holds = invariantHolds(inv, next);
             } catch (Refused e) {
                 // #84 review S2: an invariant that fails (a division by zero, a std row's domain) does not hold; the
                 // refusal is the validator's, as one that evaluates to false (semantics §2.7).
@@ -1264,7 +1264,26 @@ public final class Interpreter {
 
     // ------------------------------------------------------------------ evaluation
 
+    boolean invariantHolds(Ir.Invariant inv, Rec state) {
+        return bool(block(inv.body(), null, new Frame(state, null)));
+    }
+
+    // Only the proof runner creates this frame. Ordinary executable expressions cannot
+    // access the old/next bindings or observe the payouts of a completed transition.
+    private record ProofCall(Rec old, Outcome transition) {}
+
+    boolean proofHolds(Ir.Proof proof, Ir.Method method, Rec subject, Rec old, List<Object> args,
+                       Tx tx, Outcome transition) {
+        var frame = new Frame(subject, tx);
+        frame.proof = new ProofCall(old, transition);
+        Env env = null;
+        for (int i = 0; i < args.size(); i++) env = new Env(method.params().get(i), args.get(i), env);
+        for (var read : method.reads()) env = new Env(read.local(), tx.reads().get(read.field()), env);
+        return bool(eval(proof.predicate(), env, frame));
+    }
+
     private static final class Frame {
+        ProofCall proof;
         final Rec state;
         final Tx tx;
         final List<Payment> payouts = new ArrayList<>();
@@ -1389,7 +1408,7 @@ public final class Interpreter {
             case Ir.StateField s -> field(f.state, s.field());
             case Ir.CtxRef c -> switch (c.name()) {
                 case "caller" -> f.tx.caller();
-                case "received" -> f.tx.received();
+                case "received" -> f.proof != null && f.tx == null ? BigInteger.ZERO : f.tx.received();
                 case "balance" -> f.tx.balance();
                 case "validFrom" -> f.tx.validFrom();
                 case "validTo" -> f.tx.validTo();
@@ -2132,6 +2151,17 @@ public final class Interpreter {
     private Object prelude(Ir.Prelude c, Env env, Frame f) {
         var a = new ArrayList<Object>();
         for (Ir.Expr x : c.args()) a.add(eval(x, env, f));
+        if (f.proof != null) {
+            switch (c.op()) {
+                case "old" -> { return f.proof.old(); }
+                case "next" -> { return f.proof.transition().value(); }
+                case "signedBy" -> { return f.tx.signers().contains(a.getFirst()); }
+                case "paidTo" -> {
+                    return f.proof.transition().payouts().stream().filter(p -> p.to().equals(a.getFirst()))
+                            .map(Payment::lovelace).reduce(BigInteger.ZERO, BigInteger::add);
+                }
+            }
+        }
         return switch (c.op()) {
             case "min" -> integer(a.get(0)).min(integer(a.get(1)));
             case "max" -> integer(a.get(0)).max(integer(a.get(1)));

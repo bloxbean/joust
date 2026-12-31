@@ -102,6 +102,7 @@ def hostSpecClasspath = { usage ->
             dependencies.project(path: ':julc-state-host'),
             dependencies.project(path: ':julc-state-server'),
             dependencies.project(path: ':julc-state-processor'),
+            dependencies.project(path: ':julc-state-proof'),
             dependencies.project(path: ':julc-state-dsl'),   // the .jsc lowering, for the Aiken consumer test (AikenConsumerTest)
             dependencies.create(libs.julc.annotation.processor.get()))
     // The standalone consumer resolves published JuLC coordinates even in a composite developer build.
@@ -166,7 +167,7 @@ def hostSpecRepo = tasks.register('hostSpecTestRepository', Sync) {
         }
     }
     into layout.buildDirectory.dir('host-spec-test-repository')
-    for (String suffix : ['api', 'processor', 'runtime', 'verifier', 'serve', 'host', 'server', 'aiken', 'dsl']) {
+    for (String suffix : ['api', 'processor', 'runtime', 'verifier', 'serve', 'host', 'server', 'aiken', 'dsl', 'proof']) {
         def module = project(":julc-state-${suffix}")
         def artifact = "${module.name}-${module.version}"
         dependsOn "${module.path}:generatePomFileForMavenJavaPublication",
@@ -187,6 +188,7 @@ def hostSpecRepo = tasks.register('hostSpecTestRepository', Sync) {
 tasks.named('check') { dependsOn ':julc-state-host:test' }
 
 tasks.named('test', Test) {
+    if (!project.hasProperty('joustProof')) useJUnitPlatform { excludeTags 'z3' }
     inputs.files(hostSpecRepo)
     def counter = rootProject.file('examples/counter/src/main/java/org/julclang/state/examples/counter/Counter.java')
     inputs.file(counter)

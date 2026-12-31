@@ -17,6 +17,7 @@ import org.julclang.state.dsl.JscMain;
 import org.julclang.state.dsl.v2.AbiCheck;
 import org.julclang.state.processor.JoustGenerators;
 import org.julclang.state.processor.OnchainBindings;
+import org.julclang.state.processor.ProofLint;
 import org.julclang.state.processor.SubsetLint;
 import org.julclang.stdlib.StdlibRegistry;
 
@@ -754,6 +755,9 @@ public final class Toolchain {
                     }
                 }
             }
+            SubsetLint.Reporter lintReporter = (trees, node, cu, message) ->
+                    diagnostics.add(new Diagnostic(Severity.ERROR, message, cu.getSourceFile().getName(),
+                            line(trees, cu, node), "joust-lint"));
             for (CompilationUnitTree unit : units) {
                 // A @StateContract on a type that is not top-level (a member, a local class in a method) is refused, as the
                 // processor's ContractReader refuses it, never left out of a build that then succeeds (reviews C23, C30).
@@ -761,6 +765,8 @@ public final class Toolchain {
                 for (Tree decl : unit.getTypeDecls()) {
                     if (!(decl instanceof ClassTree)) continue;
                     if (!(attribution.trees().getElement(new TreePath(new TreePath(unit), decl)) instanceof TypeElement top)) continue;
+                    // Executable references in reachable library sources obey the same proof-only boundary.
+                    ProofLint.check(attribution.trees(), top, lintReporter);
                     for (TypeElement type : OnchainBindings.allTypes(top)) {
                         Tree at = attribution.trees().getTree(type) == null ? decl : attribution.trees().getTree(type);
                         if (OnchainBindings.read(type).present()) {
@@ -803,19 +809,11 @@ public final class Toolchain {
                     // A .jsc library's generated class is checked by SubsetLint's rules too (ADR-0018 D1, D9; M4).
                     if (element instanceof TypeElement lib && isOnchainLibrary(lib)
                             && generatedPaths.contains(unit.getSourceFile().getName().replaceFirst("^/", ""))) {
-                        SubsetLint.lint(attribution.trees(), lib, (trees, node, cu, message) -> {
-                            long pos = trees.getSourcePositions().getStartPosition(cu, node);
-                            diagnostics.add(new Diagnostic(Severity.ERROR, message, cu.getSourceFile().getName(),
-                                    pos < 0 ? -1 : cu.getLineMap().getLineNumber(pos), "joust-lint"));
-                        });
+                        SubsetLint.lint(attribution.trees(), lib, lintReporter);
                         continue;
                     }
                     if (!(element instanceof TypeElement type) || !isStateContract(type)) continue;
-                    boolean clean = SubsetLint.lint(attribution.trees(), type, (trees, node, cu, message) -> {
-                        long pos = trees.getSourcePositions().getStartPosition(cu, node);
-                        diagnostics.add(new Diagnostic(Severity.ERROR, message, cu.getSourceFile().getName(),
-                                pos < 0 ? -1 : cu.getLineMap().getLineNumber(pos), "joust-lint"));
-                    });
+                    boolean clean = SubsetLint.lint(attribution.trees(), type, lintReporter);
                     if (!clean) continue;
                     try {
                         var o = JoustGenerators.Options.of(env);

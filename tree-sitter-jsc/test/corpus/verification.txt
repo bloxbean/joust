@@ -1,0 +1,66 @@
+================================================================================
+Proof declarations with adjacent clauses and contextual identifiers
+================================================================================
+
+jsc 1
+package demo
+contract C {
+  state { next: Int }
+  verify invariant positive
+  verify invariant bounded = state.next < 100
+  verify action add {
+    ensures grows = next.next > old.next
+    ensures exact = next.next == old.next + args.verify;
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (version)
+  (package_declaration
+    (package_name
+      (identifier)))
+  (contract_declaration
+    (identifier)
+    (contract_body
+      (state_declaration
+        (field_list
+          (field_declaration
+            (identifier)
+            (type
+              (identifier)))))
+      (verify_invariant_declaration
+        (identifier))
+      (verify_invariant_declaration
+        (identifier)
+        (binary_expression
+          (field_expression
+            (identifier)
+            (identifier))
+          (number
+            (integer))))
+      (verify_action_declaration
+        (identifier)
+        (ensures_clause
+          (identifier)
+          (binary_expression
+            (field_expression
+              (identifier)
+              (identifier))
+            (field_expression
+              (identifier)
+              (identifier))))
+        (ensures_clause
+          (identifier)
+          (binary_expression
+            (field_expression
+              (identifier)
+              (identifier))
+            (binary_expression
+              (field_expression
+                (identifier)
+                (identifier))
+              (field_expression
+                (identifier)
+                (identifier)))))))))

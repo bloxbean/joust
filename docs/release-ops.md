@@ -24,7 +24,7 @@ PR: bump `version` in gradle.properties ── code-owner review ──► merge
        └─ v<version> (pushed by the bloxbean-release-tagger App)
             └─ release.yml
                  ├─ maven           [env release-staging]  build, sign once, BloxBean repository, Central deployment (staged)
-                 ├─ npm             [env release-staging]  Wasm engines, four npm packages (trusted publishing)
+                 ├─ npm             [env release-staging]  Wasm engines, six npm packages (trusted publishing)
                  ├─ github-release  (no env)               GitHub release, if github_release=true
                  ├─ editor-assets   [env release]          editor-assets.yml: .vsix + tree-sitter archive, attested, attached (vscode_assets)
                  └─ vscode-publish  [env vscode-marketplace] publish-vscode.yml: that .vsix to the Marketplace (vscode_publish)
@@ -58,6 +58,7 @@ which `bloxbean-maven.sh discover` counts on top of the projects (ADR-0017 D1).
 | `julc-state-testkit` | `StateHarness` and the attack suite |
 | `julc-state-verifier` | the MerkleMap verifier |
 | `julc-state-dsl` | the `.jsc` DSL |
+| `julc-state-proof` | JVM source verification runner for Gradle and npm |
 | `julc-state-serve` | the transport-independent adapter over generated clients (ADR-0022 D16), used by the prepare service |
 | `julc-state-host` | the JVM stdio dev host (ADR-0022) |
 | `julc-state-server` | the prepare service |
@@ -73,7 +74,7 @@ The Central bundle holds only what Central needs: each jar, POM and `.module` fi
 `gradle.properties`). Central limits the files the `org.julclang` namespace may hold, and JuLC shares it.
 `release.yml` checks this before the upload.
 
-**npm** (the `npm` job of `release.yml`): `@julclang/state-client`, `@julclang/joust-runtime`, `@julclang/joust` and
+**npm** (the `npm` job of `release.yml`): `@julclang/state-client`, `@julclang/joust-runtime`, `@julclang/joust`, `@julclang/joust-aiken`, `@julclang/joust-proof` and
 `create-joust`, at the release version and depending on each other at that version. The job first builds the two Wasm
 engines (ADR-0015) with Oracle GraalVM 25 (Web Image, `--tool:svm-wasm`) and Binaryen:
 `:julc-state-runtime-wasm:runtimeWasm` (into `@julclang/joust-runtime`) and `:julc-state-toolchain:toolchainWasm`
@@ -280,8 +281,9 @@ stages, signs and verifies the bundle, builds the engines and runs `npm publish 
 
 The `npm` job publishes through npm trusted publishing (GitHub OIDC, no npm token secret), as cardano-client-bindings,
 mesmo and yano do. Once per package, an npm owner of `@julclang` (and of `create-joust`):
-1. A trusted publisher can only be added to a package that exists: publish a placeholder once by hand. The four
-   packages exist as `0.0.0-oidc-bootstrap.0`.
+1. A trusted publisher can only be added to a package that exists: publish a placeholder once by hand. Before the first verification release, bootstrap
+   `@julclang/joust-proof` as well. The release preflight checks package availability before Maven publication.
+   Registry visibility alone does not confirm the trusted publisher settings.
 2. On npmjs.com, package settings → Trusted publisher → GitHub Actions: organization `bloxbean`, repository `joust`,
    workflow `release.yml`, environment `release-staging`. The publish commands must stay in `release.yml`.
 3. Then set `npm_publish=true` in `gradle.properties` for the release.
@@ -397,10 +399,10 @@ version bump's commit before approving its tag.
   -PstagingRepository=$PWD/build/r2-maven -PskipSigning=true
 V=$(./gradlew -q properties | awk '/^version:/ {print $2; exit}')
 bash -c "python3 .github/scripts/verify-maven-staging.py build/r2-maven none org/julclang $V \
-  julc-state-api julc-state-dsl julc-state-processor julc-state-runtime julc-state-serve julc-state-host julc-state-server julc-state-testkit \
+  julc-state-api julc-state-dsl julc-state-proof julc-state-processor julc-state-runtime julc-state-serve julc-state-host julc-state-server julc-state-testkit \
   julc-state-verifier julc-state-aiken"
 MAVEN_USERNAME=x MAVEN_PASSWORD=x ./gradlew nmcpZipAggregation -PskipSigning=true    # build/nmcp/zip/aggregation.zip
-for p in state-client joust-runtime joust create-joust; do (cd js/$p && npm pack --dry-run); done
+for p in state-client joust-runtime joust joust-aiken joust-proof create-joust; do (cd js/$p && npm pack --dry-run); done
 ```
 
 ## Settings
