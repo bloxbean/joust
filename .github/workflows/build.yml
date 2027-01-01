@@ -1162,7 +1162,7 @@ jobs:
           # minutes (aiken-build's C147 case takes about 4 minutes in CI), not at the job's timeout.
           (cd js/joust && JOUST_AIKEN_REQUIRED=true JOUST_MANIFEST_REQUIRED=true ../../scripts/node-test.sh joust --test-concurrency=1 --test-timeout=900000 test/abi.test.js test/cold-engine.test.js test/coverage-cli.test.js test/explore.test.js test/scenario-cli.test.js \
             test/fmt.test.js test/libraries.test.js test/offline-ledger.test.js test/record-transitions.test.js test/sources.test.js test/visualize.test.js test/worker-limits.test.js \
-            test/write-regular.test.js test/aiken.test.js test/aiken-build.test.js test/pairing.test.js test/dev-vite.test.js test/manifest.test.js)
+            test/write-regular.test.js test/aiken.test.js test/aiken-build.test.js test/pairing.test.js test/dev-vite.test.js test/manifest.test.js test/prepare-server.test.js)
           (cd js/joust-runtime && ../../scripts/node-test.sh joust-runtime --test-concurrency=1 --test-timeout=900000 test/compat.test.js \
             test/exnref.test.js test/keyed-window.test.js test/manifest.test.js test/messages.test.js \
             test/mirror.test.js test/mpf.test.js test/reference-scripts.test.js)
@@ -1282,14 +1282,14 @@ jobs:
           .github/ci/devkit.sh wait
           .github/ci/devkit.sh monitor
 
-      - name: Test the playground on DevKit
+      - name: Test the playground and standalone prepare server on DevKit
         shell: bash
         env:
           JOUST_REQUIRE_CHROMIUM: '1'
           JOUST_REQUIRE_DEVKIT: '1'
         run: |
           set -euo pipefail
-          (cd js/joust && ../../scripts/node-test.sh joust-playground-devkit --test-concurrency=1 test/playground-devkit-e2e.test.js)
+          (cd js/joust && ../../scripts/node-test.sh joust-playground-devkit --test-concurrency=1 test/playground-devkit-e2e.test.js test/prepare-server-devkit.test.js)
 
       - name: No case skipped
         run: python3 scripts/junit-no-skips.py build/npm-test-results/*.xml

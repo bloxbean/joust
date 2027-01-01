@@ -9,7 +9,7 @@ A TypeScript or JavaScript app calls a JOUST contract through three parts that d
 
 - a **client** (generated, or `JoustContract`) that holds the contract's description and its deployment;
 - a **prepare service** that builds the unsigned transaction: the runtime engine in Node or in a page's worker, or a
-  Java service over HTTP;
+  Node.js or Java service over HTTP;
 - a **chain view** the client reads on its own, to verify what the service built.
 
 Every call goes the same way: encode the call from the description, have the service prepare it, **verify** it, show
@@ -271,7 +271,7 @@ A prepare service is any object with `prepare(request)`. Clients do not care whi
 |---|---|---|
 | `engineService(o)` (`@julclang/joust-runtime`; `rt.service`) | in this Node process | tests, scripts, backends |
 | `engineWorker(worker, o)` (`@julclang/joust-runtime/page`) | in a page's Web Worker | pages ([Pages](/apps/pages/)) |
-| `httpService(url)` (`@julclang/state-client`) | in a server: `POST <url>/prepare` | `joust dev`'s `/joust/service`, or a Java prepare service ([Java runtime](/apps/java-runtime/)) |
+| `httpService(url)` (`@julclang/state-client`) | in a server: `POST <url>/prepare` | [`joust prepare-server`](#prepare-in-node), `joust dev`'s `/joust/service`, or a Java prepare service ([Java runtime](/apps/java-runtime/)) |
 
 The request is plain JSON, which the client builds:
 
@@ -292,6 +292,42 @@ The request is plain JSON, which the client builds:
 It answers `{ cbor, txHash, validTo, signers, plan }`, plus `instance` or `object` for a creation. The engine builds
 only from `walletUtxos`, the UTxOs the wallet itself reports at its funding address, so it never picks an input the
 wallet does not know about.
+
+### Prepare in Node
+
+{/* unreleased: joust prepare-server */}
+<Aside type="note" title="In the next release">
+The standalone server is for development and testnets. Use a service you trust.
+The browser verifier has [known gaps](https://github.com/bloxbean/joust/issues/162), including checks on
+collateral returns, signers and validity windows.
+</Aside>
+
+[Start the server](/reference/joust-cli/#standalone-prepare-server) against an existing deployment. The browser
+can then use the generated client without loading the JOUST runtime WASM. In this example the app bundles its
+own copy of the DevKit deployment and reads the chain through a separate provider at `/chain`.
+
+```js
+import { blockfrostChain, httpService } from '@julclang/state-client'
+import { Counter } from './build/joust/Counter.js'
+import records from './build/joust/deployments.devkit.json' with { type: 'json' }
+
+const deployment = records.contracts['app.Counter']
+const chain = blockfrostChain(new URL('/chain', location.href).href)
+const service = httpService('http://127.0.0.1:5180/joust/service')
+const counter = new Counter({ service, chain, deployment })
+
+// wallet is the connected CIP-30 API. This creates an instance of the deployed contract.
+const { instance } = await counter.deploy(wallet)
+await instance.increment(wallet, { by: 1n })
+await instance.close(wallet)
+```
+
+Keep the deployment and chain provider independent of the prepare service. Pin the deployment in the app
+and keep provider credentials out of files shipped to the browser. The request includes the method, arguments,
+instance or object, payment, funding address, wallet UTxOs and any co-signer hashes or governor script.
+The service returns unsigned CBOR and a review plan. It can refuse a call with a message or, for a keyed
+cooldown, a structured `retryAtSlot`. The generated client verifies the response locally before the wallet
+signs and submits. The wallet's private key stays with the wallet.
 
 ## Verification
 

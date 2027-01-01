@@ -353,6 +353,36 @@ log line carries the token), and the playground keeps its own token, `Host` and 
 - No time travel (the chain's clock is the DevKit's), no ledger reset (**New session** starts a new dev host on the same
   chain) and no attack suite (the node checks every transaction).
 
+## `joust prepare-server`
+
+For DevKit and testnets, a Node.js 22+ process can prepare unsigned transactions for a separate app. Start it
+in an npm project with a complete existing build and deployment. The example allows a page on port 5173.
+
+```sh
+npx joust prepare-server --network devkit --port 5180 --origin http://127.0.0.1:5173
+```
+
+The server reads `joust.config.json` and the configured output directory, checks the deployment against the
+chain and loads the runtime WASM in a worker. Restart it after rebuilding or redeploying. It needs no page,
+Vite server, Java, mnemonic or private key. It never builds, deploys, funds a wallet, signs or submits.
+
+```js
+import { httpService } from '@julclang/state-client'
+import { Counter } from './build/joust/Counter.js'
+
+// Supply a trusted deployment record, an independent chain reader and a connected CIP-30 wallet.
+const service = httpService('http://127.0.0.1:5180/joust/service')
+const counter = new Counter({ service, chain, deployment })
+const { instance } = await counter.deploy(wallet)
+await instance.increment(wallet, { by: 1n })
+await instance.close(wallet)
+```
+
+The service sees arguments, addresses and wallet UTxOs. Keep the deployment and chain reads under the app's
+control. The browser checks the transaction locally before wallet review, with [known limitations](https://github.com/bloxbean/joust/issues/162).
+Use a trusted local service and test funds only. See the [CLI reference](../../www/src/content/docs/reference/joust-cli.mdx#standalone-prepare-server)
+for origin rules, limits and provider settings.
+
 ## `joust dev`
 
 Each save builds and prepares a deployment in a temporary directory. If the build, deployment or runtime setup
