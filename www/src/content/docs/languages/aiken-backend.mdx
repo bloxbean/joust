@@ -227,11 +227,6 @@ The backend builds every `.jsc` feature, with the exceptions below:
 Every contract in `examples/dsl` builds with it except Guarded (a `java:` import) and StdMath (`expMod`). A governor
 written as a plain Java validator (as an `authorized` contract may name) keeps JuLC.
 
-{/* known-issue: aiken-wasm-params */}
-On `main`, the npm toolchain's Aiken build stops with an internal error (`JSC0005`) on a contract whose method bodies
-or invariants read `params` (declaring them is not enough to trigger it). The Gradle build builds such a contract: use
-Gradle for Aiken until that is fixed.
-
 What it refuses, each at build time and naming the cause:
 
 | Refused | Code | What to do |

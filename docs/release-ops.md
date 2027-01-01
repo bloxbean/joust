@@ -96,12 +96,16 @@ failure was transient (a repository not yet serving the files). Users can check 
 joust-<v>-SHA256SUMS.txt` and `gh attestation verify joust-<v>-<platform>.zip -R bloxbean/joust`.
 
 **The editor assets** (ADR-0021 D11 r11, §16): the VS Code extension's `.vsix` and the tree-sitter package, attached to
-the GitHub release by `.github/workflows/editor-assets.yml`, and the `.vsix` published to the Visual Studio Marketplace
+the GitHub release by `.github/workflows/editor-assets.yml`, and the `.vsix` optionally published to the Visual Studio Marketplace
 by `.github/workflows/publish-vscode.yml`. Both run in two ways:
 - **automatically**, called by `release.yml` on the release's `v*` tag: `editor-assets` after the `npm` and
   `github-release` jobs when `vscode_assets=true`, then `vscode-publish` when `vscode_publish=true`;
 - **by hand**, from `main` only (Actions, then "Editor assets" or "Publish the VS Code extension", then Run workflow,
   with the JOUST version): to attach the assets to an earlier release, or to retry after a failure.
+
+With `vscode_assets=true` and `vscode_publish=false`, approve the editor assets in `release`. The automatic release
+skips the `vscode-marketplace` environment. Users download `vscode-joust-<ext>.vsix` from GitHub Releases and run
+**Extensions: Install from VSIX...** in VS Code. Leave the manual Marketplace workflow unused while publishing is paused.
 
 Every job of both workflows refuses any other repository, event or ref: it runs only in `bloxbean/joust`, a dispatch
 must come from `refs/heads/main`, and a call must come from `release.yml`'s run on `refs/tags/v<version>` itself (a
@@ -157,8 +161,9 @@ gh attestation verify vscode-joust-<ext>.vsix -R bloxbean/joust --signer-workflo
 ```
 
 **The extension's version** is its own semver in `js/vscode-joust/package.json` (`version`, `major.minor.patch` only: the
-Marketplace accepts no other form). **In the version-bump PR of every release that publishes, bump its patch** (0.1.0 is
-the first; then 0.1.1, …) **and add its entry to `js/vscode-joust/CHANGELOG.md`** naming the JOUST version it bundles
+Marketplace accepts no other form). **In the version-bump PR of every release that attaches a VSIX, bump its patch** (0.1.0 is
+the first; then 0.1.1, …) **and add its entry to `js/vscode-joust/CHANGELOG.md`**. Update the VSIX filename and release tag in
+`js/vscode-joust/README.md` too. The changelog entry names the JOUST version it bundles
 ("Bundles the compiler of **JOUST <version>**"; the Marketplace shows the changelog, and users read there which JOUST
 release an extension version carries). Keep the odd minor while JOUST is a pre-release (the Marketplace's
 recommendation for pre-release versions; the `.vsix` is packaged and published with `--pre-release`). A final JOUST

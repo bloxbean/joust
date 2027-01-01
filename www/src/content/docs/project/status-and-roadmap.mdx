@@ -56,7 +56,7 @@ release brings the JuLC and cardano-client-lib versions it was built with (`grad
 | BloxBean release repository, `https://repo.bloxbean.org/maven/releases` | JOUST's Maven modules (below), the Gradle plugin `org.julclang.joust`, and the JuLC releases they need. See [Quick start: Java & Gradle](/start/quick-start-java/) |
 | Maven Central | Recent releases: each release stages a deployment, which a maintainer publishes by hand. The BloxBean release repository has every release |
 | GitHub releases | The native `joust` (macOS arm64, Linux x86_64 and arm64) with SHA-256 sums and provenance; the Homebrew formula `bloxbean/tap/joust` follows it. Releases that include the editor assets list the VS Code extension (`vscode-joust-<ext>.vsix`) and the tree-sitter grammar (`tree-sitter-jsc-<version>.tar.gz`) among their assets ([Editors](/languages/editors/)) |
-| Visual Studio Marketplace | The listing is `julc.vscode-joust`: a release that includes the extension publishes the same attested `.vsix` there ([Editors](/languages/editors/)) |
+| Visual Studio Marketplace | Publishing is paused. [Install the VSIX from GitHub Releases](/languages/editors/#vs-code). |
 
 The next release adds the optional `@julclang/joust-proof` package for npm verification and
 `julc-state-proof` for Gradle. Both need JDK 25 and a local Z3 installation.
@@ -142,8 +142,7 @@ page and signed by a browser wallet, is the path's end-to-end check.
   [Keyed objects](/contracts/keyed-objects/#rules-and-limits).
 - **The Aiken backend** takes `.jsc` contracts only, and refuses `std/math`'s `expMod`, `java:` libraries and a script
   over the size limit. The npm playground refuses an Aiken project (a Gradle project's playground runs it); pages and
-  workers never compile, and `joust dev` and `vite build` serve them the Aiken build. {/* known-issue: aiken-wasm-params */} On `main`, the npm toolchain's
-  Aiken build fails on contracts whose method bodies or invariants read `params` (`JSC0005`); Gradle builds them.
+  workers never compile, and `joust dev` and `vite build` serve them the Aiken build.
 
 ## What is next
 
@@ -188,7 +187,7 @@ The process is in [`docs/release-ops.md`](https://github.com/bloxbean/joust/blob
 | [`.github/workflows/build.yml`](https://github.com/bloxbean/joust/blob/main/.github/workflows/build.yml) | CI on pushes to `main` and `release/**` and on pull requests: `./gradlew build -PnoDevnet` (JVM and harness tests, the JavaScript client's tests), the DevKit tests in shards (`-PdevnetOnly`) on Yaci DevKit, and the publication scope check |
 | [`.github/workflows/tag-release.yml`](https://github.com/bloxbean/joust/blob/main/.github/workflows/tag-release.yml) | Runs when `version` in `gradle.properties` changes on `main` (releases come from `main` only): after a release owner approves, it tags `v<version>` |
 | [`.github/workflows/release.yml`](https://github.com/bloxbean/joust/blob/main/.github/workflows/release.yml) | Runs on a `v*` tag: builds and signs the Maven artifacts once, publishes them to `https://repo.bloxbean.org/maven/releases`, stages a Maven Central deployment that a maintainer publishes by hand, and builds the Wasm engines and publishes the npm packages (or only checks them, with `npm_publish=false`) |
-| [`.github/workflows/editor-assets.yml`](https://github.com/bloxbean/joust/blob/main/.github/workflows/editor-assets.yml), [`publish-vscode.yml`](https://github.com/bloxbean/joust/blob/main/.github/workflows/publish-vscode.yml) | Called by the release: the VS Code extension and the tree-sitter package, built from the tag, attested and attached to the GitHub release; then that `.vsix` published to the Visual Studio Marketplace |
+| [`.github/workflows/editor-assets.yml`](https://github.com/bloxbean/joust/blob/main/.github/workflows/editor-assets.yml), [`publish-vscode.yml`](https://github.com/bloxbean/joust/blob/main/.github/workflows/publish-vscode.yml) | Build and attest the VS Code extension and tree-sitter package from the tag and attach both to the GitHub release. Marketplace publishing is optional. |
 | [`.github/workflows/bloxbean-snapshot.yml`](https://github.com/bloxbean/joust/blob/main/.github/workflows/bloxbean-snapshot.yml) | Manual, from `main` only. Publishes a development snapshot of a commit whose `build.yml` run passed to `https://repo.bloxbean.org/maven/snapshots` (versions `<version>-<sha7>-SNAPSHOT`) |
 | [`.github/workflows/docs.yml`](https://github.com/bloxbean/joust/blob/main/.github/workflows/docs.yml) | This site: builds it (with its link and version checks) on pull requests that change it; from `main`, pushes it to the `gh-pages` branch, which GitHub Pages serves once its deployment is approved |
 

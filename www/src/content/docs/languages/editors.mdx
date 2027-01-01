@@ -25,34 +25,31 @@ compiler matches it.
 
 ## VS Code
 
-Install the JOUST extension, `julc.vscode-joust`. It has its own version, apart from JOUST's: each version bundles the
-compiler of one JOUST release, and each JOUST release that publishes the extension bumps its patch. Its
-[changelog](https://github.com/bloxbean/joust/blob/main/js/vscode-joust/CHANGELOG.md) names the JOUST release each
-version bundles. It is published as a pre-release while JOUST is one, so pick one of these:
+Download `vscode-joust-<ext>.vsix` from **Assets** on the [JOUST release](https://github.com/bloxbean/joust/releases)
+you use. The extension (`julc.vscode-joust`) has its own version. Its
+[changelog](https://github.com/bloxbean/joust/blob/main/js/vscode-joust/CHANGELOG.md) lists the JOUST compiler
+bundled with each version. Marketplace publishing is currently paused.
 
-- **From the Visual Studio Marketplace.** In the Extensions view, search for `julc.vscode-joust` and install it
-  (choose the pre-release version if VS Code offers both). Or from a terminal:
+To check the download with the [GitHub CLI](https://cli.github.com/), replace `<ext>` with the extension version
+and `<joust-version>` with the JOUST version without the leading `v`.
 
-  ```sh
-  code --install-extension julc.vscode-joust --pre-release
-  ```
+```sh
+gh attestation verify vscode-joust-<ext>.vsix -R bloxbean/joust \
+  --signer-workflow bloxbean/joust/.github/workflows/editor-assets.yml \
+  --source-ref refs/tags/v<joust-version>
+```
 
-- **From a JOUST release on GitHub.** [Releases](https://github.com/bloxbean/joust/releases) that include the
-  extension list `vscode-joust-<ext>.vsix` among their assets (the release notes alone are no sign: look at the asset
-  list). Optionally check that the release's own workflow built it from the release's tag (this needs the
-  [GitHub CLI](https://cli.github.com/)), then install it:
+If a maintainer attached the assets using the manual workflow, use `--source-ref refs/heads/main` instead.
+If neither check passes, don't install the file.
 
-  ```sh
-  gh attestation verify vscode-joust-<ext>.vsix -R bloxbean/joust \
-    --signer-workflow bloxbean/joust/.github/workflows/editor-assets.yml \
-    --source-ref refs/tags/v<joust-version>
-  code --install-extension vscode-joust-<ext>.vsix
-  ```
+In VS Code, open the Command Palette, run **Extensions: Install from VSIX...** and select the downloaded file.
+Or use the file's name in a terminal in the download directory.
 
-  If a maintainer attached the release's assets by hand, the check passes with `--source-ref refs/heads/main` instead.
-  If neither passes, don't install the file.
+```sh
+code --install-extension ./vscode-joust-<ext>.vsix
+```
 
-  VSCodium and other editors that use Open VSX can install the `.vsix` the same way.
+VSCodium and other editors that use Open VSX can install the `.vsix` the same way.
 
 The extension bundles the server and its compiler, and it honours Workspace Trust:
 - In Restricted Mode, it analyses with the bundled compiler and runs nothing from the workspace.
@@ -112,10 +109,9 @@ version (version 1 today). When the extension analyses with its bundled compiler
 too, so a project pinned to another JOUST version may format differently in CI.
 
 <Aside type="note" title="How the extension is published">
-Each JOUST release builds the `.vsix` from its tag, with the compiler engine of the `@julclang/joust` package that npm
-serves for that version, and attaches it to the GitHub release with its SHA-256 and a provenance attestation. The
-Marketplace listing is that same file, published unchanged after a maintainer approves. An Open VSX listing is not
-there yet.
+When `vscode_assets=true`, the release workflow builds the `.vsix` from the release tag with the compiler engine
+from that version of `@julclang/joust` on npm. It attaches the file, SHA-256 checksums and provenance information
+to the GitHub release. Marketplace publishing is a separate step controlled by `vscode_publish`.
 </Aside>
 
 ## Other editors: a server you installed

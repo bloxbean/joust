@@ -436,10 +436,10 @@ The Aiken backend is on `main` and comes with the next JOUST release; the newest
 [release](https://github.com/bloxbean/joust/releases) does not have it yet.
 </Aside>
 
-`Treasury.jsc` also builds with the [Aiken backend](/languages/aiken-backend/) in Gradle (`joust { onchain = 'aiken' }`).
-A governor such as `TreasuryGuardian` is Java, so it always builds with JuLC, whichever backend the treasury uses. {/* known-issue: aiken-wasm-params */} On
-`main`, the npm toolchain's Aiken build stops on this contract with an internal error (`JSC0005`): build it with
-Gradle for Aiken until that is fixed.
+`Treasury.jsc` also builds with the [Aiken backend](/languages/aiken-backend/).
+For npm, install the [Aiken dependencies](/languages/aiken-backend/#turn-it-on) and set `"onchain": "aiken"` in
+`joust.config.json`. For Gradle, use `joust { onchain = 'aiken' }`.
+A governor such as `TreasuryGuardian` is Java, so it always builds with JuLC.
 
 ## What you built
 
