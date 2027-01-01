@@ -209,9 +209,6 @@ these tests.
   `joust dev` mounts no playground for one; `joust test` and `joust dev` run Aiken builds. A Gradle project's
   playground runs its Aiken contracts. Pages and workers never compile: `joust dev` and `vite build` serve them the
   Aiken build, checked against its scripts.
-- **Contracts that read `params`, on npm.** {/* known-issue: aiken-wasm-params */} On `main`, the npm toolchain's
-  Aiken build stops with an internal error (`JSC0005`) on a contract whose method bodies or invariants read `params` (declaring
-  them is not enough to trigger it): build such a contract with Gradle for Aiken until that is fixed.
 - **What it builds.** Almost every `.jsc` feature. A feature the backend does not build yet, such as `std/math`'s
   `expMod` (Aiken v1.1.23 has no builtin for it), is refused with `JSC1400`, naming it; a `java:` import is refused
   with `JSC1402`. JOUST never falls back to JuLC on its own: build such a contract with `"onchain": "julc"`.

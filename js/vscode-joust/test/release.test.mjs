@@ -365,31 +365,34 @@ test('#133 E2, V1, E3: user verify commands name the tag as the source ref; the 
   const readme = readFileSync(`${REPO}js/vscode-joust/README.md`, 'utf8');
   const page = readFileSync(`${REPO}www/src/content/docs/languages/editors.mdx`, 'utf8');
   const changelog = readFileSync(`${REPO}js/vscode-joust/CHANGELOG.md`, 'utf8');
-  for (const [name, text, n] of [['README', readme, 1], ['editors.mdx', page, 2]]) {
-    const cmds = [...text.matchAll(/gh attestation verify(?:[^\n]*\\\n)*[^\n]*/g)].map((x) => x[0]);
-    assert.equal(cmds.length, n, `${name}: ${n} verify commands`);
-    for (const c of cmds) {
-      assert.match(c, /--signer-workflow bloxbean\/joust\/\.github\/workflows\/editor-assets\.yml/, `${name}: ${c}`);
-      assert.match(c, /--source-ref refs\/tags\/v<joust-version>/, `${name}: ${c}`);
-    }
-    assert.match(text, /`--source-ref refs\/heads\/main`/, `${name}: the by-hand fallback`);
-    assert.match(text, /julc\.vscode-joust/);
-  }
   // Which JOUST release the extension bundles: the changelog's entry for this version, and the README (the Marketplace
   // page, shipped with the extension) says the same.
   const entry = new RegExp(`^## ${pkg.version.replace(/\./g, '\\.')}\\n\\n- Bundles the compiler of \\*\\*JOUST ([^*]+)\\*\\*\\.`, 'm').exec(changelog);
   assert.ok(entry, `CHANGELOG.md has an entry for ${pkg.version} naming its JOUST`);
   const joust = entry[1];
   assert.ok(readme.replace(/\s+/g, ' ').includes(`${pkg.version} bundles the compiler of JOUST ${joust}`), `README names ${pkg.version} and JOUST ${joust}`);
+  assert.ok(readme.includes(`code --install-extension ./vscode-joust-${pkg.version}.vsix`));
+  assert.ok(readme.includes(`gh attestation verify vscode-joust-${pkg.version}.vsix `));
+  for (const [name, text, n] of [['README', readme, 1], ['editors.mdx', page, 2]]) {
+    const cmds = [...text.matchAll(/gh attestation verify(?:[^\n]*\\\n)*[^\n]*/g)].map((x) => x[0]);
+    assert.equal(cmds.length, n, `${name}: ${n} verify commands`);
+    for (const c of cmds) {
+      assert.match(c, /--signer-workflow bloxbean\/joust\/\.github\/workflows\/editor-assets\.yml/, `${name}: ${c}`);
+      const tag = name === 'README' ? joust : '<joust-version>';
+      assert.ok(c.endsWith(`--source-ref refs/tags/v${tag}`), `${name}: ${c}`);
+    }
+    assert.match(text, /`--source-ref refs\/heads\/main`/, `${name}: the by-hand fallback`);
+    assert.match(text, /julc\.vscode-joust/);
+  }
   // The docs page points to the changelog (which JOUST each version bundles) and to the releases, and names no version.
   assert.ok(page.includes('https://github.com/bloxbean/joust/blob/main/js/vscode-joust/CHANGELOG.md'), 'editors.mdx links the changelog');
   assert.ok(page.includes('https://github.com/bloxbean/joust/releases'), 'editors.mdx links the releases');
   assert.ok(!page.includes(joust), `editors.mdx does not name JOUST ${joust}`);
   assert.doesNotMatch(page, /\b\d+\.\d+\.\d+-pre\d/, 'editors.mdx names no prerelease version');
-  // While this release publishes the extension, the changelog's JOUST is the release's version (the cli job checks it too).
+  // GitHub-only VSIX releases also bundle the compiler for this JOUST version.
   const props = readFileSync(`${REPO}gradle.properties`, 'utf8');
   const prop = (k) => new RegExp(`^${k}=(.*)$`, 'm').exec(props)?.[1];
-  if (prop('vscode_publish') === 'true') assert.equal(joust, prop('version'), 'the changelog names the JOUST version being released');
+  if (prop('vscode_assets') === 'true') assert.equal(joust, prop('version'), 'the changelog names the JOUST version being released');
 });
 
 // #133 E7: releases come from main only; tag-release.yml cannot run on release/** (its `release` environment, which the

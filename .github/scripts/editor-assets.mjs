@@ -72,7 +72,7 @@ const record = {
   // #121 S4: the tree-sitter archive's gzip bytes depend on Node's zlib.
   node: process.version,
   publisher: JSON.parse(readFileSync(join(ext, 'package.json'), 'utf8')).publisher,
-  note: 'Attested and attached by editor-assets.yml; publish-vscode.yml publishes this .vsix, unchanged, to the Visual Studio Marketplace after gh attestation verify (ADR-0021 D11 r11). Open VSX is by hand.',
+  note: 'editor-assets.yml attests the files and attaches them to the GitHub release. Install the VSIX manually with Extensions: Install from VSIX in VS Code.',
 };
 const recordName = `editor-assets-${version}.json`;
 writeFileSync(join(out, recordName), JSON.stringify(record, null, 2) + '\n');

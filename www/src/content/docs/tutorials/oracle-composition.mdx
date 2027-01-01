@@ -380,10 +380,10 @@ The Aiken backend is on `main` and comes with the next JOUST release; the newest
 [release](https://github.com/bloxbean/joust/releases) does not have it yet.
 </Aside>
 
-`Oracle.jsc` and `Kiosk.jsc` also build with the [Aiken backend](/languages/aiken-backend/) in Gradle
-(`joust { onchain = 'aiken' }`). {/* known-issue: aiken-wasm-params */} On `main`, the npm toolchain builds `Oracle.jsc` with Aiken but stops on `Kiosk.jsc`
-with an internal error (`JSC0005`): build the pair with Gradle for Aiken until that is fixed. The Java twins always
-build with JuLC.
+`Oracle.jsc` and `Kiosk.jsc` also build with the [Aiken backend](/languages/aiken-backend/).
+For npm, install the [Aiken dependencies](/languages/aiken-backend/#turn-it-on) and set `"onchain": "aiken"` in
+`joust.config.json`. For Gradle, use `joust { onchain = 'aiken' }`.
+The Java twins always build with JuLC.
 
 ## What you built
 

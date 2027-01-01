@@ -4,11 +4,17 @@ The extension has its own version, `major.minor.patch` (the Visual Studio Market
 version bundles the `.jsc` compiler of one JOUST release, named in its entry. A project that uses its own
 `@julclang/joust` gets that version's compiler instead (see the README's "Which compiler runs").
 
+## 0.1.2
+
+- Bundles the compiler of **JOUST 0.1.0-pre4**.
+- Adds syntax highlighting and snippets for `verify invariant` and `verify action` declarations.
+- Available as `vscode-joust-0.1.2.vsix` from [GitHub Releases](https://github.com/bloxbean/joust/releases).
+  Use **Extensions: Install from VSIX...** in VS Code to install it manually.
+
 ## 0.1.1
 
 - Bundles the compiler of **JOUST 0.1.0-pre3**.
-- The first version on the Visual Studio Marketplace (`julc.vscode-joust`), a pre-release. 0.1.0's publication there
-  was stopped by a Marketplace rate limit; 0.1.0 is attached to the JOUST 0.1.0-pre2 release on GitHub only.
+- Distributed as `vscode-joust-0.1.1.vsix` on [GitHub Releases](https://github.com/bloxbean/joust/releases/tag/v0.1.0-pre3).
 
 ## 0.1.0
 
