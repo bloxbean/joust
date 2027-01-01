@@ -7,21 +7,59 @@ import { Tabs, TabItem, Aside, LinkCard, CardGrid } from '@astrojs/starlight/com
 
 By default a JOUST state UTxO holds lovelace and its own thread token, and an action pays lovelace to key hashes. That
 covers counters and vaults, but not a DEX that holds a token reserve, a marketplace that holds the NFT it sells, or a
-treasury that pays a royalty script with a datum. This page covers the four pieces that make those possible
-(ADR-0007):
+treasury that pays a royalty script with a datum. This page covers the four pieces that make those possible:
 
-- **`Funds`**: the native assets a method sees (received, held) and the contract's own policy id;
-- **`accepted`**: exactly which assets a method takes in;
-- **`mint`**: user tokens minted or burned by the contract's own policy;
-- **`Send`**: an output to any address, key or script, with any datum and any value.
+| Piece | `.jsc` | Java |
+|---|---|---|
+| The native assets a method sees (received, held) and the contract's own policy id | `funds` | a `Funds` parameter |
+| Exactly which assets a method takes in | `accept(v)` | `accepted` in the result |
+| User tokens minted or burned by the contract's own policy | `mint(name, n)`, `burn(name, n)` | `mint` in the result |
+| An output to any address, key or script, with any datum and any value | `send(to, v[, d])` | `Send`, `sends` in the result |
 
 A *native asset* (or token) on Cardano is identified by a *policy id* (the hash of the script that controls minting)
 and a token name; a *value* is lovelace plus any number of these. See the [glossary](/reference/glossary/).
 
 ## A constant-product AMM
 
-The `dex` example is one ADA/token pool. Its reserves are what its UTxO holds, so state and funds can never drift
-apart: lovelace above the deposit (`ctx.balance()`) and the token (`funds.held()`).
+The `Dex` example is one ADA/token pool. Its reserves are what its UTxO holds, so state and funds can never drift
+apart: lovelace above the deposit (`balance`) and the token (`funds.held`).
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Dex.jsc"
+import { blake2b_224 } from "std/crypto"
+import { isEmpty } from "std/value"
+
+contract Dex(maxDatumBytes = 256, assetSlots = 2) {
+  state { admin: Key, tokenPolicy: Hash, tokenName: Bytes, lpName: Bytes, lpSupply: Int }
+
+  // Opens an empty pool for (tokenPolicy, tokenName); its LP token is named after the pool id.
+  init(tokenPolicy: Hash, tokenName: Bytes) {
+    return { admin: caller, tokenPolicy, tokenName, lpName: blake2b_224(funds.self), lpSupply: 0 }
+  }
+
+  // Adds the received lovelace and tokenIn tokens; mints LP tokens to the caller.
+  action addLiquidity(tokenIn: Int) payable open {
+    require(received > 0 && tokenIn > 0, "add both ADA and tokens")
+    const reserveToken = funds.held.of(tokenPolicy, tokenName)
+    const minted = lpSupply == 0 ? received : min(received * lpSupply / balance, tokenIn * lpSupply / reserveToken)
+    require(minted > 0, "deposit too small")
+    mint(lpName, minted)
+    send(wallet(caller), Value.asset(funds.policy, lpName, minted))
+    accept(Value.asset(tokenPolicy, tokenName, tokenIn))
+    return { ...state, lpSupply: lpSupply + minted }
+  }
+
+  // ... removeLiquidity, swapAdaForToken, swapTokenForAda, close
+}
+```
+
+`addLiquidity` takes ADA and tokens in (`accept`), mints LP tokens under the contract's own policy (`mint`), and sends
+them to the provider (`send`). Effects are statements: each kind adds up in source order.
+
+</TabItem>
+<TabItem label="Java">
 
 ```java title="examples/dex/src/main/java/org/julclang/state/examples/dex/Dex.java"
 @StateContract(maxDatumBytes = 256, assetSlots = 2)
@@ -54,7 +92,7 @@ public class Dex {
                 Assets.of(p.tokenPolicy(), p.tokenName(), tokenIn));
     }
 
-    /** The enterprise address of a key: never the caller's fee-paying base address (ADR-0007 D6). */
+    /** The enterprise address of a key: never the caller's fee-paying base address. */
     static Address wallet(byte[] key) {
         return new Address(new Credential.PubKeyCredential(new PubKeyHash(key)), Optional.empty());
     }
@@ -62,25 +100,49 @@ public class Dex {
 ```
 
 `addLiquidity` takes ADA and tokens in (`accepted`), mints LP tokens under the contract's own policy (`mint`), and
-sends them to the provider (`sends`), all in one result record. The [DEX tutorial](/tutorials/dex-assets/) walks
-through the whole contract.
+sends them to the provider (`sends`), all in one result record.
 
-## `Funds`
+</TabItem>
+</Tabs>
 
-Declare `Funds` as the last parameter, after `Ctx` if there is one. The client fills it in; the validator checks
-every field.
+The [DEX tutorial](/tutorials/dex-assets/) walks through the whole contract.
 
-| Field | What it holds |
-|---|---|
-| `policy` | This contract's policy id (its script hash). Name your own tokens with it |
-| `self` | The token name of what the method acts on: the instance id, or the object id in an owned method |
-| `received` | Native assets the caller adds in this call. No lovelace entry (that is `ctx.received()`); positive amounts; empty unless the method is `@Payable` |
-| `held` | Native assets the UTxO holds before the call, without lovelace and without its own thread token; empty when creating |
-| `deposits` | Deposits from other contracts in this transaction, for a `@Receives` action only (see [Deposits](/contracts/deposits/)) |
+## `funds`
+
+The client fills these in; the validator checks every field. In Java, declare `Funds` as the last parameter, after
+`Ctx` if there is one. In `.jsc`, read `funds` in an `init`, action or destroy.
+
+| `.jsc` | Java | What it holds |
+|---|---|---|
+| `funds.policy` | `funds.policy()` | This contract's policy id (its script hash). Name your own tokens with it |
+| `funds.self` | `funds.self()` | The token name of what the method acts on: the instance id, or the object id in an owned method |
+| `funds.received` | `funds.received()` | Native assets the caller adds in this call. No lovelace entry (that is `received`); positive amounts; empty unless the method is payable |
+| `funds.held` | `funds.held()` | Native assets the UTxO holds before the call, without lovelace and without its own thread token; empty when creating |
+| `funds.deposits` | `funds.deposits()` | Deposits from other contracts in this transaction, for a receiving action only (see [Deposits](/contracts/deposits/)) |
 
 Only `received` travels in the redeemer. The validator computes `policy`, `self` and `held` from the transaction.
 
-## The result record
+## What a method returns
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+In `.jsc` you write effects as statements, and the lowering builds the result for you:
+
+| Statement | Effect |
+|---|---|
+| `pay(to, n)` | `n` lovelace to the key `to` (cheapest); 0 is skipped |
+| `send(to, v)`, `send(to, v, d)` | An output of `v` to the address `to`, with the inline datum `d` (any value of the contract's own types) |
+| `mint(name, n)`, `burn(name, n)` | `n` more, or fewer, of the own policy's token `name`; the net is what the transaction mints |
+| `accept(v)` | The method takes in `v`; the sum accepted must equal `funds.received` |
+
+Rules (from the [reference](/languages/jsc-reference/#effects-and-audiences)): effects are allowed in an action or a
+destroy. An `init` takes no effect but may read `funds`; `accept` in an instance's `init` is not supported yet
+(`JSC0426`; an owned `init` may accept). `accept` needs `payable` (`JSC0422`). A method that can reach a `pay`, `send`,
+`mint`, `burn` or `deposit` must have `only <field>` or `open` (`JSC0408`).
+
+</TabItem>
+<TabItem label="Java">
 
 A method that does more than return the state returns a record whose components are recognised by name and type:
 
@@ -96,13 +158,37 @@ A method that does more than return the state returns a record whose components 
 [Params, invariants and events](/contracts/params-invariants-events/). A destroy may still return a bare
 `JulcList<Payout>`. `@Init` and `@OwnedInit` may take `Funds` and return `accepted`, but cannot mint, send or pay out.
 
-## `Assets`: values in contract code
+</TabItem>
+</Tabs>
+
+## Values in contract code
+
+Value arithmetic has the same meaning on the JVM and on chain, and every value it returns is canonical (sorted, no
+zero quantities), as the ledger requires.
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+| Expression | Returns |
+|---|---|
+| `Value.none()` | The empty value |
+| `Value.asset(policy, name, n)` | `n` of one asset (`policy` a `Hash`, `name` at most 32 bytes) |
+| `Value.lovelace(n)` | Lovelace as a value |
+| `v + w`, `v - w` | Entry-wise sum or difference |
+| `v.of(policy, name)` | One asset's quantity, 0 if absent |
+| `v.lovelace` | The lovelace in `v` |
+| `v.covers(w)` | Whether `v` holds at least `w` of every entry |
+| `isEmpty(v)`, `withoutLovelace(v)`, `scale(k, v)` | From [`std/value`](/languages/jsc-std/) |
+
+A `Value` may also be a field of the state, the params or a record.
+
+</TabItem>
+<TabItem label="Java">
 
 `Value` arithmetic goes through
 [`Assets`](https://github.com/bloxbean/joust/blob/main/julc-state-api/src/main/java/org/julclang/state/api/Assets.java).
-It has the same API on the JVM and on chain: the JVM body works on maps, the on-chain body
-(`julc-state-api/src/onchain/java`) uses the Plutus V3 native value builtins. Every value it returns is canonical (sorted,
-no zero quantities), as the ledger requires.
+The JVM body works on maps, the on-chain body (`julc-state-api/src/onchain/java`) uses the Plutus V3 native value
+builtins.
 
 | Method | Returns |
 |---|---|
@@ -116,14 +202,43 @@ no zero quantities), as the ledger requires.
 | `Assets.isEmpty(v)` | Whether `v` holds nothing |
 | `Assets.covers(a, b)` | Whether `a` holds at least `b` of every entry (both non-negative) |
 
+{/* unreleased: the withoutLovelace fix */}
+<Aside type="note" title="In the next release">
+A fix to `withoutLovelace` is on `main` and comes with the next JOUST release. In the newest
+[release](https://github.com/bloxbean/joust/releases), the JVM and the `.jsc` interpreters drop the whole empty
+policy, so a value holding a token with a non-empty name under the empty policy loses that token off chain, while the
+validator keeps it. On `main` they remove only the lovelace entry, as the validator does.
+</Aside>
+
 The JVM also has `Assets.check(v, what)`, which the runtime and the harness run on every value a method returns, so a
 JVM test never passes on a value the chain would reject.
 
-## `accepted`: no unwanted tokens
+</TabItem>
+</Tabs>
 
-A `@Payable` method with `Funds` must return `accepted`, and the validator requires `funds.received == accepted`
-exactly. This stops a caller pushing junk tokens into your UTxO, which could make it unspendable through its min-ADA or
-the size of its value. A method that takes anything says so by returning `funds.received()`.
+## Accepting assets: no unwanted tokens
+
+A payable method that reads `funds` must state exactly what it takes in, and the validator requires `funds.received`
+to equal it. This stops a caller pushing junk tokens into your UTxO, which could make it unspendable through its
+min-ADA or the size of its value. A method that takes nothing says `accept(Value.none())` in `.jsc`; a Java method
+that takes anything returns `funds.received()` as `accepted`.
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Market.jsc"
+  // Offers one NFT at price: the listing takes the NFT in.
+  owned init Listing.offer(market: shared, nftPolicy: Hash, nftName: Bytes, price: Int) payable {
+    require(!market.paused, "the market is paused")
+    require(price >= 2_000_000, "price below 2 ADA")
+    require(received == 0, "a listing takes the NFT, not ADA")
+    accept(Value.asset(nftPolicy, nftName, 1))
+    return { seller: caller, nftPolicy, nftName, price }
+  }
+```
+
+</TabItem>
+<TabItem label="Java">
 
 ```java title="examples/market/src/main/java/org/julclang/state/examples/market/Market.java"
 /** Offers one NFT at {@code price}: the listing takes the NFT in. */
@@ -136,9 +251,12 @@ public static Listed offer(@Shared Config c, byte[] nftPolicy, byte[] nftName, B
 }
 ```
 
-`@Payable` governs both `ctx.received()` and `funds.received()`: without it, both must be zero.
+</TabItem>
+</Tabs>
 
-## `mint`: tokens of your own policy
+`payable` (`@Payable`) governs both `received` and `funds.received`: without it, both must be zero.
+
+## Minting tokens of your own policy
 
 The contract's policy mints its lifecycle tokens (instances, objects, intents) and can also mint **user tokens**. The
 token name decides which is which:
@@ -146,7 +264,28 @@ token name decides which is which:
 - **reserved:** 32 bytes (an instance), or 29 bytes starting with `0x4F` (an object) or `0x49` (an intent);
 - **user:** any other name, 0 to 31 bytes.
 
-Return `mint` from an action: positive amounts mint, negative burn. The dex burns LP tokens on the way out:
+An action mints with `mint` and burns with `burn` (in Java, a positive or negative `mint` in the result). The dex
+burns LP tokens on the way out:
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Dex.jsc"
+  // Burns lp LP tokens (offered by the caller); pays the provider its share of both reserves.
+  action removeLiquidity(lp: Int) payable open {
+    require(lp > 0 && lp <= lpSupply, "bad LP amount")
+    const adaOut = balance * lp / lpSupply
+    const tokenOut = funds.held.of(tokenPolicy, tokenName) * lp / lpSupply
+    burn(lpName, lp)
+    accept(Value.asset(funds.policy, lpName, lp))
+    pay(caller, adaOut)
+    send(wallet(caller), Value.asset(tokenPolicy, tokenName, tokenOut))
+    return { ...state, lpSupply: lpSupply - lp }
+  }
+```
+
+</TabItem>
+<TabItem label="Java">
 
 ```java title="examples/dex/src/main/java/org/julclang/state/examples/dex/Dex.java"
 /** Burns {@code lp} LP tokens; pays the provider its share of both reserves. */
@@ -163,27 +302,62 @@ public static Moved removeLiquidity(Pool p, BigInteger lp, Ctx ctx, Funds funds)
 }
 ```
 
-The caller sends the LP tokens in (`accepted = lpTokens`) and the method burns them (`mint = −lpTokens`).
+</TabItem>
+</Tabs>
+
+The caller sends the LP tokens in (accepted) and the method burns them.
 
 **How minting is checked.** The transaction's mint redeemer for the policy is `ByAction(by)`, naming the state input
 whose method mints. The minting policy checks that the input at `by` sits at the state address, holds a reserved token
 and is spent with a method that can mint. That method's validator checks the mint redeemer names its own input, that
 every declared entry has a user-kind name under the own policy and a non-zero amount, and that the whole mint under the
-policy equals the declared mint exactly (I28). One transition per transaction owns the policy's mint. A method whose
-`mint` is empty needs no mint redeemer, and requires that nothing is minted under the policy.
+policy equals the declared mint exactly. One transition per transaction owns the policy's mint. A method that mints
+nothing needs no mint redeemer, and requires that nothing is minted under the policy.
 
-Name per-instance tokens after the instance, as the dex does with `blake2b_224(funds.self())`: one name per pool, so
+Name per-instance tokens after the instance, as the dex does with `blake2b_224(funds.self)`: one name per pool, so
 one pool's LP tokens can never redeem another's reserves.
 
-## `Send`: outputs to anyone
+## Sends: outputs to anyone
 
-`Send(Address to, Value value, OutputDatum datum)` asks for an output at any address, key or script, with any datum
-(none, a hash or inline) and at least `value`. Build lists with `Sends.none()`, `Sends.of(to, value, datum)` and
-`Sends.add(sends, to, value, datum)`, and datums with `Datum.inline(data)` or `Datum.none()`. `Payout` stays the cheap
-form for lovelace to a key.
+A send asks for an output at any address, key or script, with any datum and at least the given value. A payout
+(`pay`, `Payout`) stays the cheap form for lovelace to a key.
 
-The `market`'s `buy` pays the seller with a payout, delivers the NFT with a send, and pays a royalty to a script
+The market's `buy` pays the seller with a payout, delivers the NFT with a send, and pays a royalty to a script
 address with an inline datum:
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Market.jsc"
+  // The royalty output's datum: which NFT sold, and for how much.
+  type Royalty = { nftPolicy: Hash, nftName: Bytes, price: Int }
+
+  // Buys a listing: pays exactly its price, receives the NFT.
+  owned destroy Listing.buy(market: shared) payable open {
+    require(!market.paused, "the market is paused")
+    require(received == price, "pay exactly the price")
+    require(caller != seller, "the seller cannot buy their own listing")
+    const fee = price * market.feeBps / 10_000
+    const royalty = price * market.royaltyBps / 10_000
+    // The seller gets the price less fee and royalty, plus the listing's deposit (balance).
+    pay(seller, price - fee - royalty + balance)
+    // A zero fee pays nothing (pay skips a zero amount), as examples/market's fee.signum() > 0 does.
+    pay(market.admin, fee)
+    send(wallet(caller), funds.held)
+    if royalty > 0 { send(market.royaltyVault, Value.lovelace(royalty), Royalty { nftPolicy, nftName, price }) }
+    accept(Value.none())
+  }
+```
+
+`wallet(k)` is the enterprise address of a key (see the pitfall below); `script(h)` is a script's address. The datum
+is any value of the contract's own types, encoded by generated code.
+
+</TabItem>
+<TabItem label="Java">
+
+`Send(Address to, Value value, OutputDatum datum)` takes any datum (none, a hash or inline). Build lists with
+`Sends.none()`, `Sends.of(to, value, datum)` and `Sends.add(sends, to, value, datum)`, and datums with
+`Datum.inline(data)` or `Datum.none()`.
 
 ```java title="examples/market/src/main/java/org/julclang/state/examples/market/Market.java"
 JulcList<Send> nft = Sends.of(wallet(ctx.caller()), funds.held(), new OutputDatum.NoOutputDatum());
@@ -204,6 +378,9 @@ public static PlutusData royalty(Listing l) {
 `constrData(0, mkCons(a, mkCons(b, mkNilData())))`.
 </Aside>
 
+</TabItem>
+</Tabs>
+
 ### The output verifier
 
 A send cannot be tagged with the sender's input, because its datum belongs to the recipient. Without a tag, one output
@@ -211,14 +388,14 @@ could satisfy two obligations: two instances owing Bob 10 ADA with the same datu
 output (*double satisfaction*). So sends are claimed in a transaction-wide registry, kept by a shared withdraw-zero
 script,
 [`OutputVerifier`](https://github.com/bloxbean/joust/blob/main/julc-state-verifier/src/main/java/org/julclang/state/verifier/OutputVerifier.java)
-in `julc-state-verifier` (ADR-0007 D5):
+in `julc-state-verifier`:
 
 - **The verifier** runs as a withdrawal; its redeemer lists `OutputClaim(output, by)` with output indices strictly
   increasing and in range. So each output is claimed at most once.
 - **Each transition with sends** reads the registry from the transaction's redeemers, takes its own claims (those with
   `by` equal to its input), and requires exactly one claim per send, in order.
-- **A claimed output must** sit at `send.to`, carry exactly `send.datum`, have no reference script and hold at least
-  `send.value`. It may **not** sit at the payment credential of any input the transaction spends, so a continuing
+- **A claimed output must** sit at the send's address, carry exactly its datum, have no reference script and hold at
+  least its value. It may **not** sit at the payment credential of any input the transaction spends, so a continuing
   output (of this or any script) never passes as a send. And its inline datum may not equal any input's reference or
   `IntentRefund` of one, so it can never also count as a JOUST payout or refund.
 
@@ -227,28 +404,40 @@ every send after balancing.
 
 ## What the validator checks: the exact value
 
-A contract is *asset-aware* if any method takes `Funds` or returns `sends` or `mint`. Every transition of an
-asset-aware contract checks, over full multi-asset values (I26):
+A contract is *asset-aware* if any method reads `funds` or sends or mints. Every transition of an asset-aware contract
+checks, over full multi-asset values:
 
 ```
-out.value == in.value + lovelace(ctx.received) + accepted + mint − Σ payouts − Σ sends.value
+out.value == in.value + lovelace(received) + accepted + mint − Σ payouts − Σ sends.value
 ```
 
 For a creation, the input is the deposit plus the minted thread token. For a destroy there is no output: everything
 except the burned token must be allocated. Contracts that are not asset-aware keep the cheaper lovelace-only check.
 
-| Invariant | Meaning (ADR-0007 §3) |
-|---|---|
-| I26 | The state output's value is exactly the input plus what was received and minted, less what was paid and sent; a destroy allocates everything |
-| I27 | Only reserved-kind names are lifecycle tokens; lifecycle redeemers never mint or burn user tokens |
-| I28 | User tokens are minted or burned only through `ByAction(by)`, by the transition at `by`, exactly as declared |
-| I29 | Every send has its own claim in the output registry; each output is claimed at most once |
-| I30 | A claimed output is never at a spent input's payment credential and never carries a JOUST payout or refund tag |
-| I31 | `funds.received` equals `accepted`; no reserved-kind token of the own policy is received, sent or minted |
+What this adds up to:
+
+- The state output's value is exactly the input plus what was received and minted, less what was paid and sent; a
+  destroy allocates everything.
+- Only reserved-kind names are lifecycle tokens; lifecycle redeemers never mint or burn user tokens.
+- User tokens are minted or burned only through `ByAction(by)`, by the transition at `by`, exactly as declared.
+- Every send has its own claim in the output registry; each output is claimed at most once.
+- A claimed output is never at a spent input's payment credential and never carries a JOUST payout or refund tag.
+- `funds.received` equals what the method accepts; no reserved-kind token of the own policy is received, sent or
+  minted.
 
 ## Calling asset-aware methods
 
-<Tabs syncKey="lang">
+<Tabs syncKey="client">
+<TabItem label="JavaScript">
+
+```js title="js/joust-runtime/test/examples.test.js (Dex)"
+const d = dex.at((await dex.deploy(admin, { tokenPolicy: policy, tokenName: name })).instance);
+// pay: lovelace, and assets as [[policy, [[name, quantity]]]]
+await d.call(lp, 'addLiquidity', { tokenIn: 100_000n }, { lovelace: 100n * ADA, assets: [[policy, [[name, 100_000n]]]] });
+await d.call(trader, 'swapAdaForToken', { minOut: expect }, { lovelace: 10n * ADA });
+```
+
+</TabItem>
 <TabItem label="Java">
 
 ```java title="examples/dex/src/test/java/org/julclang/state/examples/dex/DexDevnetTest.java"
@@ -260,39 +449,39 @@ dex.swapAdaForToken(trader, expect, ADA.multiply(BigInteger.TEN), Assets.none())
 ```
 
 </TabItem>
-<TabItem label="JavaScript">
-
-```js title="js/joust-runtime/test/examples.test.js (Dex)"
-const d = dex.at((await dex.deploy(admin, { tokenPolicy: policy, tokenName: name })).instance);
-// pay: lovelace, and assets as [[policy, [[name, quantity]]]]
-await d.call(lp, 'addLiquidity', { tokenIn: 100_000n }, { lovelace: 100n * ADA, assets: [[policy, [[name, 100_000n]]]] });
-await d.call(trader, 'swapAdaForToken', { minOut: expect }, { lovelace: 10n * ADA });
-```
-
-</TabItem>
 </Tabs>
 
 ## Rules and limits
 
-- `Funds` is the last parameter. `@Payable` with `Funds` requires `accepted` in the result; `accepted` without
-  `@Payable` and `Funds` is an error.
-- `@StateContract(assetSlots)` (default 4 for asset-aware contracts, 0 otherwise; 0 to 64) sizes the min-ADA deposit
-  for the assets a state UTxO may hold, about 80 bytes each. Set it to what you expect: the dex uses 2.
-- One minting transition per transaction per policy, and no user minting at init.
-- An asset-aware contract cannot have `@Batched` actions: intents carry only lovelace.
+- `assetSlots` (a contract option in `.jsc`, `@StateContract(assetSlots)` in Java; default 4 for asset-aware
+  contracts, 0 otherwise; 0 to 64) sizes the min-ADA deposit for the assets a state UTxO may hold, about 80 bytes
+  each. Set it to what you expect: the dex uses 2.
+- In Java, `Funds` is the last parameter; `@Payable` with `Funds` requires `accepted` in the result, and `accepted`
+  without `@Payable` and `Funds` is an error. In `.jsc`, a payable method that reads `funds`, sends, mints or burns
+  must `accept` (`JSC0423`).
+- One minting transition per transaction per policy, and no user minting at creation.
+- An asset-aware contract cannot have batched actions (`JSC0424`): intents carry only lovelace.
 - The 32-byte CIP-68 shape (label plus a 28-byte hash) is a reserved name under your own policy; such tokens need their
   own minting policy.
-- Asset-aware contracts pay for full-value accounting, and a transaction with sends runs the output verifier too. The
-  dex validator is 12,008 bytes plus the 703-byte output verifier, shared (examples/README.md).
+- Asset-aware contracts pay for full-value accounting, and a transaction with sends runs the output verifier too.
+  Measured with the compiler of the next release, the Java dex validator is 8,548 bytes and its `.jsc` twin 9,212
+  bytes, plus the shared output verifier (about 1.2 KB).
 
 ## Pitfalls
 
 <Aside type="caution" title="Send to the enterprise address, not the fee payer's">
 The runtime's transaction builder (QuickTx, from cardano-client-lib) may take the fee from an output at the fee
-payer's address. A send there could be eaten by the fee, so the runtime refuses it before submitting with an error that says
-so. Send to the recipient's enterprise address (payment key, no stake part), as the examples' `wallet(key)` helpers
-do. Payouts go to enterprise addresses already.
+payer's address. A send there could be eaten by the fee, so the runtime refuses it before submitting with an error that
+says so. Send to the recipient's enterprise address (payment key, no stake part): `wallet(k)` in `.jsc`, or a helper
+like the examples' `wallet(key)` in Java. Payouts go to enterprise addresses already.
 </Aside>
+
+- **A send with no datum to a script address locks its funds.** The runtime warns.
+- **Debugging a refusal:** build with traces (`npx joust build --traces`; in Gradle, the processor option `-Ajoust.traces=true`, or `-Pjoust.traces` from the
+  next release, as [Require and errors](/contracts/require-and-errors/) shows) so every
+  failing check traces its name.
+
+Java only (the `.jsc` lowering handles these for you):
 
 - **Do not take a `Value` method argument.** JuLC decodes a redeemer field typed `Value` as a constructor, and it
   fails. Take quantities as `BigInteger` and names as `byte[]` (as the dex does), or `PlutusData` if you must. Values a
@@ -300,16 +489,14 @@ do. Payouts go to enterprise addresses already.
 - **A `Value` cannot be a loop accumulator** in JuLC. Use recursion.
 - **Datums must be canonical.** cardano-client-lib writes inline datums in canonical CBOR, map keys sorted. A datum or
   memo with a map must already be in key order (`SortedMaps`), or the on-chain equality fails.
-- **A send with no datum to a script address locks its funds.** The runtime warns.
 - **Off-chain code of your own:** a QuickTx `ScriptTx` balances only lovelace from the fee payer. The JOUST runtime
   collects the UTxOs holding the offered assets for you; code that builds its own transactions must do the same.
-- **Debugging a refusal:** build with `-Pjoust.traces` (`-Ajoust.traces=true`) so every failing check traces its
-  name.
 
 ## Reference
 
+- [.jsc reference: values and funds](/languages/jsc-reference/#values-and-funds), [effects](/languages/jsc-reference/#effects-and-audiences)
 - [State API: `Assets`, `Funds`, `Send`, `Sends`, `Datum`](/reference/state-api/)
-- ADR-0007: [Architecture decisions](/project/architecture-decisions/)
+- The design and its reasons: [Architecture decisions](/project/architecture-decisions/)
 
 ## Next steps
 
@@ -317,5 +504,5 @@ do. Payouts go to enterprise addresses already.
   <LinkCard title="Tutorial: a DEX with LP tokens" href="/tutorials/dex-assets/" description="The dex and market examples end to end." />
   <LinkCard title="Deposits" href="/contracts/deposits/" description="Pay into another contract's instance in the same transaction." />
   <LinkCard title="Ctx, funds and payouts" href="/contracts/ctx-and-funds/" description="Lovelace, balances and payouts." />
-  <LinkCard title="Security model" href="/contracts/security-model/" description="How the invariants fit together." />
+  <LinkCard title="Security model" href="/contracts/security-model/" description="How the guarantees fit together." />
 </CardGrid>

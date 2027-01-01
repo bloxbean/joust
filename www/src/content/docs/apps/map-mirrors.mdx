@@ -1,19 +1,19 @@
 ---
-title: MerkleMap mirrors
-description: How JOUST keeps MerkleMaps off chain - mirrors over Aiken's MPF that answer the engine's proofs, persist in LevelDB, IndexedDB or RocksDB, and rebuild from chain history.
+title: BigMap mirrors
+description: How JOUST keeps BigMaps (MerkleMaps) off chain - mirrors over Aiken's MPF that answer the engine's proofs, persist in LevelDB, IndexedDB or RocksDB, and rebuild from chain history.
 ---
 
 import { Aside, Steps, Tabs, TabItem, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
-A [MerkleMap](/contracts/merklemaps/) keeps a contract's large map off chain. The datum stores only the map's
+A [BigMap](/contracts/merklemaps/) (`BigMap<K, V>` in `.jsc`, `MerkleMap` in Java) keeps a contract's large map off
+chain. The datum stores only the map's
 **root**, a 32-byte hash of a Merkle Patricia Forestry (MPF) holding every entry. A call that reads or writes entries
 carries **proofs** against that root, which JOUST's map verifier checks on chain. So someone off chain must hold the
 map itself, to produce those proofs. That copy is a **mirror**.
 
 This page is about the off-chain side: where mirrors live, how they answer the engine, how they are cached, and how a
 missing one is rebuilt from the chain without trusting anyone. For writing contracts with maps, see
-[MerkleMaps](/contracts/merklemaps/) and the [Token tutorial](/tutorials/token-merklemap/). The design is ADR-0015
-§13.12.
+[BigMaps](/contracts/merklemaps/) and the [Token tutorial](/tutorials/token-merklemap/).
 
 ## Why a map needs off-chain data
 
@@ -72,8 +72,8 @@ const rt = joustRuntime({ provider, contracts, clock, networkId: 0, deployments,
 Options: `provider` (with `assetHistory` and `redeemers`, to rebuild from the chain) and `cache` (to persist). Without
 a cache, mirrors live in memory for the process.
 
-Aiken's MPF and JOUST's on-chain MPF (CCL's, on the JVM) agree on every recorded map: in ADR-0015's spike, all 52 roots
-and all 70 proofs of the recorded Token and Locker claims were equal as Data.
+Aiken's MPF and JOUST's on-chain MPF (CCL's, on the JVM) agree on every recorded map: when JOUST adopted the
+mirrors, all 52 roots and all 70 proofs of the recorded Token and Locker claims were equal as Data.
 
 ## Rebuilding from the chain
 
@@ -104,7 +104,7 @@ same way.
 
 <Aside type="note" title="Providers with history">
 Rebuilding needs a provider with `assetHistory` and `redeemers`: `blockfrostProvider` (Blockfrost and Yaci Store) has
-both. Ogmios alone has no history, so a map contract over Ogmios needs mirrors the app built itself, or an indexer
+both. Ogmios alone has no history, so a BigMap contract over Ogmios needs mirrors the app built itself, or an indexer
 beside it.
 </Aside>
 
@@ -152,7 +152,14 @@ RocksDB is native and never enters the Wasm engine: the runtime loads it by name
 
 ## Reading map values
 
-A page or app can read a map without a transaction. The decoded state gives the map's root:
+A page or app can read a map without a transaction. For a token whose balances are a BigMap:
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Token.jsc (abridged)"
+contract Token(maxDatumBytes = 160) {
+  state { admin: Key, supply: Int, balances: BigMap<Key, Int> }
+```
+
+the decoded state gives the map's root:
 
 ```js
 const state = await token.at(id).state();   // { admin, supply, balances: { root, reads, writes } }
@@ -182,7 +189,8 @@ const hex = await mirror.get(state.balances.root, ownerKeyHash);
 </Tabs>
 
 Keys and values are the raw bytes the contract used, as hex; an absent key is `null` (page) or `undefined` (mirror).
-`MerkleMaps.putInt` stores a non-negative integer as its minimal big-endian bytes, zero as the empty byte string:
+A `BigMap<K, Int>` stores a non-negative integer as its minimal big-endian bytes, and setting a key to zero removes it
+(`MerkleMaps.setInt`; Java's `MerkleMaps.putInt` stores zero as the empty byte string instead):
 
 ```js
 const balance = hex ? BigInt('0x' + hex) : 0n;
@@ -198,8 +206,8 @@ history`. Prefer mirrors.
 ## Next steps
 
 <CardGrid>
-  <LinkCard title="MerkleMaps" href="/contracts/merklemaps/" description="Writing contracts with maps, and what the validator checks." />
-  <LinkCard title="Token balances in a MerkleMap" href="/tutorials/token-merklemap/" description="A token contract built on a map, end to end." />
+  <LinkCard title="BigMaps" href="/contracts/merklemaps/" description="Writing contracts with maps, and what the validator checks." />
+  <LinkCard title="Token balances in a BigMap" href="/tutorials/token-merklemap/" description="A token contract built on a map, end to end." />
   <LinkCard title="Pages: worker, Vite, static builds" href="/apps/pages/" description="The worker that holds a page's mirrors." />
   <LinkCard title="@julclang/joust-runtime reference" href="/reference/joust-runtime/" description="mapMirror, levelMirrorCache and the rest." />
 </CardGrid>

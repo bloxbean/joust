@@ -6,13 +6,27 @@ builds a private copy and checks every internal link (run it before you finish).
 
 ## Who reads this
 
-Two readers, often the same person on different days:
-- **Beginners**: a Java or JavaScript developer new to Cardano, or new to JOUST. They need the why, a working first
-  run, and the next step. Explain each Cardano term once, where it is first needed (UTxO, datum, redeemer, minting
-  policy, reference script, CIP-30), and link to the glossary.
-- **Advanced users**: building real apps. They need precise rules, limits, exact signatures and the reason behind
+Three readers, and the advanced reader each of them becomes:
+- **Newcomers from any language** (TypeScript or JavaScript, Python, Rust, Go, and so on), often new to Cardano.
+  They meet `.jsc` and npm first, and **never need Java**: Start here and the tutorials must not require a JDK. They
+  need the why, a working first run and the next step. Explain each Cardano term once, where it is first needed
+  (UTxO, datum, redeemer, minting policy, reference script, CIP-30), and link to the glossary.
+- **Aiken developers.** They know eUTxO, want the plumbing generated (transactions, off-chain checks, typed clients),
+  and want to read the validator in Aiken. Their front door is [For Aiken developers](/start/for-aiken-developers/).
+- **Java developers.** They have the "JOUST for Java" group, and a Java tab on every page that shows contract code.
+- **Advanced users**, building real apps. They need precise rules, limits, exact signatures and the reason behind
   each design choice. Explain the reason in the page itself; for the full argument, link to
   [Architecture decisions](/project/architecture-decisions/).
+
+## Default language
+
+- **Contract code:** `.jsc` first; Java second, in a synced tab, where the feature exists in Java.
+- **Calling code:** TypeScript or JavaScript first; Java second.
+- **Build and run commands:** npm (`npm create joust`, `npx joust ...`, `npm test`) first; Gradle second.
+- A page that only makes sense with a JDK belongs in "JOUST for Java", or keeps the JDK part in a Gradle tab.
+- `.jsc` is the default and the first language, and it is a **preview**: say so where a page tells the reader to
+  depend on it (compiled hashes may still change; an independent security review of how `.jsc` compiles to the
+  validator is pending). Never call it "recommended": that word waits for the review.
 
 ## Voice
 
@@ -28,15 +42,40 @@ Two readers, often the same person on different days:
   mention must exist in the repository. Open the source and check it. Prefer code taken from `examples/` (real,
   tested contracts) over code you write; when you write code, make it consistent with the examples' style and
   with the APIs as they are.
-- Contract code is the JuLC subset of Java: `BigInteger` (never `int`/`long`), records and sealed interfaces, no
-  generic records, immutable locals (loop accumulators aside), `Require.that(cond, "msg")`, `byte[]` compared with
+- **`.jsc` code** follows `docs/reference/jsc-2-*.md` and the checker in `julc-state-dsl`: never write a modifier,
+  `std` function, option or diagnostic code that is not there. Prefer `.jsc` taken from `examples/dsl` (tested
+  twins of the Java examples), `examples/dsl-aiken*` and the templates in `js/create-joust`, and give the fence a
+  `title` with the real path. A snippet you write yourself must compile: run it through `npx joust build` (or the
+  toolchain) before it goes in a page.
+- **Java contract code** is the JuLC subset of Java: `BigInteger` (never `int`/`long`), records and sealed interfaces,
+  no generic records, immutable locals (loop accumulators aside), `Require.that(cond, "msg")`, `byte[]` compared with
   `ByteStringLib.equals` (never `==` or `.equals`). See `CLAUDE.md` (Gotchas) and `julc-state-api`.
 - Cite the source when it helps an advanced reader: `julc-state-api/src/main/java/org/julclang/state/api/Ctx.java`,
   `examples/token/...`. Link to GitHub: `https://github.com/bloxbean/joust/blob/main/<path>`.
 - No JOUST, JuLC or cardano-client-lib version numbers in pages: link to the releases page or write `<version>` (see
   **Versions** below; the build enforces it).
-- **No ADR numbers in pages** (no `ADR-0022`, no `D3` or `I4`): readers do not know them. Say what the decision
-  is instead. Only the Architecture decisions page names ADRs.
+- **No ADR numbers or design ids in pages**: no `ADR-0022`, and no decision, invariant, milestone, finding or
+  revision ids (`D3`, `I4`, `M3a`, `F13`, `C210`, `r24`), in prose or in headings. Readers do not know them. Say what
+  the decision is instead. Only the Architecture decisions page names ADRs.
+- **Not in a release yet.** The site is published from `main`, so it can describe work that no release has. Where a
+  page relies on such a feature, say so in one Aside, marked so it can be found and removed after the release:
+
+  ```mdx
+  {/* unreleased: <feature> */}
+  <Aside type="note" title="In the next release">
+  The Aiken backend is on `main` and comes with the next JOUST release; the newest
+  [release](https://github.com/bloxbean/joust/releases) does not have it yet.
+  </Aside>
+  ```
+
+  Not in the newest release: native `joust new` defaulting to `.jsc` on Gradle, source verification
+  (`joust verify`, `build --verify`, `joustVerify` and `@julclang/joust-proof` require JDK 25 and Z3),
+  the Aiken backend (`--onchain aiken`, `onchain = 'aiken'`, `@julclang/joust-aiken`);
+  `joust scenario`, `joust explore`, `joust visualize`, `joust abi diff --upgrade`, `joust test --coverage`, the
+  playground's transitions and coverage view and `TransitionCoverage`; the smaller JuLC scripts (sizes measured on
+  `main`); the `withoutLovelace` fix; the Gradle plugin's `-Pjoust.traces`; Gradle's `joust visualize` and
+  `joust scenario`; the template's `scenarios/` folder; `@julclang/state-client`'s `blake2b256Hex` export. Known bugs on
+  `main` carry `{/* known-issue: <name> */}` beside their one-sentence note, so all of them can be removed together. Check `git log v<newest release>..origin/main` when in doubt.
 - Numbers (script sizes, budgets, fees) only from the repository (examples/README.md tables, ADRs), with the
   context they were measured in.
 
@@ -57,18 +96,30 @@ Two readers, often the same person on different days:
   it fails on any other prerelease version literal (`<major>.<minor>.<patch>-pre<n>...`) under `src/`, and on final
   versions in the shapes pages use (`create-joust@1.2.3`, `@julclang/joust@1.2.3`, `joustVersion=1.2.3`,
   `version '1.2.3'`, `org.julclang:julc-state-api:1.2.3`), and prints how many markers it honoured.
-- **Getting started goes through `joust`:** pages tell a new reader to install the `joust` command and run `joust new`
-  (or `npm create joust@latest` on the npm path), then to check the project's JOUST version against the releases page.
+- **Getting started goes through npm:** pages tell a new reader to run `npm create joust@latest my-app` (Node 22).
+  Java readers use the native `joust new` (Homebrew or a release's archives); give it `-l jsc` for a `.jsc` Gradle
+  project across releases. On main the native CLI also defaults to `.jsc` and accepts `--onchain julc|aiken`.
+  Then the reader checks the project's JOUST version against the releases page.
   A JOUST checkout (`git clone`) is for running the examples or building unreleased code, never the first step.
 - **Java path:** JDK 25 and Gradle. JOUST's releases (pre-releases so far) are in the BloxBean release repository,
   `https://repo.bloxbean.org/maven/releases`, with the JuLC they need (recent releases are on Maven Central too). `joust new`
   (the native `joust`, from Homebrew `bloxbean/tap/joust` or a release's archives) writes a project whose
   `build.gradle` applies the Gradle plugin `org.julclang.joust`, which adds every dependency at matching versions.
   Dependencies by hand: see [Gradle builds](/apps/gradle-builds/) and any `examples/<name>/build.gradle`.
-- **npm path (experimental):** Node 22 or newer, no JDK, no GraalVM. The npm packages (`@julclang/joust`,
-  `@julclang/joust-runtime`, `@julclang/state-client`, `create-joust`) are on npmjs.org:
-  `npm create joust@latest my-app`. They run JOUST's toolchain and runtime as Wasm built with GraalVM Web Image, itself experimental: say so in
-  an `Aside type="caution"` on a page about the npm path.
+- **npm path:** Node 22 or newer, no JDK, no GraalVM: `npm create joust@latest my-app`. It is a supported path, as
+  Gradle is (never call it experimental or second; never call Java "the first-class path"). The packages
+  (`@julclang/joust`, `@julclang/joust-runtime`, `@julclang/state-client`, `@julclang/joust-aiken`, `create-joust`)
+  are on npmjs.org. They run JOUST's toolchain and runtime as Wasm built with GraalVM Web Image; mention that only
+  where it matters (the engine's size, a browser limit).
+- **Status, said once per page where it matters:** the project is experimental and pre-release (see above); `.jsc` is
+  a preview (see "Default language"); the Aiken backend is a preview; the native `joust` exists for macOS arm64 and
+  Linux x86_64 and arm64.
+- **The Aiken backend** is a build option for `.jsc` contracts, not a language. Turn it on with
+  `npm create joust@latest my-app -- --onchain aiken` or `"onchain": "aiken"` in `joust.config.json`, or in Gradle
+  with `joust { onchain = 'aiken' }`. It needs the Aiken compiler at exactly the pinned version (`@aiken-lang/aiken`
+  as a dev dependency, which `create-joust` adds, or `aiken` on PATH). Java contracts always build with JuLC. Pages
+  and workers never compile: `joust dev` and `vite build` serve them an Aiken build. The npm playground refuses an
+  Aiken project; a Gradle project's playground runs it. It is not in a release yet (see above).
 - **Yaci DevKit** is the local network: `yaci-devkit up --enable-yaci-store` (Yaci Store's Blockfrost-compatible API
   on `:8080`, admin API on `:10000`, Yaci Viewer explorer on `:5173`).
 - **Preview** (public testnet) through Blockfrost: `BLOCKFROST_PREVIEW_PROJECT_ID` (never in a page; `joust dev` and
@@ -96,13 +147,18 @@ Opening paragraph: what this is and when you need it.
 ```
 
 - Import only the components you use.
-- **Languages side by side:** where Java, `.jsc` and JavaScript all apply, use
-  `<Tabs syncKey="lang">` with `<TabItem label="Java">`, `<TabItem label=".jsc">`, `<TabItem label="JavaScript">`
-  (the same labels everywhere, so a reader's choice follows them across pages). Use ```` ```java ````,
-  ```` ```jsc ````, ```` ```js ````, ```` ```ts ````, ```` ```sh ````, ```` ```json ```` fences. Give a fence a
-  `title="examples/token/.../Token.java"` when it shows a real file.
+- **Tabs, three kinds, the same labels and order everywhere** (so a reader's choice follows them across pages):
+  - contract code: `<Tabs syncKey="contract">` with `<TabItem label=".jsc">` then `<TabItem label="Java">`;
+  - calling code: `<Tabs syncKey="client">` with `<TabItem label="TypeScript">` (or `JavaScript`) then
+    `<TabItem label="Java">`;
+  - build and run commands: `<Tabs syncKey="build">` with `<TabItem label="npm">` then `<TabItem label="Gradle">`.
+
+  Never label a build path "Java". Where a feature does not exist in `.jsc`, keep the Java tab and say in the `.jsc`
+  tab what to use instead. Use ```` ```jsc ````, ```` ```java ````, ```` ```ts ````, ```` ```js ````, ```` ```sh ````,
+  ```` ```json ```` fences. Give a fence a `title="examples/dsl/.../Token.jsc"` when it shows a real file.
 - **Tutorials** use `<Steps>` for the ordered parts, end with a working result the reader can see, and say what each
-  step taught. Build on a real example in `examples/`.
+  step taught. Build on a real example: its `.jsc` twin in `examples/dsl` first, the Java one in `examples/<name>`
+  in the Java tab. A run step must be one that works: from a template or a tested flow, never untested.
 - **Guides** explain one feature fully: what, when, how (with code), the rules and limits, what is generated and
   checked on chain, pitfalls, and links to the reference.
 - **Reference** pages are exhaustive and scannable: tables of every element, option and default, from the source.

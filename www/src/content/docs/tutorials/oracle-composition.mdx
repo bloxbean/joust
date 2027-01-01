@@ -1,19 +1,27 @@
 ---
 title: Oracle and composition
-description: Run a price oracle and a shop that reads it with @Reads, then put calls to both contracts into one atomic transaction with Compose.
+description: Run a price oracle and a kiosk that reads it from a reference input, then put calls to both contracts into one atomic transaction.
 ---
 
-import { Steps, Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
+import { Tabs, TabItem, Steps, Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
-In this tutorial you run `examples/oracle`: an `Oracle` contract that a publisher updates with a price, and a `Shop`
-that sells credits at that price. The shop reads the oracle's state with [`@Reads`](/contracts/reads-and-composition/),
-checked on chain, without spending it. Then you compose a purchase and another oracle's update into one transaction,
-and see `Compose` refuse a transaction that would spend the same instance twice.
+In this tutorial you run an `Oracle` contract that a publisher updates with a price, and a `Kiosk` that sells credits
+at that price. The kiosk [reads](/contracts/reads-and-composition/) the oracle's state, checked on chain, without
+spending it. Then you compose a purchase and another oracle's update into one transaction, and see a composition
+refused when it would spend the same instance twice. The contracts are
+[`Oracle.jsc`](https://github.com/bloxbean/joust/blob/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Oracle.jsc)
+and
+[`Kiosk.jsc`](https://github.com/bloxbean/joust/blob/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Kiosk.jsc);
+their Java twins are `Oracle` and `Shop` in
+[`examples/oracle`](https://github.com/bloxbean/joust/tree/main/examples/oracle). (The `.jsc` reader is called `Kiosk`
+because `examples/dsl` already has a `Shop.jsc`.)
 
 <Aside type="caution" title="Experimental, pre-release">
-JOUST is experimental and pre-release (not for production). The tutorial runs in a JOUST checkout with JDK 25; for your own project, start
-from `joust new` ([Quick start: Java & Gradle](/start/quick-start-java/)).
-You also need Yaci DevKit: `yaci-devkit up --enable-yaci-store`.
+
+JOUST is experimental and pre-release: use it on DevKit and testnets, never to hold value. `.jsc` is a preview: the
+same file may compile to a different script hash in a later JOUST, and an independent security review of how `.jsc`
+compiles to the validator is pending.
+
 </Aside>
 
 ## The two contracts
@@ -21,6 +29,33 @@ You also need Yaci DevKit: `yaci-devkit up --enable-yaci-store`.
 <Steps>
 
 1. **The oracle** stores a price and when it was set:
+
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Oracle.jsc"
+   contract Oracle {
+     state { publisher: Key, price: Int, updatedAt: Int }
+
+     init(price: Int) {
+       require(price > 0, "price must be positive")
+       return { publisher: caller, price, updatedAt: validFrom }
+     }
+
+     // A new price, stamped with this call's window start.
+     action post(newPrice: Int) only publisher {
+       require(newPrice > 0, "price must be positive")
+       return { ...state, price: newPrice, updatedAt: validFrom }
+     }
+
+     destroy close() only publisher {
+       pay(publisher, balance)
+     }
+   }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
 
    ```java title="examples/oracle/src/main/java/org/julclang/state/examples/oracle/Oracle.java"
    @StateContract
@@ -42,10 +77,50 @@ You also need Yaci DevKit: `yaci-devkit up --enable-yaci-store`.
    }
    ```
 
-   `updatedAt` is `ctx.validFrom()`, the start of the transaction's validity window, which the ledger enforces. A
-   reader can then tell how old the price is.
+   </TabItem>
+   </Tabs>
 
-2. **The shop pins the oracle in its params:**
+   `updatedAt` is `validFrom`, the start of the transaction's validity window, which the ledger enforces. A reader
+   can then tell how old the price is. (The `.jsc` argument of `post` is `newPrice`; the Java one is `price`.)
+
+2. **The kiosk pins the oracle in its params:**
+
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Kiosk.jsc"
+   import contract { Oracle } from "./Oracle.jsc"
+   ```
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Kiosk.jsc"
+   contract Kiosk {
+     params { oracle: Instance<Oracle>, maxAgeMs: Int }
+     state { owner: Key, sold: Int }
+
+     init() {
+       return { owner: caller, sold: 0 }
+     }
+
+     // Buys qty credits, paying qty * price at a price posted at most maxAgeMs before the window ends.
+     action buy(price: reads params.oracle, qty: Int) payable {
+       require(qty > 0, "buy at least one credit")
+       require(before(price.updatedAt + params.maxAgeMs), "stale price")
+       require(received == qty * price.price, "pay exactly qty * price")
+       return { ...state, sold: sold + qty }
+     }
+
+     destroy close() only owner {
+       pay(owner, balance)
+     }
+   }
+   ```
+
+   `import contract { Oracle }` gives the kiosk the oracle's types: `Instance<Oracle>` names one instance of that
+   contract, and `price: reads params.oracle` is its current state. `before(t)` holds when the whole validity window
+   ends before `t`.
+
+   </TabItem>
+   <TabItem label="Java">
 
    ```java title="examples/oracle/src/main/java/org/julclang/state/examples/oracle/Shop.java"
    @StateContract
@@ -72,20 +147,147 @@ You also need Yaci DevKit: `yaci-devkit up --enable-yaci-store`.
    }
    ```
 
-   `ForeignInstance(policy, instance)` names one oracle instance of one oracle script. Because it is in `@Params`,
-   it is applied to the shop's script at deploy: a different oracle means a different shop script and address.
-   `@Reads("params.oracle") Oracle.State price` hands `buy` that oracle's current state.
+   In Java the oracle is a `ForeignInstance(policy, instance)` in `@Params`, and the read is a
+   `@Reads("params.oracle") Oracle.State` parameter. Its freshness check compares the window's start with
+   `updatedAt`; the `.jsc` twin's `before(...)` is stricter, as the whole window must end within `maxAgeMs` of the
+   post.
+
+   </TabItem>
+   </Tabs>
+
+   The oracle is named by its script's policy and its instance id. Because it is in the params, it is applied to the
+   kiosk's script at deploy: a different oracle means a different kiosk script and address.
 
    *What this taught:* the trusted source is part of the reader's identity, never something a caller supplies.
 
-3. **What the shop's validator checks.** For `price`, the transaction must carry a reference input that holds exactly
-   one token of the oracle's policy, named with the 32-byte instance id, at the oracle's script address, with an
-   inline datum shaped like `Oracle.State`. Freshness is not automatic: a reference input does not run the oracle's
-   validator, so an old state stays readable. That is why `buy` checks `updatedAt` against `maxAgeMs`.
+3. **What the kiosk's validator checks.** For `price`, the transaction must carry a reference input that holds
+   exactly one token of the oracle's policy, named with the 32-byte instance id, at the oracle's script address, with
+   an inline datum shaped like the oracle's state. Freshness is not automatic: a reference input does not run the
+   oracle's validator, so an old state stays readable. That is why `buy` checks `updatedAt` against `maxAgeMs`.
 
 </Steps>
 
 ## Run it
+
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+In a project from the [Quick start](/start/quick-start/) (no DevKit needed), copy both contracts and their ABI
+manifests into `contracts/app/`, as in the [vault tutorial](/tutorials/vault/#run-it). The kiosk imports
+`./Oracle.jsc`, so both go in the same folder:
+
+```sh
+V=$(npx joust version | cut -d' ' -f2)
+B=https://raw.githubusercontent.com/bloxbean/joust/v$V/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
+for f in Oracle.jsc Oracle.abi.json Kiosk.jsc Kiosk.abi.json; do curl -fsS -o contracts/app/$f $B/$f; done
+```
+
+`V` is your project's JOUST version, so the files come from that release's tag and match your toolchain.
+
+<Steps>
+
+1. **A kiosk reads its oracle.** Save this test as `test/kiosk.test.js`:
+
+   ```js title="test/kiosk.test.js"
+   // Oracle and Kiosk, offline: the kiosk's params name an oracle instance; buy reads its price from a reference input.
+   import { test } from 'node:test';
+   import assert from 'node:assert/strict';
+   import { readFileSync } from 'node:fs';
+   import { offline } from '@julclang/joust/test';
+   import { Oracle } from '../build/joust/Oracle.js';
+   import { Kiosk } from '../build/joust/Kiosk.js';
+
+   const contracts = JSON.parse(readFileSync(new URL('../build/joust/contracts.json', import.meta.url), 'utf8'));
+   const ADA = 1_000_000n;
+
+   test('a kiosk sells credits at its oracle\'s price', { timeout: 300_000 }, async () => {
+     const net = await offline({ contracts });
+     const [publisher, other, owner, buyer] = [await net.wallet(100), await net.wallet(10), await net.wallet(100), await net.wallet(100)];
+     const oracle = new Oracle(await net.options('org.julclang.state.examples.dsl.Oracle', publisher));
+     const { instance: feed } = await oracle.deploy(publisher, { price: 3n * ADA });
+     await feed.post(publisher, { newPrice: 3n * ADA });
+     await assert.rejects(feed.post(other, { newPrice: 1n }));                         // only the publisher
+
+     // The kiosk's script is applied to its params: this oracle instance, and how old its price may be.
+     const params = { oracle: { policy: oracle.contract.deployment.policy, instance: feed.id }, maxAgeMs: 600_000n };
+     const kiosk = new Kiosk(await net.options('org.julclang.state.examples.dsl.Kiosk', owner, params));
+     const { instance: shop } = await kiosk.deploy(owner, {});
+     await shop.buy(buyer, { qty: 2n }, { lovelace: 6n * ADA });                       // 2 credits at 3 ADA
+     assert.equal((await shop.state()).sold, 2n);
+     await assert.rejects(shop.buy(buyer, { qty: 1n }, { lovelace: 2n * ADA }), /pay exactly qty \* price/);
+     net.ledger.advance(700_000);                                                       // the price goes stale
+     await assert.rejects(shop.buy(buyer, { qty: 1n }, { lovelace: 3n * ADA }), /stale price/);
+     await shop.close(owner);
+     await feed.close(publisher);
+     assert.deepEqual(net.ledger.acceptedAttacks(), []);
+   });
+   ```
+
+   `buy` takes only the quantity and the payment: the engine finds the oracle's UTxO and adds it as a reference
+   input. `net.ledger.advance(ms)` moves the offline ledger's clock on, so the price goes stale.
+
+   *What this taught:* reading another contract costs the caller nothing extra to write.
+
+2. **Compose two contracts.** Save this test as `test/compose.test.js`:
+
+   ```js title="test/compose.test.js"
+   // Compose, offline: a kiosk purchase and a second oracle's post in one transaction; the same instance twice is refused.
+   import { test } from 'node:test';
+   import assert from 'node:assert/strict';
+   import { readFileSync } from 'node:fs';
+   import { offline } from '@julclang/joust/test';
+   import { Oracle } from '../build/joust/Oracle.js';
+   import { Kiosk } from '../build/joust/Kiosk.js';
+
+   const contracts = JSON.parse(readFileSync(new URL('../build/joust/contracts.json', import.meta.url), 'utf8'));
+   const ADA = 1_000_000n;
+
+   test('one transaction calls two contracts', { timeout: 300_000 }, async () => {
+     const net = await offline({ contracts });
+     const [publisher, owner, buyer] = [await net.wallet(100), await net.wallet(100), await net.wallet(100)];
+     const oracle = new Oracle(await net.options('org.julclang.state.examples.dsl.Oracle', publisher));
+     const { instance: feed } = await oracle.deploy(publisher, { price: 3n * ADA });
+     const params = { oracle: { policy: oracle.contract.deployment.policy, instance: feed.id }, maxAgeMs: 600_000n };
+     const kiosk = new Kiosk(await net.options('org.julclang.state.examples.dsl.Kiosk', owner, params));
+     const { instance: shop } = await kiosk.deploy(owner, {});
+     // The buyer also publishes a second oracle (another instance of the same contract).
+     const { instance: feed2 } = await oracle.deploy(buyer, { price: ADA });
+
+     const buy = { contract: kiosk.contract, method: 'buy', instance: shop.id, args: { qty: 1n }, pay: { lovelace: 3n * ADA } };
+     const post = { contract: oracle.contract, method: 'post', instance: feed2.id, args: { newPrice: 5n * ADA } };
+     await net.runtime.compose(buyer, [buy, post]);                                    // both happen, or neither
+     assert.equal((await shop.state()).sold, 1n);
+     assert.equal((await feed2.state()).price, 5n * ADA);
+     await assert.rejects(net.runtime.compose(buyer, [buy, buy]), /is spent by two calls/);    // one instance spent twice
+     assert.equal((await shop.state()).sold, 1n);
+     assert.deepEqual(net.ledger.acceptedAttacks(), []);
+   });
+   ```
+
+   `runtime.compose(wallet, steps)` takes one step per call, each `{ contract, method, instance, args, pay }`. The
+   engine builds one transaction: the kiosk's spend with the first oracle as a reference input, the second oracle's
+   spend, and both redeemers. The transaction is verified call by call and as a whole before the wallet signs. Two
+   calls on one instance would spend the same UTxO twice, so the second composition is refused before anything is
+   built.
+
+   In this flow one wallet signs every call, which is why the buyer publishes the second oracle. In a JavaScript
+   composition, only a quorum or an authorized call can take co-signers, so an `only publisher` call by another key
+   cannot join it; the Java run composes calls signed by two keys.
+
+3. **Run both.**
+
+   ```sh
+   npx joust test
+   ```
+
+   Both tests pass.
+
+</Steps>
+
+</TabItem>
+<TabItem label="Gradle">
+
+From a clone of the JOUST repository, with JDK 25 and Yaci DevKit (`yaci-devkit up --enable-yaci-store`):
 
 <Steps>
 
@@ -98,16 +300,19 @@ You also need Yaci DevKit: `yaci-devkit up --enable-yaci-store`.
    [`ShopTest`](https://github.com/bloxbean/joust/blob/main/examples/oracle/src/test/java/org/julclang/state/examples/oracle/ShopTest.java)
    buys at a fresh price, then tries every way to feed the shop a price it should not trust:
 
-   ```java title="examples/oracle/src/test/java/org/julclang/state/examples/oracle/ShopTest.java"
+   ```java title="examples/oracle/src/test/java/org/julclang/state/examples/oracle/ShopTest.java (excerpt)"
+   // stalePrice_rejectedOnTheJvmAndOnChain
+   h.assertRejected(buy(stale, oracleInput(oracleAddress(), oracleValue(), stale)), "stale price");
+
+   // spoofedOracles_rejected
    h.assertRejected(buy(fresh(), null), "no oracle reference input");
    // ... the oracle's token at a key address; another policy's token; two tokens of the policy;
    // a datum of another shape
-   h.assertRejected(buy(stale, oracleInput(oracleAddress(), oracleValue(), stale)), "stale price");
    ```
 
    Each is refused by the validator.
 
-   *What this taught:* `@Reads` checks where the state comes from; your method checks whether it is recent enough.
+   *What this taught:* the read checks where the state comes from; your call checks whether it is recent enough.
 
 2. **Deploy an oracle, then a shop that reads it.**
 
@@ -128,64 +333,57 @@ You also need Yaci DevKit: `yaci-devkit up --enable-yaci-store`.
    ```
 
    The oracle starts at 3 ADA. Two credits cost exactly 6 ADA; one credit for 2 ADA is refused by the JVM run before
-   anything is submitted. The client finds the oracle's UTxO and adds it as a reference input: `buy` takes only the
-   quantity and the payment.
-
-   *What this taught:* reading another contract costs the caller nothing extra to write.
+   anything is submitted. The client finds the oracle's UTxO and adds it as a reference input.
 
 3. **Compose a purchase with another contract's call.**
 
-   ```java
+   ```java title="examples/oracle/src/test/java/org/julclang/state/examples/oracle/OracleDevnetTest.java"
    // A second oracle (another instance of the same contract) posts while the shop sells: one transaction.
    var oracle2 = OracleClient.deploy(runtime, publisher2, BigInteger.valueOf(1_000_000));
    String tx = Compose.of(runtime, buyer)
            .add(() -> shop.buy(buyer, BigInteger.ONE, BigInteger.valueOf(3_000_000)))
            .add(() -> oracle2.post(publisher2, BigInteger.valueOf(5_000_000)))
            .submit();
+   assertNotNull(tx);
    assertEquals(BigInteger.valueOf(3), shop.state().sold());
    assertEquals(BigInteger.valueOf(5_000_000), oracle2.state().price());
    ```
 
    Inside `add`, each call is an ordinary client call. `Compose` runs it in capture mode, so it writes into one shared
-   transaction instead of submitting: the shop's spend with the first oracle as a reference input, the second oracle's
-   spend, both redeemers, and the signatures of the buyer and `publisher2`. It picks a validity window both calls
+   transaction instead of submitting, signed by the buyer and `publisher2`. It picks a validity window both calls
    accept, runs both methods in it, checks every output after balancing, and submits once. Both happen, or neither.
 
    *What this taught:* composition is a runtime feature; each validator still checks only its own transition.
 
 4. **Watch a composition be refused.**
 
-   ```java
+   ```java title="examples/oracle/src/test/java/org/julclang/state/examples/oracle/OracleDevnetTest.java"
    assertThrows(JoustException.class, () -> Compose.of(runtime, buyer)
            .add(() -> shop.buy(buyer, BigInteger.ONE, BigInteger.valueOf(3_000_000)))
            .add(() -> shop.buy(buyer, BigInteger.ONE, BigInteger.valueOf(3_000_000)))
            .submit(), "the same instance spent twice is refused before submitting");
    ```
 
-   Two calls on one instance would spend the same UTxO twice. `Compose` refuses before building, as it does for two
-   mints under one policy, an empty common window, or one key signing for two calls without `allowSharedSigners()`.
+   `Compose` refuses before building, as it does for two mints under one policy, an empty common window, or one key
+   signing for two calls without `allowSharedSigners()`.
 
 </Steps>
 
-## From JavaScript
+</TabItem>
+</Tabs>
 
-The npm runtime runs the same contracts, and composes the same way:
+## With the Aiken backend
 
-```js title="js/joust-runtime/test/examples.test.js (Oracle and Shop)"
-const oracle = await contract('Oracle', publisher);
-const o = oracle.at((await oracle.deploy(publisher, { price: 3_000_000n })).instance);
-await o.call(publisher, 'post', { price: 3_000_000n });
-await assert.rejects(o.call(other, 'post', { price: 1n }));          // not the publisher
-// The shop's script carries its oracle (@Params); buy reads the oracle's state as a reference input (@Reads).
-const shop = await contract('Shop', shopOwner, { oracle: { policy: oracle.deployment.policy, instance: o.id }, maxAgeMs: 600_000n });
-const sh = shop.at((await shop.deploy(shopOwner, {})).instance);
-await sh.call(buyer, 'buy', { qty: 2n }, { lovelace: 6_000_000n });
-await assert.rejects(sh.call(buyer, 'buy', { qty: 1n }, { lovelace: 2_000_000n }), /pay exactly/);
-```
+{/* unreleased: the Aiken backend */}
+<Aside type="note" title="In the next release">
+The Aiken backend is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet.
+</Aside>
 
-To compose, pass steps to `rt.compose(wallet, steps)`, each `{ contract, method, instance, args, pay }`. A composed
-transaction is verified call by call and as a whole before the wallet signs; see
-[Reads and composition](/contracts/reads-and-composition/).
+`Oracle.jsc` and `Kiosk.jsc` also build with the [Aiken backend](/languages/aiken-backend/) in Gradle
+(`joust { onchain = 'aiken' }`). {/* known-issue: aiken-wasm-params */} On `main`, the npm toolchain builds `Oracle.jsc` with Aiken but stops on `Kiosk.jsc`
+with an internal error (`JSC0005`): build the pair with Gradle for Aiken until that is fixed. The Java twins always
+build with JuLC.
 
 ## What you built
 
@@ -196,7 +394,7 @@ transaction is verified call by call and as a whole before the wallet signs; see
 ## Next steps
 
 <CardGrid>
-  <LinkCard title="Reads and composition" href="/contracts/reads-and-composition/" description="The rules for @Reads and everything Compose refuses." />
+  <LinkCard title="Reads and composition" href="/contracts/reads-and-composition/" description="The rules for reads and everything a composition refuses." />
   <LinkCard title="Deposits" href="/contracts/deposits/" description="Pay into another contract inside a composition." />
   <LinkCard title="Upgrading a contract" href="/tutorials/upgrades/" description="Migration, which is also a composition." />
   <LinkCard title="Staked vault and governance" href="/tutorials/staked-vault/" description="Staking rewards and governance handlers." />

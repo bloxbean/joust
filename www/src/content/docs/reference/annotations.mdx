@@ -13,45 +13,53 @@ the rules quoted below come from the processor's
 [`ContractReader`](https://github.com/bloxbean/joust/blob/main/julc-state-processor/src/main/java/org/julclang/state/processor/ContractReader.java),
 which reports each one as a compile error.
 
-All annotations have `CLASS` retention: they exist for the annotation processor and are not read at run time.
+The [proof declarations](#proof-declarations) have `SOURCE` retention. The other annotations use `CLASS` retention.
+
+<Aside type="note" title="Writing .jsc?">
+This is the Java reference, part of JOUST for Java. A `.jsc` contract has no annotations: it is lowered to a Java
+contract carrying these annotations, so the rules below apply to it too, and the checker reports them at the `.jsc`
+position. The `.jsc` column shows the corresponding syntax. See
+[`examples/dsl`](https://github.com/bloxbean/joust/tree/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl)
+for executable examples and the [.jsc reference](/languages/jsc-reference/) for the full grammar.
+</Aside>
 
 ## At a glance
 
-| Annotation | Target | Elements | Group |
-|---|---|---|---|
-| [`@StateContract`](#statecontract) | class | `minAda`, `maxDatumBytes`, `maxValidityMs`, `assetSlots`, `stakeSelf` | Contract |
-| [`@Params`](#params) | record | none | Contract |
-| [`@Init`](#init) | method | none | Lifecycle |
-| [`@Action`](#action) | method | none | Lifecycle |
-| [`@Destroy`](#destroy) | method | none | Lifecycle |
-| [`@View`](#view) | method | none | Lifecycle |
-| [`@SignedBy`](#signedby) | method | `value` | Authorization |
-| [`@OnlyOwner`](#onlyowner) | method | none | Authorization |
-| [`@Quorum`](#quorum) | method | `keys`, `threshold` | Authorization |
-| [`@AuthorizedBy`](#authorizedby) | method | `value` | Authorization |
-| [`@ValidAfter`](#validafter) | method | `value` | Time |
-| [`@ValidBefore`](#validbefore) | method | `value` | Time |
-| [`@Payable`](#payable) | method | none | Funds |
-| [`@Receives`](#receives) | method | none | Funds |
-| [`@Owned`](#owned) | record | `key`, `maxKeyBytes`, `signedKey`, `linkCooldownMs`, `linkWindowMs` (keyed types) | Owned objects |
-| [`@OwnedInit`](#ownedinit) | method | none | Owned objects |
-| [`@OwnedAction`](#ownedaction) | method | none | Owned objects |
-| [`@OwnedDestroy`](#owneddestroy) | method | `retire` (keyed types) | Owned objects |
-| [`@Shared`](#shared) | parameter | none | Owned objects |
-| [`@Into`](#into) | parameter | none | Owned objects |
-| [`@Admits`](#admits) | method | `value` | Owned objects |
-| [`@Batched`](#batched) | method | `only` | Batching |
-| [`@Reads`](#reads) | parameter | `value` | Composition and reads |
-| [`@Withdraw`](#withdraw) | method | none | Purposes and governance |
-| [`@Certify`](#certify) | method | none | Purposes and governance |
-| [`@Votes`](#votes) | method | none | Purposes and governance |
-| [`@Propose`](#propose) | method | none | Purposes and governance |
-| [`@MigrateTo`](#migrateto) | method | `value` | Upgrades |
-| [`@Migrate`](#migrate) | method | `from` | Upgrades |
-| [`@VerifyInvariant`](#proof-declarations) | method | none | Source verification |
-| [`@ProofInvariant`](#proof-declarations) | method | none | Source verification |
-| [`@Ensures`](#proof-declarations) | method | `action` | Source verification |
-| [`@Invariant`](#invariant) | method | none | Invariants |
+| Annotation | Target | Elements | Group | `.jsc` spelling |
+|---|---|---|---|---|
+| [`@StateContract`](#statecontract) | class | `minAda`, `maxDatumBytes`, `maxValidityMs`, `assetSlots`, `stakeSelf` | Contract | `contract Name(maxDatumBytes = 256, assetSlots = 2)`; `minAda = 3 ada`; `stakeSelf` is a flag |
+| [`@Params`](#params) | record | none | Contract | `params { feeBps: Int, oracle: Instance<Oracle> }`, read as `params.feeBps` |
+| [`@Init`](#init) | method | none | Lifecycle | `init(...)` |
+| [`@Action`](#action) | method | none | Lifecycle | `action name(...)` |
+| [`@Destroy`](#destroy) | method | none | Lifecycle | `destroy name(...)` |
+| [`@View`](#view) | method | none | Lifecycle | `view name(...): T = expr` |
+| [`@SignedBy`](#signedby) | method | `value` | Authorisation | `only field` |
+| [`@OnlyOwner`](#onlyowner) | method | none | Authorisation | `only owner` (a `Key` field named `owner`) |
+| [`@Quorum`](#quorum) | method | `keys`, `threshold` | Authorisation | `quorum council quorum` (keys, then threshold; each a field or `params.f`) |
+| [`@AuthorizedBy`](#authorizedby) | method | `value` | Authorisation | `authorized guardian` or `authorized params.guardian` |
+| [`@ValidAfter`](#validafter) | method | `value` | Time | `after unlockAt` |
+| [`@ValidBefore`](#validbefore) | method | `value` | Time | `before deadline` |
+| [`@Payable`](#payable) | method | none | Funds | `payable` |
+| [`@Receives`](#receives) | method | none | Funds | `receives`, or `receives Note` for typed memos |
+| [`@Owned`](#owned) | record | `key`, `maxKeyBytes`, `signedKey`, `linkCooldownMs`, `linkWindowMs` (keyed types) | Owned objects | `owned Account { ... }`; keyed: `owned Pass keyed by holder (signed, maxKeyBytes = 64, linkCooldownMs = 60500, linkWindowMs = 600000) { ... }` |
+| [`@OwnedInit`](#ownedinit) | method | none | Owned objects | `owned init Account.open(...)` |
+| [`@OwnedAction`](#ownedaction) | method | none | Owned objects | `owned action Account.deposit(...)` |
+| [`@OwnedDestroy`](#owneddestroy) | method | `retire` (keyed types) | Owned objects | `owned destroy Account.close(...)`; a retiring exit adds `retire` |
+| [`@Shared`](#shared) | parameter | none | Owned objects | a first parameter `bank: shared` |
+| [`@Into`](#into) | parameter | none | Owned objects | a parameter `destination: into` |
+| [`@Admits`](#admits) | method | `value` | Owned objects | `admits Hero` (the type is always written) |
+| [`@Batched`](#batched) | method | `only` | Batching | `batched`, `batched only` |
+| [`@Reads`](#reads) | parameter | `value` | Composition and reads | a parameter `p: reads params.feed` |
+| [`@Withdraw`](#withdraw) | method | none | Purposes and governance | `withdraw collect(amount: Int) ...` |
+| [`@Certify`](#certify) | method | none | Purposes and governance | `certify certificate(cert: TxCert) ... = expr` |
+| [`@Votes`](#votes) | method | none | Purposes and governance | `vote vote(voter: Voter, action: GovernanceActionId, choice: Vote) ... = expr` |
+| [`@Propose`](#propose) | method | none | Purposes and governance | `propose proposal(p: ProposalProcedure) = expr` |
+| [`@MigrateTo`](#migrateto) | method | `value` | Upgrades | `migrates to successor`, on a `destroy` |
+| [`@Migrate`](#migrate) | method | `from` | Upgrades | `init migrate from params.previous(old: CounterV1.State)` |
+| [`@Invariant`](#invariant) | method | none | Invariants | `invariant reachable = expr`; for an owned type `invariant Hero.heroLevel = expr` |
+| [`@VerifyInvariant`](#proof-declarations) | method | none | Source verification | `verify invariant name` |
+| [`@ProofInvariant`](#proof-declarations) | method | none | Source verification | `verify invariant name = expr` |
+| [`@Ensures`](#proof-declarations) | method | `action` | Source verification | `verify action name { ensures property = expr }` |
 
 <Aside>
 Events are not an annotation. A method emits them by returning a result record with an `events` component
@@ -60,6 +68,11 @@ Events are not an annotation. A method emits them by returning a result record w
 `@Param`, `@Event`, `@Upgradeable`, `@Calls`, `@Storage`, `@Anonymous`, `@MultiSig`) are proposals that did not ship
 under those names; they are not in `julc-state-api`. The `@Param` you may see on a plain JuLC validator (such as
 `examples/treasury/.../Guardian.java`) is JuLC's own annotation, not JOUST's.
+
+In `.jsc`, an event is a declaration, `event Paid { to: Key, amount: Int }`, and a method emits it with
+`emit(Paid { to, amount })` (`examples/dsl/.../Treasury.jsc`). The `.jsc` modifier `open` says that anyone may call a
+method on purpose; it lowers to no annotation. A plain JuLC validator, such as a governor script for `@AuthorizedBy`,
+has no `.jsc` form: write it in Java.
 </Aside>
 
 ## Method kinds and parameter order
@@ -122,11 +135,13 @@ The processor also requires exactly one `@Init`, and warns when a contract witho
 public class Dex {
 ```
 
+In `.jsc`: the options follow the contract's name, `contract Dex(maxDatumBytes = 256, assetSlots = 2)` (`examples/dsl/.../Dex.jsc`). `minAda` takes lovelace or `ada` (`minAda = 3 ada`), and `stakeSelf` is a flag without a value.
+
 Guides: [State and lifecycle](/contracts/state-and-lifecycle/), [Fees and script size](/contracts/fees-and-size/).
 
 ### @Params
 
-Marks the record of a contract's deploy-time parameters (ADR-0009 D1). They are applied to the script (JuLC partial
+Marks the record of a contract's deploy-time parameters. They are applied to the script (JuLC partial
 application), so each parameter set has its own policy id and address. A method receives them by declaring a
 parameter of this type right after the state (or after `@Shared`; first in `@Init`).
 
@@ -141,6 +156,8 @@ first parameter.
 @Params
 public record Config(Credential guardian, BigInteger maxPayout) {}
 ```
+
+In `.jsc`: `params { guardian: Credential, maxPayout: Int }`, read in any method as `params.maxPayout` (`examples/dsl/.../Treasury.jsc`). A method that reads them declares no extra parameter.
 
 Guide: [Params, invariants and events](/contracts/params-invariants-events/).
 
@@ -167,6 +184,8 @@ public static State init(Ctx ctx) {
 }
 ```
 
+In `.jsc`: `init() { return { count: 0, owner: caller } }` (`examples/dsl/.../Counter2.jsc`). The creation is always named `init`.
+
 ### @Action
 
 A state transition: `public static S name(S state, args... [, Ctx])`, or a result record with a `state` component and
@@ -183,6 +202,8 @@ it pays out. An action without `Ctx` needs no signature and is cheaper.
 @Action
 public static State increment(State s, BigInteger by) {
 ```
+
+In `.jsc`: `action increment(by: Int) { ... }`; the current state is `state`, and its fields are in scope by name (`examples/dsl/.../Counter2.jsc`).
 
 ### @Destroy
 
@@ -205,6 +226,8 @@ public static JulcList<Payout> close(State s, Ctx ctx) {
 }
 ```
 
+In `.jsc`: `destroy close() only owner { pay(owner, balance) }` (`examples/dsl/.../Counter2.jsc`).
+
 ### @View
 
 A read-only query, `public static T name(S state, args...)`. Runs off chain only: no transaction, no validator code.
@@ -219,6 +242,8 @@ The first parameter must be the state; the method must return a value and cannot
 public static BigInteger balanceOf(State s, byte[] holder) {
 ```
 
+In `.jsc`: `view current(): Int = count` (`examples/dsl/.../Counter2.jsc`).
+
 Guide: [State and lifecycle](/contracts/state-and-lifecycle/).
 
 ### Result records
@@ -230,11 +255,11 @@ accepts only these names:
 |---|---|---|---|
 | `state` | the state (or owned) record | actions, creations (required in actions); never in destroys | The next state |
 | `payouts` | `JulcList<Payout>` | actions, destroys | Lovelace to key hashes |
-| `sends` | `JulcList<Send>` | actions, destroys | Outputs to any address with any datum, claimed in the output registry (ADR-0007) |
-| `deposits` | `JulcList<Deposit>` | actions, destroys | Payments into another JOUST instance's `@Receives` action (ADR-0011 D3) |
+| `sends` | `JulcList<Send>` | actions, destroys | Outputs to any address with any datum, claimed in the shared output registry |
+| `deposits` | `JulcList<Deposit>` | actions, destroys | Payments into another JOUST instance's `@Receives` action |
 | `mint` | `Value` | actions, destroys | Tokens minted (positive) or burned (negative) under the contract's own policy |
 | `accepted` | `Value` | `@Payable` methods with `Funds` | Exactly the native assets the call takes in (required there) |
-| `events` | `JulcList` of event records | not creations, not `@Batched` | Authenticated events, carried in the redeemer and checked equal (ADR-0009 D5) |
+| `events` | `JulcList` of event records | not creations, not `@Batched` | Authenticated events, carried in the redeemer and checked equal |
 
 A destroy's record needs at least one of `payouts`, `sends`, `mint`, `deposits`.
 
@@ -242,7 +267,9 @@ A destroy's record needs at least one of `payouts`, `sends`, `mint`, `deposits`.
 public record Spent(State state, JulcList<Payout> payouts, JulcList<Event> events) {}
 ```
 
-## Authorization
+In `.jsc`: there are no result records. A method returns its next state and states its effects as statements: `pay(key, amount)`, `send(address, value)` (a datum record as a third argument), `deposit(target, value, memo)`, `mint(name, n)`, `burn(name, n)`, `accept(value)` and `emit(Event { ... })`.
+
+## Authorisation
 
 ### @SignedBy
 
@@ -265,6 +292,8 @@ call it on anyone's object).
 public static State mint(State s, byte[] to, BigInteger amount) {
 ```
 
+In `.jsc`: `only` and the field, after the parameters: `action setPaused(pause: Bool) only admin` (`examples/dsl/.../Bank.jsc`).
+
 ### @OnlyOwner
 
 Shorthand for `@SignedBy("owner")`: the state needs a `byte[] owner` component.
@@ -276,9 +305,11 @@ Shorthand for `@SignedBy("owner")`: the state needs a `byte[] owner` component.
 @Action @OnlyOwner @ValidAfter("unlockAt")
 ```
 
+In `.jsc`: `only owner`: `action withdraw(amount: Int) only owner after unlockAt` (`examples/dsl/.../Vault.jsc`).
+
 ### @Quorum
 
-M-of-N signatures (ADR-0009 D2): at least `threshold` (and at least one) of the transaction's signatories are among
+M-of-N signatures: at least `threshold` (and at least one) of the transaction's signatories are among
 `keys`.
 
 **Target:** method. **Source:**
@@ -297,9 +328,11 @@ actions. Purpose handlers must name `params.*` fields.
 public static Spent pay(State s, Config cfg, byte[] to, BigInteger amount, Ctx ctx) {
 ```
 
+In `.jsc`: `quorum` names the keys, then the threshold: `action pay(to: Key, amount: Int) quorum council quorum` (`examples/dsl/.../Treasury.jsc`); over the params, `quorum params.council params.quorum` (`examples/dsl/.../StakedVault.jsc`).
+
 ### @AuthorizedBy
 
-The method needs the approval of a credential (ADR-0009 D3), named by a `Credential` field of the state, the owned
+The method needs the approval of a credential, named by a `Credential` field of the state, the owned
 record, or the `@Params` record (`"params.field"`). A key credential must sign. A script credential must run in the
 transaction for a zero withdrawal (the withdraw-zero pattern) and approves by its own rules; a JOUST-aware governor
 lists its approvals in an [`Approvals`](/reference/state-api/#approvals-and-approval) redeemer.
@@ -318,7 +351,9 @@ Not allowed in creations or on `@Batched` actions.
 public static Changed freeze(State s, boolean frozen) {
 ```
 
-Guide: [Authorization](/contracts/authorization/). Tutorial: [Multisig treasury](/tutorials/multisig-treasury/).
+In `.jsc`: `action freeze(on: Bool) authorized params.guardian` (`examples/dsl/.../Treasury.jsc`). The governor script itself stays a Java (JuLC) validator.
+
+Guide: [Authorisation](/contracts/authorization/). Tutorial: [Multisig treasury](/tutorials/multisig-treasury/).
 
 ## Time
 
@@ -337,6 +372,8 @@ of the current state. The client sets the interval for you.
 ```java title="examples/vault/src/main/java/org/julclang/state/examples/vault/Vault.java"
 @Destroy @OnlyOwner @ValidAfter("unlockAt")
 ```
+
+In `.jsc`: `destroy close() only owner after unlockAt` (`examples/dsl/.../Vault.jsc`). In a body, `after(t)` and `before(t)` test the validity interval, as `Clock` does.
 
 ### @ValidBefore
 
@@ -375,11 +412,13 @@ Needs a `Ctx` parameter.
 public static State deposit(State s, Ctx ctx) {
 ```
 
+In `.jsc`: `action deposit() payable` (`examples/dsl/.../Vault.jsc`); the lovelace it takes is `received`.
+
 Guide: [Ctx, funds and payouts](/contracts/ctx-and-funds/).
 
 ### @Receives
 
-An action that takes deposits from other JOUST contracts in the same transaction (ADR-0011 D3). Its value equation
+An action that takes deposits from other JOUST contracts in the same transaction. Its value equation
 adds every deposit claimed on its continuing output, and the method sees them in `funds.deposits()`. An action without
 it takes no deposits: its exact value check fails if anyone adds value to its output.
 
@@ -394,11 +433,13 @@ public static State collect(State s, Ctx ctx, Funds funds) {
     BigInteger got = Deposits.lovelace(funds.deposits());
 ```
 
+In `.jsc`: `action collect() receives { ... }`, with the deposits in `funds.deposits` (`examples/dsl/.../Pot.jsc`). `receives Note` types their memos (`examples/dsl/.../Tips.jsc`).
+
 Guide: [Deposits](/contracts/deposits/).
 
 ## Owned objects
 
-Owned objects (ADR-0003, ADR-0012) are records that live in their own UTxOs under an instance, so different objects
+Owned objects are records that live in their own UTxOs under an instance, so different objects
 never contend. Guide: [Owned objects](/contracts/owned-objects/). Tutorial:
 [Bank: owned objects](/tutorials/bank-owned-objects/).
 
@@ -410,11 +451,11 @@ Marks a record of the contract as an owned type. Each object is its own UTxO, to
 make it a keyed type. **Source:**
 [`Owned.java`](https://github.com/bloxbean/joust/blob/main/julc-state-api/src/main/java/org/julclang/state/api/Owned.java)
 
-- A contract may have several owned types since ADR-0012 D1 (the Javadoc's "at most one" predates it); each gets its
+- A contract may have several owned types (the Javadoc's "at most one" predates that); each gets its
   own datum variant `Holding_<Type>`, a single type keeps `Holding`.
 - Each owned type needs at least one `@OwnedInit`, and an `@OwnedDestroy` without `@Shared` (an escape hatch that works
   whatever the instance state).
-- MerkleMaps may be direct components of an owned record (ADR-0012 D2), but not of the instance state of a contract
+- MerkleMaps may be direct components of an owned record, but not of the instance state of a contract
   with owned objects.
 - A contract with owned objects cannot `@Destroy` its instance.
 
@@ -423,7 +464,9 @@ make it a keyed type. **Source:**
 public record Account(byte[] owner, BigInteger balance) {}
 ```
 
-**Keyed types** (ADR-0016). Naming a `byte[]`
+In `.jsc`: `owned Account { owner: Key, saved: Int }` (`examples/dsl/.../Bank.jsc`; the field is `saved` there).
+
+**Keyed types.** Naming a `byte[]`
 component as `key` makes the type keyed: at most one object per key and instance, in a sorted on-chain list. Guide:
 [Keyed objects](/contracts/keyed-objects/).
 
@@ -443,6 +486,8 @@ A keyed type needs an `@OwnedDestroy(retire = true)` signed with `@SignedBy`, an
 public record Ballot(byte[] voter, BigInteger choice) {}
 ```
 
+In `.jsc`: `owned Ballot keyed by voter (signed, maxKeyBytes = 28) { voter: Key, choice: Int }` (`examples/dsl/.../Registry.jsc`). `signed` is `signedKey = true`; `linkCooldownMs` and `linkWindowMs` go in the same parentheses.
+
 ### @OwnedInit
 
 Creates an owned object: `public static R name([@Shared S shared,] args... [, Ctx])`. The object belongs to the
@@ -457,6 +502,8 @@ instance it is created under. Returns the owned record (or a record with a `stat
 public static Account open(@Shared State bank, Ctx ctx) {
 ```
 
+In `.jsc`: `owned init Account.open(bank: shared) payable` (`examples/dsl/.../Bank.jsc`): the type is always written before the method's name.
+
 ### @OwnedAction
 
 Changes one owned object: `public static R name(R object, [@Shared S shared,] args... [, Ctx])`, or a result record
@@ -470,6 +517,8 @@ with `state` (the owned record) and effects. Spends only the object's UTxO.
 @SignedBy("owner")
 public static Withdrawal withdraw(Account a, @Shared State bank, BigInteger amount, Ctx ctx) {
 ```
+
+In `.jsc`: `owned action Account.withdraw(bank: shared, amount: Int) only owner`; the object's fields are in scope by name (`examples/dsl/.../Bank.jsc`).
 
 ### @OwnedDestroy
 
@@ -497,10 +546,12 @@ good, and the payouts allocate exactly `ctx.balance()` (everything but the depos
 public static JulcList<Payout> retire(Entry e, Ctx ctx) {
 ```
 
+In `.jsc`: `owned destroy Ballot.leave() only voter retire` (`examples/dsl/.../Registry.jsc`); without `retire` it removes the object.
+
 ### @Shared
 
 Gives an owned method the instance's state, read-only, through a reference input: the instance is not spent, so it
-causes no contention (ADR-0003 D1).
+causes no contention.
 
 **Target:** parameter. **Elements:** none. **Source:**
 [`Shared.java`](https://github.com/bloxbean/joust/blob/main/julc-state-api/src/main/java/org/julclang/state/api/Shared.java)
@@ -512,12 +563,14 @@ in an `@OwnedInit`).
 public static Account open(@Shared State bank, Ctx ctx) {
 ```
 
+In `.jsc`: a parameter typed `shared`, first in the list: `owned init Account.open(bank: shared)` (`examples/dsl/.../Bank.jsc`).
+
 ### @Into
 
-Marks the destination of a move (ADR-0012 D3): an `@OwnedAction` parameter of the state type, after the `@Shared`
+Marks the destination of a move: an `@OwnedAction` parameter of the state type, after the `@Shared`
 source if any. The object moves to that instance, which is spent in the same transaction by an `@Admits` action naming
 the object. The method gets the destination's state as it was before. The redeemer carries the destination's id, and
-both validators check each other's redeemer (I43).
+both validators check each other's redeemer.
 
 **Target:** parameter. **Elements:** none. **Source:**
 [`Into.java`](https://github.com/bloxbean/joust/blob/main/julc-state-api/src/main/java/org/julclang/state/api/Into.java)
@@ -531,10 +584,12 @@ an `@Into` move needs an `@Admits` action for its type. Moves run only inside `C
 public static Hero transfer(Hero h, @Shared State source, @Into State destination, Ctx ctx) {
 ```
 
+In `.jsc`: `owned action Hero.transfer(source: shared, destination: into) only owner` (`examples/dsl/.../Guild.jsc`).
+
 ### @Admits
 
-An `@Action` through which an instance admits an object moving in from another instance of the same contract
-(ADR-0012 D3). Its first argument after the state (and the params) is the object's id (`byte[]`). The validator
+An `@Action` through which an instance admits an object moving in from another instance of the same contract.
+Its first argument after the state (and the params) is the object's id (`byte[]`). The validator
 requires that object to be spent in the same transaction with a move naming this instance; the method decides whether
 to admit it and may update the instance's state.
 
@@ -553,11 +608,13 @@ an `@Into` move.
 public static State admit(State s, byte[] heroId, Hero hero, Ctx ctx) {
 ```
 
+In `.jsc`: `action admit(heroId: Bytes, hero: Hero) admits Hero` (`examples/dsl/.../Guild.jsc`).
+
 ## Batching
 
 ### @Batched
 
-The `@Action` may also run as an intent (ADR-0004): a user locks a request in their own UTxO, and a batcher applies
+The `@Action` may also run as an intent: a user locks a request in their own UTxO, and a batcher applies
 many requests to the instance in one transaction, so concurrent writers do not contend.
 
 **Target:** method. **Source:**
@@ -582,13 +639,15 @@ actions cannot also have MerkleMap state, native assets or `@Invariant`s yet.
 public static Sale buy(State s, BigInteger maxPrice, Ctx ctx) {
 ```
 
+In `.jsc`: `action buy(maxPrice: Int) payable batched only open` and `action donate() payable batched` (`examples/dsl/.../Pool.jsc`).
+
 Guide: [Batched intents](/contracts/batched-intents/). Tutorial: [Pool: batched intents](/tutorials/pool-batched-intents/).
 
 ## Composition and reads
 
 ### @Reads
 
-A method parameter that reads another JOUST contract's instance state through a reference input (ADR-0011 D2). The
+A method parameter that reads another JOUST contract's instance state through a reference input. The
 validator checks the token kind, the single token, the script address and the inline datum's shape before decoding.
 
 **Target:** parameter. **Source:**
@@ -606,12 +665,14 @@ the reading contract's job (check a timestamp in the read state).
 public static State buy(State s, Config cfg, @Reads("params.oracle") Oracle.State price, BigInteger qty, Ctx ctx) {
 ```
 
+In `.jsc`: a parameter typed `reads params.f`: `action quote(p: reads params.feed) open` (`examples/dsl/.../Desk.jsc`), with `params { feed: Instance<Oracle> }`.
+
 Guide: [Reads and composition](/contracts/reads-and-composition/). Tutorial:
 [Oracle and composition](/tutorials/oracle-composition/).
 
 ## Purposes and governance
 
-Purpose handlers (ADR-0010 D1) answer the ledger's other script purposes for the contract's own credential. They are
+Purpose handlers answer the ledger's other script purposes for the contract's own credential. They are
 `public static`, take the `@Params` record first, are governed by `@Quorum` or `@AuthorizedBy` over `params.*` fields
 (except `@Propose`), and cannot carry a lifecycle annotation. At most one handler per purpose. Contracts with `@Votes`
 or `@Propose` handlers need `-Ajulc.blueprint=false` (a CIP-57 vocabulary gap in JuLC).
@@ -632,6 +693,8 @@ Handles withdrawals of the contract's staking rewards: `(Params cfg, BigInteger 
 public static JulcList<Send> collect(Config cfg, BigInteger amount) {
 ```
 
+In `.jsc`: `withdraw collect(amount: Int) quorum params.council params.quorum { ... }` (`examples/dsl/.../StakedVault.jsc`). Handlers read `params` directly; they declare no params parameter.
+
 ### @Certify
 
 Decides which certificates of the contract's credential are allowed: `(Params cfg, TxCert cert)` returning `boolean`.
@@ -646,6 +709,8 @@ helpers for exact checks.
 public static boolean certificate(Config cfg, TxCert cert) {
 ```
 
+In `.jsc`: `certify certificate(cert: TxCert) quorum params.council params.quorum = ...`, with the checks of `std/certs` (`examples/dsl/.../StakedVault.jsc`).
+
 ### @Votes
 
 Decides the contract's votes as a DRep or committee member: `(Params cfg, Voter voter, GovernanceActionId action, Vote
@@ -658,6 +723,8 @@ vote)` returning `boolean`, called for every vote it casts.
 @Votes @Quorum(keys = "params.council", threshold = "params.quorum")
 public static boolean vote(Config cfg, Voter voter, GovernanceActionId action, Vote vote) {
 ```
+
+In `.jsc`: `vote vote(voter: Voter, action: GovernanceActionId, choice: Vote) quorum params.council params.quorum = true` (`examples/dsl/.../StakedVault.jsc`).
 
 ### @Propose
 
@@ -672,9 +739,11 @@ parameter-change and treasury-withdrawal proposals once a constitution names thi
 public static boolean proposal(Config cfg, ProposalProcedure p) {
 ```
 
+In `.jsc`: `propose proposal(p: ProposalProcedure) = match p.governanceAction { ... }` (`examples/dsl/.../StakedVault.jsc`).
+
 ## Upgrades
 
-Version migration (ADR-0011 D4) moves an instance's state and funds from one contract to its successor in one composed
+Version migration moves an instance's state and funds from one contract to its successor in one composed
 transaction. Neither annotation is supported yet with MerkleMaps, owned objects or native assets. Guide:
 [Upgrades and migration](/contracts/upgrades/). Tutorial: [Upgrading a contract](/tutorials/upgrades/).
 
@@ -694,6 +763,8 @@ id `blake2b_256(own input)`, and that its output holds at least everything this 
 @Destroy @SignedBy("admin") @MigrateTo("successor")
 public static JulcList<Payout> upgrade(State s, Ctx ctx) {
 ```
+
+In `.jsc`: `destroy upgrade() only admin migrates to successor { }` (`examples/dsl/.../CounterV1.jsc`).
 
 ### @Migrate
 
@@ -716,32 +787,13 @@ after the params must be the previous contract's state record.
 public static State adopt(Config cfg, CounterV1.State old) {
 ```
 
+In `.jsc`: `init migrate from params.previous(old: CounterV1.State) { ... }` (`examples/dsl/.../CounterV2.jsc`); the adopting creation is always named `migrate`.
+
 ## Invariants
-
-### Proof declarations
-
-Use `@VerifyInvariant` on a method with `@Invariant` to select its runtime check for
-[verification](/reference/joust-cli/#source-verification-preview). Use `@ProofInvariant`
-for a separate predicate over one state, or `@Ensures(action = "increment")` for a
-postcondition over the old state, action arguments in order and new state. These proof-only
-methods are static, return a boolean with one pure expression and cannot be called from
-executable code.
-
-```java
-@ProofInvariant
-static boolean nonNegative(State state) {
-    return state.count().signum() >= 0;
-}
-
-@Ensures(action = "increment")
-static boolean grows(State old, BigInteger by, State next) {
-    return next.count().compareTo(old.count()) > 0;
-}
-```
 
 ### @Invariant
 
-A rule every state must keep (ADR-0009 D4): a static method taking the state (or an owned record), optionally the
+A rule every state must keep: a static method taking the state (or an owned record), optionally the
 `@Params` record, and returning `boolean`. The validator checks it on every state it accepts as an output (creation
 and every action); the runtime checks it before submitting.
 
@@ -758,7 +810,38 @@ public static boolean reachable(State s) {
 }
 ```
 
+In `.jsc`: `invariant reachable = quorum > 0 && quorum <= council.length` (`examples/dsl/.../Treasury.jsc`); an owned type's invariant names the type, `invariant Hero.heroLevel = level > 0` (`examples/dsl/.../Guild.jsc`).
+
 Guide: [Params, invariants and events](/contracts/params-invariants-events/).
+
+### Proof declarations
+
+{/* unreleased: source verification */}
+<Aside type="note" title="In the next release">
+These three annotations are on `main` for the [source verification preview](/apps/verification/).
+They are absent from the latest [release](https://github.com/bloxbean/joust/releases).
+</Aside>
+
+Add `@VerifyInvariant` to an existing `@Invariant` method to check its executable predicate.
+Use `@ProofInvariant` for a separate predicate over a state. A postcondition takes the old state,
+the action arguments in declaration order and the new state. Its `@Ensures` annotation names the action.
+
+```java
+@ProofInvariant
+static boolean nonNegative(State state) {
+    return state.count().signum() >= 0;
+}
+
+@Ensures(action = "increment")
+static boolean exactDelta(State old, BigInteger by, State next) {
+    return next.count().equals(old.count().add(by));
+}
+```
+
+These two proof-only methods must be static and return a single pure boolean expression.
+Executable code cannot call them. See the
+[Java Counter](https://github.com/bloxbean/joust/blob/main/examples/counter/src/main/java/org/julclang/state/examples/counter/Counter.java)
+and [how to run the verifier](/apps/verification/#run-the-check).
 
 ## Next steps
 

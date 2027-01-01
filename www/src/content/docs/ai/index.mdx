@@ -6,7 +6,7 @@ description: The files this site publishes for AI agents, how to give them to Cl
 import { Aside, Steps, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
 JOUST is newer than the training data of today's models, so an AI agent knows nothing about it. Left alone, it writes
-code that looks like plain Java, Plutus or Solidity and does not compile. This site publishes the context an agent
+code that looks like TypeScript, plain Java, Aiken or Solidity and does not compile. This site publishes the context an agent
 needs, generated from the repository at build time, so it stays in step with the code.
 
 ## TL;DR
@@ -19,11 +19,11 @@ the full documentation dump.
 | [`/ai/starter-pack.md`](/ai/starter-pack/) | The rules, idioms, canonical contracts, anti-patterns and an error-to-fix table, as raw markdown | Always. It is written for machine ingestion: dense, explicit and imperative |
 | [`/llms.txt`](/llms.txt) | A curated index ([llmstxt.org](https://llmstxt.org/) convention): what JOUST is, the key rules, every page with its summary | For agents that browse: it tells them which page to fetch |
 | [`/llms-full.txt`](/llms-full.txt) | Every page of this site in sidebar order, as one markdown file | For long-lived projects and full coverage (guides, reference, tutorials) |
-| [`/ai/catalog.json`](/ai/catalog.json) | Every annotation of `julc-state-api` (targets, elements, defaults, Javadoc), every example, the npm packages and the CLI commands | For tools and agents that want structured data instead of prose |
+| [`/ai/catalog.json`](/ai/catalog.json) | Every annotation of `julc-state-api` (targets, elements, defaults, Javadoc), every example, the npm and Maven packages, and the commands of both `joust` CLIs | For tools and agents that want structured data instead of prose |
 | `/ai/index.md` | This page as raw markdown | When you paste setup instructions into a tool |
 
-`catalog.json` is built from the annotation sources in `julc-state-api` and from the table in `examples/README.md`, so
-an annotation element the agent finds there exists in the code.
+`catalog.json` is built from the annotation sources in `julc-state-api`, the table in `examples/README.md` and the
+command lists of the two `joust` CLIs, so an annotation element or a command the agent finds there exists in the code.
 
 ## Per-tool setup
 
@@ -40,12 +40,13 @@ it needs it:
 
 ```md title="CLAUDE.md"
 ## JOUST
-This project writes Cardano contracts with JOUST (a @StateContract in Java, or .jsc).
+This project writes Cardano contracts with JOUST: .jsc contracts in contracts/ (or a @StateContract in Java).
 Before writing or changing contract code, read https://joust.julc.dev/ai/starter-pack.md and follow it strictly:
-- contract code is the JuLC subset of Java: BigInteger (never int/long), records, immutable locals,
-  Require.that(cond, "msg"), ByteStringLib.equals for byte[] (never == or .equals);
-- state maps: SortedMaps (inline) or MerkleMap (only as a direct state component, through MerkleMaps helpers);
-- after every change run the build and the tests (./gradlew build, or npx joust build && npm test).
+- .jsc: immutable values (const, { ...state, f: e }), require(cond, "msg"), pay(to, amount); a method that
+  can pay says `only <field>` or `open`; times only through after(t)/before(t) in a require;
+- Java: the JuLC subset: BigInteger (never int/long), records, immutable locals, Require.that(cond, "msg"),
+  ByteStringLib.equals for byte[] (never == or .equals);
+- after every change run the build and the tests: npm test (it builds first), or ./gradlew build.
 For anything the pack does not cover, look it up in https://joust.julc.dev/llms-full.txt.
 ```
 
@@ -77,42 +78,47 @@ Most agents have a project context file (an `AGENTS.md`, a conventions file, an 
 ## Working without an MCP server
 
 JOUST has no MCP server. You do not need one: the feedback loop is your build, which an agent with a shell can run
-itself. The annotation processor rejects a malformed contract at compile time with a message that names the rule (and
-usually the ADR behind it), the tests run your methods on the JVM, and the harness runs the compiled validator. Tell
-the agent to run those after each change and to read the messages: they are written to be acted on.
+itself. The build rejects a malformed contract with a message that names the rule (a `.jsc` error also has a stable
+code, such as `JSC0408`), and the tests run your contract's calls and its compiled validator. Tell the agent to run
+them after each change and to read the messages: they are written to be acted on.
 
 | Path | The agent runs | What it catches |
 |---|---|---|
-| Java and Gradle | `./gradlew build` | Shape errors from the processor (`@Init must return the state record`), the numeric lint (`int`/`long` in a contract), JuLC compile errors, failing tests |
-| npm | `npx joust build`, then `npm test` | The same checks, through the Wasm toolchain (no JDK), then calls on Yaci DevKit |
+| npm (`.jsc` or Java) | `npm test` | The `.jsc` checker's errors (`error[JSC0408]: ... must say who may call it`), the processor's and JuLC's errors, then the tests, offline: each call on an in-memory ledger, with the validators evaluated and part of the attack suite run. No JDK, no chain |
+| Gradle | `./gradlew build` | The same build errors, the numeric lint (`int`/`long` in a Java contract), and the JVM and harness tests |
 
 ## A recommended prompt
 
 Paste this at the start of a conversation, then describe your contract:
 
 ```text
-I am writing a Cardano smart contract with JOUST (State Contract Simplified). A contract is a
-@StateContract class: a state record plus public static @Init/@Action/@Destroy/@View methods.
-The same method runs off chain (to build the transaction) and on chain (compiled by JuLC,
-where the generated validator checks the output datum equals its result).
+I am writing a Cardano smart contract with JOUST (State Contract Simplified), in .jsc. A
+contract is a state plus its actions: one init, actions that return the next state, views,
+and a destroy that pays out what the instance holds. The same rules run off chain (to build
+the transaction) and on chain (where the generated validator re-runs the call and checks
+the output datum equals its result).
 
 Read the JOUST AI starter pack at https://joust.julc.dev/ai/starter-pack.md and follow it
 strictly. In particular:
-- Contract code is the JuLC subset of Java: BigInteger only (no int, long, double), records
-  and sealed interfaces, no generic records, immutable locals, no exceptions, no null.
-- Rules are Require.that(condition, "message"). Compare byte[] with ByteStringLib.equals.
-- An @Action returns the state, or a record with 'state' and any of payouts, sends, mint,
-  accepted, events, deposits. A @Destroy returns JulcList<Payout> (or such a record without
-  'state') and takes Ctx. Ctx is the last parameter (Funds after it, if any).
-- Maps in the state: SortedMaps for small inline maps; MerkleMap (via MerkleMaps helpers)
-  for unbounded ones, only as a direct component of the state record.
-- Use only annotations and classes that exist in org.julclang.state.api; if unsure, say so
-  instead of inventing one.
+- Values are immutable: const, and { ...state, f: e } for the next state. No let, no
+  reassignment. Int is the only number type.
+- Rules are require(condition, "message"). Payouts are pay(to, amount). Equality is ==.
+- A method that can pay, send, mint, burn or deposit says `only <Key field>` or `open`;
+  bound every amount by what the contract holds.
+- Compare times only with after(t) / before(t) inside a require, or the after/before
+  modifiers.
+- No state field named balance, caller, received or another built-in name.
+- Use only keywords, modifiers and std functions the pack lists; if unsure, say so instead
+  of inventing one.
 
 Contract to write: <describe the state, who may do what, and when>.
-Then write JVM unit tests for each method and, if the project has julc-state-testkit,
-StateHarness tests that run the compiled validator with Attacks.assertAllRejected.
+Then write offline tests (test/*.test.js with offline() from @julclang/joust/test) for each
+action, with a refused case for each rule, and run npm test.
 ```
+
+For Java, ask for "a @StateContract class in the JuLC subset of Java (BigInteger only, records, immutable locals,
+`Require.that`, `ByteStringLib.equals` for `byte[]`)" instead, with JVM tests and, if the project has
+`julc-state-testkit`, `StateHarness` tests with `Attacks.assertAllRejected`.
 
 ## Verify what the agent writes
 
@@ -121,44 +127,47 @@ to most realistic.
 
 <Steps>
 
-1. **Build.** `./gradlew build` (or `npx joust build`). The processor enforces the contract's shape and the subset
-   rules. A warning matters too: "this @StateContract has no @Destroy method" means every instance locks its min-ADA
-   deposit forever.
+1. **Build.** `npx joust build` (or `./gradlew build`). The `.jsc` checker and the processor enforce the contract's
+   shape and the rules. A warning matters too: a contract without a `destroy` locks every instance's min-ADA deposit
+   forever.
 
-2. **Run the methods on the JVM.** They are plain static methods: call them with a `Ctx` and assert on the state, and
-   on the `RequireException` message for each rule. This is where you check the business logic.
+2. **Test offline.** `npm test` builds, then runs `test/*.test.js` on an in-memory ledger: each call is prepared as on a
+   chain and the generated validators evaluate it. Ask for a test per action and a refused case per rule
+   (`assert.rejects(..., /the require message/)`) and per modifier (a stranger calling an `only owner` action). The
+   ledger also mutates every script transaction (the datum replaced, value skimmed or added, the state output
+   redirected, a signer dropped) and requires the validators to refuse each mutation:
+   `assert.deepEqual(net.ledger.acceptedAttacks(), [])`. With Java and Gradle, the same checks are JVM tests of the
+   methods and `StateHarness` tests with `Attacks.assertAllRejected(h, tx)` (from `julc-state-testkit`).
 
-3. **Run the compiled validator.** `StateHarness` (from `julc-state-testkit`) evaluates the validator the build
-   produced against transactions shaped like the runtime's, and `Attacks.assertAllRejected(h, tx)` mutates each
-   accepted transaction (the datum replaced, token dust added, a payout under-paid or paid to someone else, the
-   required signer missing, the thread token sent to a key address, the validity range widened, and more) and requires
-   every applicable mutation to fail. Ask for a harness test per action, and for a rejected case per rule.
+3. **Try it by hand.** `npx joust playground` opens a browser playground for every contract: identities, forms and an
+   offline ledger, or Yaci DevKit with `--mode devkit`.
 
-4. **Run it on Yaci DevKit.** The generated client (Java) or typed client (JavaScript) builds, submits and confirms
-   real transactions on a local network. The examples tag these tests `devnet`; they are skipped when DevKit is not
-   running.
+4. **Run it on Yaci DevKit.** The generated client builds, submits and confirms real transactions on a local network:
+   `npm start`, or the template's `test/devkit/` tests (Java: the examples' tests tagged `devnet`, skipped when DevKit
+   is not running).
 
-5. **Read the rules yourself.** Ask: who can call each method (`@OnlyOwner`, `@SignedBy`, a check on `ctx.caller()`)?
-   What stops a payout larger than the balance? Can every instance and owned object be closed? The
+5. **Read the rules yourself.** Ask: who can call each method (`only`, `open`, a check on `caller`)? What stops a
+   payout larger than the balance? Can every instance and owned object be closed? The
    [security model](/contracts/security-model/) lists what the generated validator checks for you and what remains
    your contract's job.
 
 </Steps>
 
 <Aside type="caution">
-JOUST is experimental and pre-release: its releases are in the BloxBean release repository (recent ones on Maven
-Central too) and on npmjs.org. An agent that "remembers" a version or a registry is guessing: take the version from the newest release
-whose tag starts with `v` on the [releases page](https://github.com/bloxbean/joust/releases) (or
-`npm view @julclang/joust version`), and the setup from the
-[Java quick start](/start/quick-start-java/) or the [npm quick start](/start/quick-start-npm/).
+JOUST is experimental and pre-release, and `.jsc` is a preview. Its releases are on npmjs.org and in the BloxBean
+release repository (recent ones on Maven Central too). An agent that "remembers" a version or a registry is guessing:
+take the version from the newest release whose tag starts with `v` on the
+[releases page](https://github.com/bloxbean/joust/releases) (or `npm view @julclang/joust version`), and the setup from
+the [Quick start](/start/quick-start/) (npm) or the [Java quick start](/start/quick-start-java/).
 </Aside>
 
 ## Why this works
 
-The starter pack gives an agent, in one read, what it cannot infer from Java alone: the subset JuLC compiles, the shape
-rules the processor enforces, the reason the JVM and on-chain runs must agree (and the traps where they would not, such
-as `byte[]` equality and fixed-width numbers), and complete examples taken from the tested contracts in `examples/`.
-The processor's error messages close the loop: they name the rule that was broken, so the agent can fix its own code.
+The starter pack gives an agent, in one read, what it cannot infer from TypeScript or Java alone: the `.jsc` language
+and its rules, the subset of Java JuLC compiles, the reason the off-chain and on-chain runs must agree (and the traps
+where they would not, such as time values, `byte[]` equality and fixed-width numbers), and complete examples taken from
+the tested contracts in `examples/`. The build's error messages close the loop: they name the rule that was broken, so
+the agent can fix its own code.
 
 If an agent keeps getting a pattern wrong, [open an issue](https://github.com/bloxbean/joust/issues): the failure
 probably belongs in the starter pack.
@@ -167,7 +176,8 @@ probably belongs in the starter pack.
 
 <CardGrid>
   <LinkCard title="AI starter pack" href="/ai/starter-pack/" description="The document to give your agent." />
-  <LinkCard title="Testing" href="/contracts/testing/" description="JVM tests, the harness and the attack suite." />
-  <LinkCard title="Annotations" href="/reference/annotations/" description="Every annotation, its elements and defaults." />
+  <LinkCard title="Testing" href="/contracts/testing/" description="Offline tests, the attack suite, scenarios and DevKit tests." />
+  <LinkCard title=".jsc reference" href="/languages/jsc-reference/" description="Every construct, modifier and diagnostic of .jsc." />
+  <LinkCard title="Annotations" href="/reference/annotations/" description="Every Java annotation, its elements and defaults." />
   <LinkCard title="Troubleshooting" href="/reference/troubleshooting/" description="Symptoms, causes and fixes." />
 </CardGrid>

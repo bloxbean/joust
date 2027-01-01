@@ -17,18 +17,48 @@ transaction. The page checks what the dev host prepared, you review it, and an i
 Use it after a quick start, to try a contract by hand, to see a refusal for yourself, or to replay a scenario after
 a change.
 
-<Aside type="caution" title="Experimental">
-JOUST is pre-release software. The playground runs on JOUST's npm packages, in Gradle projects too, and its offline
-ledger evaluates scripts with the runtime engine, which is WebAssembly built with GraalVM Web Image. Both are
-experimental.
+<Aside type="caution" title="Pre-release">
+JOUST is experimental and pre-release, and so is the playground. It runs on JOUST's npm packages, in Gradle projects
+too: its offline ledger evaluates scripts with the runtime engine, as `joust test` does.
 </Aside>
 
 ## Start it
 
+{/* unreleased: the playground's transitions and coverage view, joust visualize, joust scenario, the Aiken backend */}
+<Aside type="note" title="In the next release">
+The playground's **Transitions** view and its coverage counts, `joust visualize`, `joust scenario` and the Aiken
+backend are on `main` and come with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have them yet.
+</Aside>
+
 You need **Node.js 22 or newer** on both paths. Run the command in your project's directory.
 
-<Tabs>
-<TabItem label="Gradle project">
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+```sh
+npx joust playground
+```
+
+This runs your project's own `@julclang/joust` (run `npm install` first). The native `joust playground` does the same
+in an npm project: it hands over to the project's copy. The template has no `playground` script; add
+`"playground": "joust playground"` to `package.json` if you want `npm run playground`.
+
+It builds first, as `joust build` does, then starts the playground:
+
+```txt
+...
+joust playground (offline): http://127.0.0.1:<port>/ (opened in your browser)
+  no page? (a sandboxed browser may not read the launcher file) run joust playground --no-open for a link
+  Ctrl-C stops the playground.
+```
+
+The playground reads the build from `build/joust`. A project whose `out` in `joust.config.json` is another folder is
+refused. So is a project that builds with Aiken (`"onchain": "aiken"`), before anything is built: the playground runs
+JuLC builds only. Test such a project with `joust test`, or switch the line to `"julc"` to use the playground.
+
+</TabItem>
+<TabItem label="Gradle">
 
 ```sh
 joust playground
@@ -52,28 +82,9 @@ joust playground (offline, Gradle): http://127.0.0.1:<port>/ (opened in your bro
 The project needs the Gradle plugin `org.julclang.joust`, which `joust new` applies. A build that adds JOUST's
 dependencies by hand has no `joustHostSpec` task ([Gradle builds](/apps/gradle-builds/)).
 
-</TabItem>
-<TabItem label="npm project">
-
-```sh
-npx joust playground
-```
-
-This runs your project's own `@julclang/joust` (run `npm install` first). The native `joust playground` does the same
-in an npm project: it hands over to the project's copy. The template has no `playground` script; add
-`"playground": "joust playground"` to `package.json` if you want `npm run playground`.
-
-It builds first, as `joust build` does, then starts the playground:
-
-```txt
-...
-joust playground (offline): http://127.0.0.1:<port>/ (opened in your browser)
-  no page? (a sandboxed browser may not read the launcher file) run joust playground --no-open for a link
-  Ctrl-C stops the playground.
-```
-
-The playground reads the build from `build/joust`. A project whose `out` in `joust.config.json` is another folder is
-refused.
+A Gradle build with `joust { onchain = 'aiken' }` is not refused: the playground builds nothing itself, runs the
+contracts of the Gradle-built snapshot, Aiken's included, and checks each Aiken contract's description against its
+script before it uses the snapshot.
 
 </TabItem>
 </Tabs>
@@ -91,8 +102,8 @@ middle: the chosen contract's **Instances** (with their state), its **Views**, a
 call. On the right: **History** (newest first) and **Log**. The banner at the top says the mode (**OFFLINE** or
 **DEVKIT**), the current slot and the build's fingerprint.
 
-With the Counter from either quick start ([Java](/start/quick-start-java/), or
-[JavaScript](/start/quick-start-npm/), where it is a `.jsc` contract):
+With the Counter of a new project (the [Quick start](/start/quick-start/)'s `npm create joust`, or `joust new` in a
+Gradle project; `.jsc` or Java alike):
 
 <Steps>
 
@@ -149,7 +160,7 @@ Each call's form is generated from its argument types in the contract's descript
 | map | **+ item** rows of key and value (keys must be integers or bytes) |
 | `Value` | **+ asset** rows of policy, name and quantity |
 
-A `@Payable` call has a **pay (lovelace)** field, and a call that takes assets has a **pay (assets)** field (one
+A `payable` call (`@Payable` in Java) has a **pay (lovelace)** field, and a call that takes assets has a **pay (assets)** field (one
 `<policy hex>.<asset name hex> <quantity>` per line). An owned-object call asks for the object id, and a keyed call
 for the key, both in hex. Any other type (untyped Plutus data, say) is shown as **UNSUPPORTED** with the field's path,
 and the call cannot run. The page never guesses an encoding.
@@ -162,11 +173,13 @@ A value the form cannot read (`1.5` for an integer, say) fails at stage `argumen
 action needs a selected instance ("choose an instance first"). A contract with owned objects lists the selected
 instance's **Owned objects** below it.
 
-**Views** runs a contract's named `@View` methods: fill in the arguments and click **Run view**. A view signs
+**Views** runs a contract's named views (`view` in `.jsc`, `@View` in Java): fill in the arguments and click **Run view**. A view signs
 nothing. Named views run only on the JVM dev host, so only in Gradle projects. In an npm project the page says that
 views are not available there; the instance's state is still shown.
 
 ### Transitions
+
+The Transitions view comes with the next release ([see above](#start-it)).
 
 Choose a contract and select **Transitions** beside **Operations**. On Counter, follow `init` to the creation
 form. After creating an instance, try the loop above **Selected**. Both `increment` and `reset` update that
@@ -195,8 +208,17 @@ Choose **Download HTML** for a self-contained diagram with links to the declared
 Follow the section links to inspect the state fields. Expand a method to see its arguments,
 redeemer constructor, declared outputs and signer requirements. The file omits session data and runs no scripts. You can also generate it from the project directory.
 
-<Tabs>
-<TabItem label="Gradle project">
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+```sh
+npx joust visualize app.Counter --output counter.html
+```
+
+The npm CLI compiles in memory. You can preview changes before accepting an ABI update.
+
+</TabItem>
+<TabItem label="Gradle">
 
 ```sh
 joust visualize app.Counter --output counter.html
@@ -204,15 +226,6 @@ joust visualize app.Counter --output counter.html
 
 The native CLI uses the same cached package and Gradle build checks as the playground. It reads the
 contract descriptions from a temporary build snapshot without starting a server.
-
-</TabItem>
-<TabItem label="npm project">
-
-```sh
-npx joust visualize app.Counter --output counter.html
-```
-
-The npm CLI compiles in memory. You can preview changes before accepting an ABI update.
 
 </TabItem>
 </Tabs>
@@ -316,8 +329,8 @@ tests](/reference/joust-cli/#offline-tests)):
   rollbacks.
 
 The offline network has network id 0. A transaction's validity window is 120 slots (one slot is one second).
-**Advance time (s)** moves the clock by the seconds you type, which is how you test a `@ValidAfter` deadline or a
-`Clock` check.
+**Advance time (s)** moves the clock by the seconds you type, which is how you test a deadline (`@ValidAfter` in Java) or a
+time check (`after` and `before` in `.jsc`, `Clock` in Java).
 
 The offline banner also has **Reset ledger**: a new ledger and a new dev host, with the same identities funded again
 and the history cleared.
@@ -333,9 +346,22 @@ yaci-devkit up --enable-yaci-store       # leave it running
 
 Then, in your project:
 
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+```sh
+npx joust playground --mode devkit
+```
+
+</TabItem>
+<TabItem label="Gradle">
+
 ```sh
 joust playground --mode devkit
 ```
+
+</TabItem>
+</Tabs>
 
 DevKit mode attaches to the project's development network as `joust dev` does. In an npm project that is
 `joust.config.json`'s `network` (default `devkit`), or the one `--network <name>` names. A Gradle project uses the
@@ -401,18 +427,18 @@ session from the banner:
   changed stays at the old script's address. **New session, empty ledger** starts again.
 - DevKit: **New session on the new build**.
 
-<Tabs>
-<TabItem label="Gradle project">
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+Rebuild with `npx joust build` in another terminal. The new session pins whatever `build/joust` holds then; it does
+not build.
+
+</TabItem>
+<TabItem label="Gradle">
 
 Rebuild with `./gradlew build`. The new session runs `./gradlew build joustHostSpec` again, with its gates, and pins
 the new build. The playground copies the build into a private snapshot in the system's temporary directory, checks
 every file's hash, and runs the JVM dev host on the copy. The copy is deleted when the dev host exits.
-
-</TabItem>
-<TabItem label="npm project">
-
-Rebuild with `npx joust build` in another terminal. The new session pins whatever `build/joust` holds then; it does
-not build.
 
 </TabItem>
 </Tabs>
@@ -438,21 +464,36 @@ exported.
 
 ### Run your scenario in CI
 
-Save the download as `scenarios/counter.json` in an npm project and try it locally.
+The template already ships one scenario, `scenarios/counter.json`. Save your download beside it under a new name,
+such as `scenarios/my-session.json` (saving it as `counter.json` would replace the template's), and try it locally:
+
+<Tabs syncKey="build">
+<TabItem label="npm">
 
 ```sh
-npx joust scenario replay scenarios/counter.json
+npx joust scenario replay scenarios/my-session.json
 npx joust scenario test --coverage
 ```
 
-The second command replays all the JSON fixtures in `scenarios/` on separate offline ledgers.
-Use `joust scenario test --coverage` in Gradle projects. To check a specific value, add
-`expectState` to a confirmed step before importing it or running it in CI.
-See [scenario tests](/reference/joust-cli/#scenario-tests) for a worked example.
+</TabItem>
+<TabItem label="Gradle">
+
+```sh
+joust scenario replay scenarios/my-session.json
+joust scenario test --coverage
+```
+
+</TabItem>
+</Tabs>
+
+The first replays one file and prints each step's outcome. The second replays every JSON file in `scenarios/`, each on
+its own offline ledger, and with `--coverage` writes `build/joust/joust.coverage.json` and `.html`. To check a specific
+value, add `expectState` to a confirmed step before importing it or running it in CI. See
+[scenario tests](/reference/joust-cli/#scenario-tests) for a worked example.
 
 ## Special calls
 
-- **`@Quorum` calls** show a **co-signers** field: tick the identities that co-sign. Each one approves and signs the
+- **Quorum calls** (`quorum` in `.jsc`, `@Quorum` in Java) show a **co-signers** field: tick the identities that co-sign. Each one approves and signs the
   same checked body. The signer and co-signers are the page's identities, not a connected wallet.
 - **Keyed calls** ([keyed objects](/contracts/keyed-objects/)) each spend a designated input: an ordinary output of
   the signer, of at least 5 ADA and holding only ADA. The page records the operation before it asks for the first
@@ -468,8 +509,20 @@ See [scenario tests](/reference/joust-cli/#scenario-tests) for a worked example.
 The playground builds through the same gates as a normal build. It never accepts a changed `.jsc` interface or library
 lock unless you say so.
 
-<Tabs>
-<TabItem label="Gradle project">
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+A changed [ABI manifest](/languages/jsc/#the-abi-manifest) or an unpinned [library
+package](/languages/jsc-reference/#library-packages-and-joustlock) fails the build, as in `joust build`. Accept an
+intended change with the flag, then review and commit the file it writes:
+
+```sh
+npx joust playground --accept-abi
+npx joust playground --accept-lock
+```
+
+</TabItem>
+<TabItem label="Gradle">
 
 `./gradlew build` runs `checkJscAbi` and the lock check, so a changed `.jsc` interface fails the playground's build.
 Accept an intended change with Gradle and commit it:
@@ -481,18 +534,6 @@ Accept an intended change with Gradle and commit it:
 
 `--accept-abi` and `--accept-lock` are refused in a Gradle project: "in a Gradle build, accept an ABI or lock change
 with ./gradlew acceptJscAbi or ./gradlew acceptJoustLock (and commit it); the playground never accepts one".
-
-</TabItem>
-<TabItem label="npm project">
-
-A changed [ABI manifest](/languages/jsc/#the-abi-manifest) or an unpinned [library
-package](/languages/jsc-reference/#library-packages-and-joustlock) fails the build, as in `joust build`. Accept an
-intended change with the flag, then review and commit the file it writes:
-
-```sh
-npx joust playground --accept-abi
-npx joust playground --accept-lock
-```
 
 </TabItem>
 </Tabs>
@@ -551,7 +592,7 @@ each package it installs against the registry's integrity hash and runs no insta
 ### With `joust dev`
 
 In an npm project on a DevKit network, `joust dev` serves the playground too, at `/playground/` beside your page. It
-prints a launcher link for it and renews the link after each use. That playground runs in DevKit mode with its own
+prints a launcher link for it and renews the link after each use (not for a project that builds with Aiken). That playground runs in DevKit mode with its own
 token, and rebuilds on save make its session stale as above. `joust dev`'s other routes (`/chain`, `/dev/topup`)
 answer any origin; the playground's do not.
 
@@ -570,6 +611,7 @@ answer any origin; the playground's do not.
 | `the dev host needs JDK 25 or later` | set the project's Java toolchain to 25 |
 | `joust playground: the build failed` | read the build output above it; for an intended `.jsc` change see [the ABI and the lock](#the-jsc-abi-and-the-lock) |
 | `the dev host reads build/joust; this project builds into …` | keep `out` at `build/joust` |
+| `this project builds its validators with Aiken ("onchain": "aiken" in joust.config.json), and the playground runs JuLC builds only …` | an npm project with the Aiken backend: test it with `joust test`, or set `"onchain": "julc"` for the playground |
 | `--network needs --mode devkit (offline uses no network)` | add `--mode devkit`, or drop `--network` |
 | `… has no DevKit admin API. DevKit mode runs only on a Yaci DevKit` | use a DevKit network; public testnets are not supported |
 | `Yaci DevKit is not reachable (chain …, admin …)` | start it: `yaci-devkit up --enable-yaci-store` in its own terminal |
@@ -586,12 +628,15 @@ answer any origin; the playground's do not.
 ## Limitations
 
 - **DevKit only** for networks: no public testnets, never mainnet.
+- **No Aiken builds in npm projects.** An npm project with `"onchain": "aiken"` is refused; a Gradle build with
+  `onchain = 'aiken'` runs.
 - **Named views** run only in Gradle projects (the JVM dev host).
-- **Not every call can run.** A contract with `@Params` and a call with `@AuthorizedBy` are shown disabled with the
+- **Not every call can run.** A contract with params (`params` in `.jsc`, `@Params` in Java) and an `authorized`
+  call (`@AuthorizedBy`) are shown disabled with the
   dev host's code (`params`, `authorizedBy`). So are call kinds the page does not drive yet, and arguments of a type
   outside the form table. The page never works around one.
 - **CIP-30 wallets** cannot make keyed calls yet ("keyed calls from a connected wallet come later; use a test
-  identity"; [#187](https://github.com/bloxbean/joust/issues/187)), and cannot sign a `@Quorum` call: its signer and
+  identity"; [issue 187](https://github.com/bloxbean/joust/issues/187)), and cannot sign a quorum call: its signer and
   co-signers are the page's identities.
 - **A reload starts a new session**, with new identities. Four reloads can end every offline session the server
   keeps.

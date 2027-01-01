@@ -5,10 +5,6 @@ description: API reference of @julclang/state-client - clients, services, chain 
 
 import { Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
-<Aside type="caution" title="Experimental">
-The npm path runs JOUST's toolchain and runtime as WebAssembly built with GraalVM Web Image, which is itself experimental. Java with Gradle and cardano-client-lib is the supported, first-class path: see [Quick start: Java](/start/quick-start-java/).
-</Aside>
-
 `@julclang/state-client` is the JavaScript client for JOUST contracts: it encodes calls from a contract's description,
 verifies prepared transactions before a CIP-30 wallet signs them, and reads the chain. It has no engine and no Wasm,
 so it is what a page bundles. Ledger formats go through cardano-js-sdk (`@cardano-sdk/core` 0.47.1, pinned exactly);
@@ -31,10 +27,10 @@ Functions that once took cardano-serialization-lib (`CSL`) as their first argume
 
 | Export | Signature | Description |
 |---|---|---|
-| `JoustContract` | `new JoustContract({ description, deployment, service, chain, onReview?, limits?, requirePlan?, retryStore? })` | a contract: builds calls from its description, verifies, reviews, signs, submits |
+| `JoustContract` | `new JoustContract({ description, deployment, service, chain, onReview?, limits?, requirePlan?, retryStore? })` | a contract: builds calls from its description, verifies, reviews, signs, submits. The constructor runs `deploymentProblems` (below): it refuses a malformed Aiken entry, and an Aiken description without params whose deployment's policy is not its `scriptHash`. It checks nothing for a JuLC description or a contract with params |
 | `JoustInstance` | `contract.at(id)` | one instance of a contract |
 | `JoustObject` | `instance.object(id)` | one owned object of an instance |
-| `JoustKeyedList` | `instance.keyed(type)` | one keyed type's list in an instance (ADR-0016) |
+| `JoustKeyedList` | `instance.keyed(type)` | one keyed type's list in an instance |
 | `JoustKeyedObject` | `list.object(key)` | one keyed object, live or retired |
 | `VerificationError` | `class extends Error { problems: string[]; report }` | thrown when a prepared transaction is refused |
 | `httpService` | `httpService(baseUrl, { fetchImpl? })` | a prepare service over HTTP: `prepare(request)` posts to `<base>/prepare`, `view(request)` to `<base>/view` |
@@ -45,7 +41,7 @@ Functions that once took cardano-serialization-lib (`CSL`) as their first argume
 |---|---|---|
 | `deploy` | `deploy(wallet, args = {}, pay = {})` | `{ txHash, report, instance }`: a new instance (`@Init`) |
 | `at` | `at(instanceId)` | a `JoustInstance` |
-| `registerStake` | `registerStake(wallet)` | the hash, or `null` when already registered (ADR-0010) |
+| `registerStake` | `registerStake(wallet)` | the hash, or `null` when already registered |
 | `delegate` | `delegate(wallet, pool, { cosigners? })` | `{ txHash, report }`: delegation through `@Certify` |
 | `collect` | `collect(wallet, { amount?, args?, cosigners? })` | `{ txHash, report }`: rewards through `@Withdraw` |
 | `rewardAddress` | getter | the reward address of the contract's stake credential |
@@ -83,8 +79,7 @@ Functions that once took cardano-serialization-lib (`CSL`) as their first argume
 
 ### Keyed objects
 
-ADR-0016. Guide:
-[Keyed objects in JavaScript](/apps/keyed-objects-js/).
+Guide: [Keyed objects in JavaScript](/apps/keyed-objects-js/).
 
 | `JoustKeyedList` member | Signature | Resolves to |
 |---|---|---|
@@ -111,6 +106,11 @@ ADR-0016. Guide:
 | `PendingKeyedOperation` | `class extends Error { record }` | an attempt of the wallet's keyed operation may still land: retry it or abandon it |
 | `KeyedCallInProgress` | `class extends Error` | another keyed call is in flight on the network |
 | `designatedFor` | `designatedFor(walletView)` | the input a keyed call would designate: the largest ADA-only UTxO of at least 5 ADA, or `null` |
+| `pendingOf` | `await pendingOf(store, wallet, networkId)` | the wallet's unsettled keyed-operation record in a retry store, or `null` |
+| `settle` | `await settle(record, chain, { clock, wallet, nowMs?, settlementSlots = 2, skewMs?, maxTipSkewSlots? })` | whether a record's operation is settled: `{ settled, outcome, reason }`, `outcome` one of `pending`, `failed`, `may have landed`, `nothing signed` |
+| `keyedTypeOf` | `keyedTypeOf(xJoust, simpleName)` | a keyed type's entry in the description's `x-joust.keyed` (throws when there is none) |
+| `listDatum` | `listDatum(keyedType, data)` | a keyed list datum (Plutus data) as `{ kind: 'head' \| 'node' \| 'retired', instance, next, linkedAt, key, value? }`, or `null` |
+| `ledgerMin` | `ledgerMin(size, coinsPerUtxoByte)` | the ledger's minimum ADA for an output of `size` bytes: `(160 + size) × coinsPerUtxoByte` (`bigint`) |
 
 ## Chain
 
@@ -120,8 +120,16 @@ ADR-0016. Guide:
 | `ogmiosProvider` | `ogmiosProvider(url, { fetchImpl? })` | a chain provider over Ogmios v6 (JSON-RPC over HTTP); also `rpc(method, params)` |
 | `ogmiosParams` | `ogmiosParams(params, epoch)` | Ogmios' protocol parameters as Blockfrost's object |
 | `plutusScriptHash` | `plutusScriptHash(cborHex, version = 3)` | a Plutus script's hash from its CBOR and language |
+| `blake2b256Hex` | `blake2b256Hex(hex)` | blake2b-256 of the bytes, as hex (the program manifest's script digest). Next release; `index.d.ts` does not declare it yet |
 | `chainOf` | `chainOf(provider)` | the chain view the verifier reads |
 | `blockfrostChain` | `blockfrostChain(baseUrl, { projectId?, fetchImpl? })` | `chainOf(blockfrostProvider(...))` |
+
+{/* unreleased: the blake2b256Hex export */}
+<Aside type="note" title="In the next release">
+The `blake2b256Hex` export is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not export it. On `main`, `index.d.ts` does not declare it
+yet, so TypeScript reports it as missing.
+</Aside>
 
 The provider interface is in [Networks and chain providers](/apps/networks-and-providers/#chain-providers).
 
@@ -148,6 +156,7 @@ The provider interface is in [Networks and chain providers](/apps/networks-and-p
 | `walletView` | `walletView(api)` | `{ api, networkId, change, addresses, keyHashes, utxos }` from a CIP-30 API |
 | `assemble` | `assemble(cbor, ...witnessSets)` | `{ cbor, txHash }`: the transaction with vkey witnesses added, body bytes unchanged |
 | `paymentKeyHash` | `paymentKeyHash(bech32)` | the payment key hash of a base or enterprise key address, or `null` |
+| `paymentKeyHashOf` | `paymentKeyHashOf(bech32)` | the same for a base, enterprise or pointer address (the verifiers' form; an older `(CSL, address)` call still works) |
 
 `@julclang/state-client/devwallet`:
 
@@ -167,7 +176,7 @@ Each verifier returns `{ problems: string[], report }`; no problems means the wa
 |---|---|---|
 | `verifyPrepared` | `await verifyPrepared({ description, deployment, txHex, call, wallet, chain, limits? })` | a creation, action, destroy or owned call (keyed calls go on to `verifyKeyed`) |
 | `verifyComposed` | `await verifyComposed({ steps, txHex, wallet, chain, limits? })` | several calls in one transaction; `steps`: `[{ description, deployment, call }]` |
-| `verifyIntent` | `await verifyIntent({ description, deployment, txHex, call, wallet, chain, limits? })` | an intent lock (ADR-0004) |
+| `verifyIntent` | `await verifyIntent({ description, deployment, txHex, call, wallet, chain, limits? })` | an intent lock |
 | `verifyCancel` | same | an intent's cancellation |
 | `verifyBatch` | same | a batch, from the batcher's side |
 | `verifyPurpose` | `await verifyPurpose({ description, deployment, txHex, wallet, chain, op, pool?, amount?, args?, cosignerKeys?, limits? })` | a delegation or a reward collection |
@@ -192,12 +201,47 @@ Plans and helpers the verifiers use:
 
 | Export | Signature | Description |
 |---|---|---|
-| `planOf` | `planOf(cbor)` | the transaction's plan (ADR-0013 D4): what it spends, reads, creates, mints, runs, requires |
+| `planOf` | `planOf(cbor)` | the transaction's plan: what it spends, reads, creates, mints, runs, requires |
 | `planDifference` | `planDifference(a, b, path = 'plan')` | the first difference between two plans, `""` when equal |
 | `redeemerDefs` | `redeemerDefs(codec, description)` | the description's spend and mint redeemer definitions |
 | `valueMap` | `valueMap(value)` | a value as `Map` unit to `bigint` |
 | `ledgerOrder` | `ledgerOrder(refs)` | input references in ledger order (transaction id, then index) |
 | `refOf` | `refOf(input)` | `"txHash#index"` of an input |
+
+### Builds and on-chain backends
+
+A description built with the Aiken backend carries `x-joust.onchain = { backend: "aiken", scriptHash }`, the hash of
+its unapplied script. These checks pair a description with the script or deployment it is used with. `JoustContract` and
+`verifyPrepared` run `deploymentProblems` first, and its scope is narrow: it refuses a malformed Aiken entry, and an
+Aiken description without params whose deployment's policy is not its `scriptHash`. For a JuLC description, and for a
+contract with params (whose policy is the applied script's hash, which the description does not give), it finds no
+problem, so it does not prove that a description and a deployment come from one build. Keep a page's description and
+deployment from the same build output.
+
+{/* unreleased: onchainOf, checkScriptPairing, deploymentProblems (aiken backend) */}
+<Aside type="note" title="In the next release">
+`onchainOf`, `checkScriptPairing` and `deploymentProblems` come with the Aiken backend, which is on `main` and comes
+with the next JOUST release; the newest [release](https://github.com/bloxbean/joust/releases) does not have them yet.
+</Aside>
+
+| Export | Signature | Description |
+|---|---|---|
+| `onchainOf` | `onchainOf(description)` | `{ backend: 'aiken', scriptHash }`, or `null` for a JuLC description; throws on a malformed entry (no backend, an unknown one, a missing or malformed hash), never reads it as JuLC |
+| `checkScriptPairing` | `checkScriptPairing(description, unappliedHash)` | throws unless an Aiken description's `scriptHash` is the hash of the unapplied script it is paired with; nothing for a JuLC description |
+| `deploymentProblems` | `deploymentProblems(description, deployment)` | the problems, as strings, of a deployment against its description: a malformed `onchain` entry, or (for a contract without `@Params`, whose policy is its unapplied script's hash) a `policy` other than `scriptHash`. Empty when they agree; never throws |
+
+### Dev host results
+
+A [dev host](/apps/dev-host/) prepares calls and publications for a page. The page checks each result with these, from
+its own anchors (its pinned description, policy, address and verifiers), before the wallet signs.
+
+| Export | Signature | Description |
+|---|---|---|
+| `verifyHostResult` | `verifyHostResult({ method, request, networkId, maxFee, anchors, resolved, node?, clock?, protocolParams, result })` | the check of a `prepare` or `publish` result: `{ problems, sites, report? }`; never throws, and no problems means the body may be reviewed and signed |
+| `verifyPublication` | `await verifyPublication({ prepared, prerequisite, anchors, contract?, payer, networkId, now, ttlSlots, chain, limits? })` | a publication (a reference script, a stake registration, a verifier): `{ problems, violations, expected?, fee?, deposit?, holders? }`, problems as `"<code>/<check>: why"` |
+| `publicationExpectation` | `publicationExpectation({ prerequisite, anchors, networkId })` | what a publication of a prerequisite must carry, from the anchors only: `{ problems, expected }` |
+| `PUBLICATION_KINDS` | constant | `['referenceScript', 'stakeRegistration', 'verifier']` |
+| `plutusData` | `plutusData(hex)` | Plutus data from hex, read with the pinned decoder's rules (nesting, full consumption, byte strings of at most 64 bytes per chunk); throws |
 
 ## Data
 

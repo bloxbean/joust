@@ -1,75 +1,138 @@
 ---
 title: Examples
-description: Every JOUST example contract, what it shows, its key annotations, how to run it, and the measured script sizes and execution budgets.
+description: Every JOUST example contract, its .jsc and Java versions, which build with the Aiken backend, how to run them, and measured script sizes and budgets.
 ---
 
-import { Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
+import { Tabs, TabItem, Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
 The repository's [`examples/`](https://github.com/bloxbean/joust/tree/main/examples) directory holds one tested
-example per feature. Each is real code, built by the same Gradle build as JOUST itself: when a guide shows a contract,
-it usually comes from here. Use this page to find the example closest to what you are building.
+example per feature. Each is real code, built and tested by the same build as JOUST itself: when a guide shows a
+contract, it usually comes from here. Use this page to find the example closest to what you are building.
+
+Most examples exist twice. The contract in `examples/<name>` is written in Java; its **`.jsc` twin** is in
+[`examples/dsl`](#dsl), tested on the same scenarios, and most of those twins also build with the
+[Aiken backend](/languages/aiken-backend/) in `examples/dsl-aiken*`. The [twins table](#java-and-jsc-twins) pairs them.
+
+{/* unreleased: the aiken backend modules, and script sizes measured with the JuLC of the next release */}
+<Aside type="note" title="In the next release">
+The Aiken backend, and the smaller JuLC scripts measured on this page, are on `main` and come with the next JOUST
+release; the newest [release](https://github.com/bloxbean/joust/releases) does not have them yet.
+</Aside>
 
 ## What every example contains
 
-- **The contract:** the only file a developer writes. The processor generates `<Name>Validator` and `<Name>Client`
-  from it at build time.
+- **The contract:** the only file a developer writes, in Java (`<Name>.java`) or `.jsc` (`<Name>.jsc`, with its ABI
+  manifest `<Name>.abi.json`). The build generates the validator, the typed client and the description from it.
 - **Tests at three levels:**
-  - **JVM** (`<Name>Test`): the contract's methods as plain Java.
+  - **JVM** (`<Name>Test`): the contract's methods as plain code.
   - **On-chain harness:** the validator as compiled by the build, evaluated against transactions shaped like the
-    runtime's. Every accepted transaction also runs the attack suite (ADR-0001 D16), and every applicable mutation
-    must be rejected.
+    runtime's. Every accepted transaction also runs the attack suite, and every applicable mutation must be rejected.
   - **DevKit** (`<Name>DevnetTest`, tagged `devnet`): the generated client end to end on a live Yaci DevKit. It skips
     itself when DevKit is not running.
 - **`DescriptionTest`:** checks the generated [contract description](/reference/description-format/).
 
 ## Running an example
 
-From a JOUST checkout (JDK 25; the build resolves JuLC and cardano-client-lib from Maven Central and the BloxBean repositories):
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+No JDK. [`js/examples/counter`](#jsexamplescounter) runs the template's `.jsc` and Java counters with one TypeScript
+client on an offline ledger. Use the newest release's version (`npm view @julclang/joust version`):
+
+```sh
+cd js/examples/counter
+npm install --ignore-scripts --no-save @julclang/joust@<version> @julclang/state-client@<version>
+npm test
+```
+
+To build any `.jsc` example yourself, copy it into a new project's `contracts/` (`npm create joust@latest my-app`)
+and run `npx joust build` and `npx joust test`.
+
+</TabItem>
+<TabItem label="Gradle">
+
+From a JOUST checkout (JDK 25; the build resolves JuLC and cardano-client-lib from Maven Central and the BloxBean
+repositories):
 
 ```sh
 ./gradlew :examples:token:test                   # JVM, harness and attack-suite tests; DevKit tests if it is up
+./gradlew :examples:dsl:test                     # every .jsc twin
 yaci-devkit up --enable-yaci-store               # optional: the local network (Yaci Store on :8080, admin on :10000)
 ./gradlew :examples:vault:run                    # the example's app against DevKit
-./gradlew :examples:token:test -PjoustFixtures   # re-record the ADR-0015 fixtures (DevKit must be up)
+./gradlew :examples:token:test -PjoustFixtures   # re-record the runtime fixtures (DevKit must be up)
 ```
 
 `./gradlew build` runs every example. The `run` task has an app for `counter`, `vault`, `escrow`, `crowdfund`,
 `token` and `bank` (`<Name>App`), and for `dapp` (a web server); the other examples run their flows in their DevKit
 tests.
 
+</TabItem>
+</Tabs>
+
 <Aside type="caution" title="Experimental, pre-release">
-JOUST is a research and learning project, not for production. The examples build from a checkout, with JDK 25 (see
-[Quick start: Java & Gradle](/start/quick-start-java/)). To try a contract without a JDK, start from the npm template
-instead ([Quick start: JavaScript & TypeScript](/start/quick-start-npm/)).
+JOUST is a research and learning project, not for production. The `examples/` modules build from a checkout with
+JDK 25. To try a contract without a JDK, start from the npm template ([Quick start](/start/quick-start/)).
 </Aside>
 
 ## At a glance
 
-| Example | Feature | ADR | Covered in |
+| Example | Feature | `.jsc` twin | Covered in |
 |---|---|---|---|
-| [counter](#counter) | State machine basics | 0001 | [A counter dApp in the browser](/tutorials/counter-dapp/) |
-| [vault](#vault) | Deposits, time locks, payouts | 0001 | [Vault](/tutorials/vault/) |
-| [escrow](#escrow) | Two exits, a deadline | 0001 | [Escrow and crowdfunding](/tutorials/escrow-crowdfund/) |
-| [crowdfund](#crowdfund) | An inline `JulcMap`, refunds | 0001 | [Escrow and crowdfunding](/tutorials/escrow-crowdfund/) |
-| [token](#token) | MerkleMap balances | 0002 | [Token balances in a MerkleMap](/tutorials/token-merklemap/) |
-| [bank](#bank) | Owned objects | 0003 | [Bank: owned objects](/tutorials/bank-owned-objects/) |
-| [registry](#registry) | Keyed objects | 0016 | [Keyed objects](/contracts/keyed-objects/) |
-| [pool](#pool) | Batched intents | 0004 | [Pool: batched intents](/tutorials/pool-batched-intents/) |
-| [dsl](#dsl) | `.jsc` contracts | 0005 | [.jsc](/languages/jsc/) |
-| [dsl-aiken](#dsl-aiken) | `.jsc` contracts on the Aiken backend | 0026 | [Architecture decisions](/project/architecture-decisions/) |
-| [rollup](#rollup) | Optimistic L2 spike | 0006 | [Architecture decisions](/project/architecture-decisions/#adr-0006-option-f-optimistic-l2-spike) |
-| [dex](#dex) | Native assets, LP tokens | 0007 | [DEX: native assets and LP tokens](/tutorials/dex-assets/) |
-| [market](#market) | NFTs in owned objects, sends | 0007 | [Native assets, mints and sends](/contracts/assets-mints-sends/) |
-| [treasury](#treasury) | Params, quorum, governor, invariants, events | 0009 | [Multisig treasury](/tutorials/multisig-treasury/) |
-| [staking](#staking) | Staked state, every script purpose | 0010 | [Staked vault and governance](/tutorials/staked-vault/) |
-| [oracle](#oracle) | `@Reads`, `Compose` | 0011 | [Oracle and composition](/tutorials/oracle-composition/) |
-| [upgrade](#upgrade) | Migration | 0011 | [Upgrading a contract](/tutorials/upgrades/) |
-| [fees](#fees) | Deposits into another instance | 0011 D3 | [Deposits](/contracts/deposits/) |
-| [guild](#guild) | Several owned types, moves, owned maps | 0012 | [Owned objects](/contracts/owned-objects/) |
-| [locker](#locker) | MerkleMaps with native assets | 0014 | [MerkleMaps](/contracts/merklemaps/) |
-| [wallet](#wallet) | Wallet-signed transactions | 0013 | [Wallets](/apps/wallets/) |
-| [dapp](#dapp) | A browser dApp on DevKit | 0013 | [JavaScript clients](/apps/javascript-clients/) |
-| [devkit](#devkit) | DevKit helper, fixtures | 0015 | [Testing](/contracts/testing/) |
+| [counter](#counter) | State machine basics | `Counter2.jsc` | [A counter dApp in the browser](/tutorials/counter-dapp/) |
+| [vault](#vault) | Deposits, time locks, payouts | `Vault.jsc` | [Vault](/tutorials/vault/) |
+| [escrow](#escrow) | Two exits, a deadline | `Escrow.jsc` | [Escrow and crowdfunding](/tutorials/escrow-crowdfund/) |
+| [crowdfund](#crowdfund) | An inline map, refunds | `Crowdfund.jsc` | [Escrow and crowdfunding](/tutorials/escrow-crowdfund/) |
+| [token](#token) | MerkleMap balances | `Token.jsc` | [Token balances in a MerkleMap](/tutorials/token-merklemap/) |
+| [bank](#bank) | Owned objects | `Bank.jsc` | [Bank: owned objects](/tutorials/bank-owned-objects/) |
+| [registry](#registry) | Keyed objects | `Registry.jsc` | [Keyed objects](/contracts/keyed-objects/) |
+| [pool](#pool) | Batched intents | `Pool.jsc` | [Pool: batched intents](/tutorials/pool-batched-intents/) |
+| [dsl](#dsl) | Every `.jsc` contract | (itself) | [.jsc](/languages/jsc/) |
+| [dsl-aiken](#dsl-aiken-dsl-aiken-m3-dsl-aiken-m4) | `.jsc` contracts on the Aiken backend | (the `dsl` files) | [On-chain backends](/languages/aiken-backend/) |
+| [compliance](#compliance) | A Java library for `.jsc` (`java:` imports) | used by `Guarded.jsc` | [.jsc reference](/languages/jsc-reference/) |
+| [rollup](#rollup) | Optimistic L2 spike | none | [Architecture decisions](/project/architecture-decisions/#adr-0006-option-f-optimistic-l2-spike) |
+| [dex](#dex) | Native assets, LP tokens | `Dex.jsc` | [DEX: native assets and LP tokens](/tutorials/dex-assets/) |
+| [market](#market) | NFTs in owned objects, sends | `Market.jsc` | [Native assets, mints and sends](/contracts/assets-mints-sends/) |
+| [treasury](#treasury) | Params, quorum, governor, invariants, events | `Treasury.jsc` | [Multisig treasury](/tutorials/multisig-treasury/) |
+| [staking](#staking) | Staked state, every script purpose | `StakedVault.jsc` | [Staked vault and governance](/tutorials/staked-vault/) |
+| [oracle](#oracle) | Reads, composition | `Oracle.jsc`, `Kiosk.jsc` | [Oracle and composition](/tutorials/oracle-composition/) |
+| [upgrade](#upgrade) | Migration | `CounterV1.jsc`, `CounterV2.jsc` | [Upgrading a contract](/tutorials/upgrades/) |
+| [fees](#fees) | Deposits into another instance | `Stall.jsc`, `Pot.jsc` | [Deposits](/contracts/deposits/) |
+| [guild](#guild) | Several owned types, moves, owned maps | `Guild.jsc`, `Armory.jsc` | [Owned objects](/contracts/owned-objects/) |
+| [locker](#locker) | MerkleMaps with native assets | `Locker.jsc`, `Safes.jsc` | [MerkleMaps](/contracts/merklemaps/) |
+| [wallet](#wallet) | Wallet-signed transactions | none | [Wallets](/apps/wallets/) |
+| [dapp](#dapp) | A browser dApp on DevKit | none | [JavaScript clients](/apps/javascript-clients/) |
+| [js/examples/counter](#jsexamplescounter) | One TypeScript client, a `.jsc` and a Java counter | the template's | [TypeScript](/languages/typescript/) |
+| [devkit](#devkit) | DevKit helper, fixtures | none | [Testing](/contracts/testing/) |
+
+## Java and .jsc twins
+
+Each `.jsc` twin is in `examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/`. A twin keeps the Java contract's
+behaviour, not always its names: the creation is always `init`, Bank's account field is `saved`, CounterV2's adoption
+is `migrate`, and the oracle example's `Shop` is `Kiosk` (`examples/dsl` has a different `Shop.jsc`). The last column
+names the module that builds the twin with the Aiken backend.
+
+| Java example | Java contract | `.jsc` twin | Aiken backend |
+|---|---|---|---|
+| `examples/counter` | `Counter.java` | `Counter2.jsc` (the template's counter) | `dsl-aiken` |
+| `examples/vault` | `Vault.java` | `Vault.jsc` | `dsl-aiken` |
+| `examples/escrow` | `Escrow.java` | `Escrow.jsc` | `dsl-aiken` |
+| `examples/crowdfund` | `Crowdfund.java` | `Crowdfund.jsc` | `dsl-aiken` |
+| `examples/dex` | `Dex.java` | `Dex.jsc` | `dsl-aiken` |
+| `examples/treasury` | `Treasury.java`, `Guardian.java` | `Treasury.jsc` (`Guardian`, a plain JuLC validator, stays Java) | `dsl-aiken` |
+| `examples/oracle` | `Oracle.java`, `Shop.java` | `Oracle.jsc`, `Kiosk.jsc` | `dsl-aiken` |
+| `examples/fees` | `Stall.java`, `Pot.java` | `Stall.jsc`, `Pot.jsc` | `dsl-aiken` |
+| `examples/bank` | `Bank.java` | `Bank.jsc` | `dsl-aiken-m3` |
+| `examples/market` | `Market.java` | `Market.jsc` | `dsl-aiken-m3` |
+| `examples/pool` | `Pool.java` | `Pool.jsc` | `dsl-aiken-m3` |
+| `examples/registry` | `Registry.java` | `Registry.jsc` | `dsl-aiken-m3` |
+| `examples/staking` | `StakedVault.java` | `StakedVault.jsc` | `dsl-aiken-m3` |
+| `examples/upgrade` | `CounterV1.java`, `CounterV2.java` | `CounterV1.jsc`, `CounterV2.jsc` | `dsl-aiken-m3` |
+| `examples/guild` | `Guild.java`, `Armory.java` | `Guild.jsc`, `Armory.jsc` | `Guild`: `dsl-aiken-m3`; `Armory`: `dsl-aiken-m4` |
+| `examples/token` | `Token.java` | `Token.jsc` | `dsl-aiken-m4` |
+| `examples/locker` | `Locker.java`, `Safes.java` | `Locker.jsc`, `Safes.jsc` | `dsl-aiken-m4` |
+
+Java contracts always build with JuLC; the Aiken backend takes `.jsc` only. `examples/rollup`, `wallet`, `dapp` and
+`devkit` have no twin.
 
 ## Option A: single-UTxO state machines
 
@@ -82,6 +145,8 @@ value; `reset` and the `@Destroy` `close` are `@OnlyOwner`, and `close` returns 
 every tutorial; the browser dApp uses it, and the npm template (`create-joust`) starts from a counter too.
 
 - **Annotations:** `@StateContract(maxDatumBytes = 128)`, `@Init`, `@Action`, `@OnlyOwner`, `@Destroy`, `@View`
+- **`.jsc`:** `Counter2.jsc`, the template counter (`js/create-joust/variants/jsc/contracts/app/Counter.jsc` is the
+  same contract in package `app`)
 - **Run:** `./gradlew :examples:counter:run`
 - **Read:** [Your first contract](/start/first-contract/), [A counter dApp in the browser](/tutorials/counter-dapp/),
   [State and lifecycle](/contracts/state-and-lifecycle/)
@@ -155,7 +220,7 @@ escape hatch every owned type needs.
 
 [`examples/registry`](https://github.com/bloxbean/joust/tree/main/examples/registry) · `Registry.java`
 
-Keyed objects (ADR-0016): two keyed types in sorted on-chain lists. `Ballot` is keyed by the voter's key hash
+Keyed objects: two keyed types in sorted on-chain lists. `Ballot` is keyed by the voter's key hash
 (`signedKey`) and only retires, so each voter votes once, ever. `Entry` is a name registry: `claim` (payable) and the admin's `grant` insert a name, `upgrade`,
 `withdraw` and the guardians' `recover` update it, `release` removes it (the name is free again) and `retire` keeps it
 taken for good. The tests cover the attack suite, list integrity under mutated transactions, and DevKit runs of
@@ -182,32 +247,79 @@ on the order of the batch.
 
 ### dsl
 
-[`examples/dsl`](https://github.com/bloxbean/joust/tree/main/examples/dsl) · `src/main/jsc/.../{Jar,Points,Guards}.jsc`
+[`examples/dsl`](https://github.com/bloxbean/joust/tree/main/examples/dsl) · `src/main/jsc/org/julclang/state/examples/dsl/*.jsc`
 
-Contracts written in `.jsc` and lowered to Java at build time by the `generateJsc` task (into
-`build/generated/sources/jsc`):
+Every `.jsc` contract in the repository: 69 files, each (but the `fees.jsc` library) with its ABI manifest. The build
+lowers them to Java (`generateJsc`, into `build/generated/sources/jsc`) and compiles them as the Java examples are,
+and the same tests run on them. They are of three kinds:
 
-- `Jar.jsc`: a tip jar. `tip` is `payable batched` (also an intent); `withdraw` has a rule inside an `if`.
-- `Points.jsc`: loyalty points in a `Map<Key, Int>` (a MerkleMap), with `delete` and transfers to oneself.
-- `Guards.jsc`: a semantics fixture. An untaken `if` arm and the right side of a false `||` must not run, on the JVM
-  or on chain.
+- **The twins** of the Java examples ([table above](#java-and-jsc-twins)): `Vault`, `Escrow`, `Crowdfund`, `Token`,
+  `Bank`, `Registry`, `Pool`, `Dex`, `Market`, `Treasury`, `StakedVault`, `Oracle`, `Kiosk`, `CounterV1`, `CounterV2`,
+  `Stall`, `Pot`, `Guild`, `Armory`, `Locker`, `Safes`, and `Counter2`, the template's counter.
+- **Small examples:**
+  - `Jar.jsc`: a tip jar. `tip` is `payable batched` (also an intent); `withdraw` has a rule inside an `if`.
+  - `Points.jsc`: loyalty points in a `BigMap<Key, Int>` (a MerkleMap: any number of holders, a 32-byte root), with
+    `delete` and transfers to oneself.
+  - `Shop.jsc` with `fees.jsc`: a shop whose fee rules come from a `.jsc` library.
+  - `Guarded.jsc`: a vault whose withdrawals a Java library decides, imported with `java:` (see
+    [compliance](#compliance)).
+- **Coverage contracts and fixtures**, which exist to pin one rule each: `Guards.jsc` (an untaken `if` arm and the right
+  side of a false `||` must not run, on the JVM or on chain), `Branches.jsc` (else-if chains), `Vectors.jsc`,
+  `StdBytes.jsc` and `StdMath.jsc` (the `std` functions at their edges), `Keys.jsc`, `Mixed.jsc`, `Mix.jsc` and others
+  that combine features the twins leave out. Each file's first comment says what it covers.
 
 - **Run:** `./gradlew :examples:dsl:test`
-- **Read:** [.jsc](/languages/jsc/), [.jsc reference](/languages/jsc-reference/)
+- **Read:** [.jsc](/languages/jsc/), [.jsc reference](/languages/jsc-reference/), [.jsc std](/languages/jsc-std/)
 
-### dsl-aiken
+### dsl-aiken, dsl-aiken-m3, dsl-aiken-m4
 
-[`examples/dsl-aiken`](https://github.com/bloxbean/joust/tree/main/examples/dsl-aiken) · eight `.jsc` contracts of `examples/dsl`
+[`examples/dsl-aiken`](https://github.com/bloxbean/joust/tree/main/examples/dsl-aiken),
+[`examples/dsl-aiken-m3`](https://github.com/bloxbean/joust/tree/main/examples/dsl-aiken-m3),
+[`examples/dsl-aiken-m4`](https://github.com/bloxbean/joust/tree/main/examples/dsl-aiken-m4) · `examples/dsl`'s `.jsc`
+files, built with the Aiken backend
 
-This module builds Counter2, Pledges, Vectors, Vault, Escrow, Oracle, Guards and Branches with the optional Aiken
-on-chain backend (ADR-0026). The `.jsc` files are synced from `examples/dsl`, not copied. Every scenario runs against
-both validators, the Aiken one and examples/dsl's JuLC one, and their verdicts must be equal on every transaction,
-including the attack suite. A mutation run checks that a scenario kills every check, unless the mutant is justified as
-equivalent. A DevKit test deploys the Aiken scripts through the generated clients. Without the pinned Aiken compiler
-(v1.1.23) the module is skipped with a notice. Its README has the script sizes and budgets.
+Three modules build the `.jsc` contracts of `examples/dsl` with the optional [Aiken backend](/languages/aiken-backend/):
+66 contracts and the `fees` library in all. The `.jsc` files are synced from `examples/dsl` at build time, never
+copied. They are split by feature:
 
-- **Run:** `./gradlew :examples:dsl-aiken:test -Pjoust.aiken.required=true`
-- **Read:** [`examples/dsl-aiken/README.md`](https://github.com/bloxbean/joust/tree/main/examples/dsl-aiken)
+| Module | Contracts | What they use |
+|---|---|---|
+| `examples/dsl-aiken` | 24: `Counter2`, `Pledges`, `Vectors`, `Vault`, `Escrow`, `Oracle`, `Guards`, `Branches`, `Crowdfund`, `StdBytes`, `Coins`, `Wards`, `Dex`, `Pot`, `Council`, `Ratio`, `Stash`, `StashReader`, `Tips`, `Tipper`, `Stall`, `Kiosk`, `Inbox`, `Treasury` | the basics, values, sends, mints, deposits, params and quorum, events, invariants, reads, inline maps, imported contracts |
+| `examples/dsl-aiken-m3` | 31: `Bank`, `Market`, `Twin`, `Jar`, `Pool`, `Registry`, `Ferry`, `Vouch`, `Keys`, `Members`, `CounterV1`, `Guardrail`, `OwnedIntents`, `TallyV1`, `TallyV2`, `CounterV2`, `Mix`, `Mixed`, `RelayV1`, `RelayV2`, `TwinReader`, `Desk`, `StakedCounterV1`, `StakedCounterV2`, `StakedDesk`, `StakedQueue`, `StakedVault`, `Steward`, `Guild`, `Studio`, `StakedMint` | owned and keyed objects, moves, batched intents, migration, the staking and governance purposes |
+| `examples/dsl-aiken-m4` | 11: `Points`, `Token`, `Ledger`, `Shelf`, `Bounds`, `Locker`, `Safes`, `Armory`, `MapInbox`, `MapVotes`, `Shop` (with the `fees` library) | `BigMap` state and `.jsc` libraries |
+
+Two `examples/dsl` contracts do not build with Aiken: `StdMath.jsc` (it calls `std/math`'s `expMod`, which has no Aiken
+builtin) and `Guarded.jsc` (a `java:` library has no Aiken twin). Every scenario runs against both validators, the
+Aiken one and `examples/dsl`'s JuLC one, and their verdicts must be equal on every transaction, the attack suite
+included. A mutation run checks that a scenario kills every generated check, unless the mutant is justified as
+equivalent, and DevKit tests deploy the Aiken scripts through the generated clients. Without the pinned Aiken
+compiler (the version in `julc-state-aiken`'s `AikenPins`) the modules are skipped with a notice.
+
+Aiken's scripts are not smaller. With the JuLC of the next release, JuLC's script is the smaller one for 58 of the 66
+contracts (455,009 bytes in all, against Aiken's 528,487); only Armory, Bounds, Ledger, MapInbox, MapVotes, Points,
+Shelf and Token are smaller as Aiken
+([measurements](https://github.com/bloxbean/joust/blob/main/docs/research/julc-0.1.0-pre24-impact.md)). The modules' {/* joust-version-ok: 0.1.0-pre24-impact.md */}
+READMEs have older tables. What the backend gives you is one `.jsc` source with the same client and transactions,
+and a validator in Aiken that an Aiken developer can read and audit.
+
+- **Run:** `./gradlew :examples:dsl-aiken:test -Pjoust.aiken.required=true` (and the same for `dsl-aiken-m3` and
+  `dsl-aiken-m4`); `-Pjoust.aiken.required=true` fails the build, instead of skipping it, without the compiler
+- **Read:** [On-chain backends: JuLC and Aiken](/languages/aiken-backend/),
+  [`examples/dsl-aiken/README.md`](https://github.com/bloxbean/joust/tree/main/examples/dsl-aiken)
+
+### compliance
+
+[`examples/compliance`](https://github.com/bloxbean/joust/tree/main/examples/compliance) · `com/example/compliance/AllowList.java`
+
+Not a contract: a Java (JuLC subset) on-chain library, whose jar ships its sources under `META-INF/plutus-sources`.
+`examples/dsl`'s `Guarded.jsc` imports its record and functions with
+`import { Entry, isAllowed, ... } from "java:com.example.compliance.AllowList"`. The build certifies the library's
+sources before the import is admitted and compiles them on both sides. In this repository the dependency is
+`joustLibrary project(':examples:compliance')`; through the published Gradle plugin, `java:` libraries are still
+experimental.
+
+- **Run:** `./gradlew :examples:dsl:test` (it builds `compliance` first)
+- **Read:** [.jsc reference](/languages/jsc-reference/)
 
 ### rollup
 
@@ -220,7 +332,7 @@ step. `Sequencer` is the off-chain sequencer and watcher.
 
 - **Annotations:** `@StateContract(maxDatumBytes = 320)`, `@SignedBy("operator")`, `@Payable`
 - **Run:** `./gradlew :examples:rollup:test`
-- **Read:** [ADR-0006](/project/architecture-decisions/#adr-0006-option-f-optimistic-l2-spike). It is a spike, not a product.
+- **Read:** [Architecture decisions](/project/architecture-decisions/#adr-0006-option-f-optimistic-l2-spike). It is a spike, not a product.
 
 ## Assets, governance and composition
 
@@ -264,7 +376,7 @@ every state, and `Paid`, `CouncilChanged` and `Frozen` events are authenticated 
   `Guardian` uses JuLC's `@WithdrawValidator`
 - **Run:** `./gradlew :examples:treasury:test`
 - **Read:** [Multisig treasury](/tutorials/multisig-treasury/), [Params, invariants and events](/contracts/params-invariants-events/),
-  [Authorization](/contracts/authorization/)
+  [Authorisation](/contracts/authorization/)
 
 ### staking
 
@@ -338,7 +450,7 @@ in the same transaction (`transferAdmitted`). `Armory` holds `Vault` objects, ea
 
 [`examples/locker`](https://github.com/bloxbean/joust/tree/main/examples/locker) · `Locker.java`, `Safes.java`
 
-MerkleMaps with native assets (ADR-0014). `Locker` holds a native token for many users, with their balances in a
+MerkleMaps with native assets. `Locker` holds a native token for many users, with their balances in a
 MerkleMap so the datum stays small: locking takes tokens in (`accepted`), unlocking sends them back. `Safes` has
 owned safes, each holding tokens and a MerkleMap written at creation.
 
@@ -376,84 +488,87 @@ the page refuses. `DappDevnetTest` runs the flows in Node.
 
 - **Read:** [JavaScript clients](/apps/javascript-clients/), [Pages](/apps/pages/), [Wallets](/apps/wallets/)
 
+### js/examples/counter
+
+[`js/examples/counter`](https://github.com/bloxbean/joust/tree/main/js/examples/counter) · `client.ts`, `build.js`, `run.js`
+
+One TypeScript client and two Counter contracts: the template's `.jsc` counter and its Java one, both `app.Counter`.
+`build.js` compiles each with the published toolchain engine and checks that both give the same description, client
+and types; `run.js` runs the same calls on each, on a fresh offline ledger. No wallet, DevKit or JDK. Its README has a
+feature table of the Java, `.jsc` and TypeScript spellings side by side.
+
+- **Run:** `cd js/examples/counter`, install the published packages (see [Running an example](#running-an-example)),
+  then `npm test`; it prints `java passed` and `jsc passed`
+- **Read:** [TypeScript](/languages/typescript/), [Quick start](/start/quick-start/)
+
 ### devkit
 
 [`examples/devkit`](https://github.com/bloxbean/joust/tree/main/examples/devkit) · `DevKit.java`, `Fixtures.java`, `FixtureRecorder.java`
 
 Not a contract: the Yaci DevKit connection helper every example's DevKit tests use (top-ups fall back to the
-default-mnemonic genesis accounts when the faucet runs dry), and the ADR-0015 fixture recorder. `FixturesTest` checks
-the recorded oracle in `fixtures/`.
+default-mnemonic genesis accounts when the faucet runs dry), and the fixture recorder: each DevKit transaction of the
+examples, unsigned, with the chain reads behind it, against which the npm runtime is checked. `FixturesTest` checks the
+recordings in `fixtures/`.
 
 - **Read:** [Testing](/contracts/testing/), [Networks and chain providers](/apps/networks-and-providers/)
 
 ## Script sizes and budgets
 
-The validators are compiled by JuLC (target `plutus-v3-pv11`, `pv11-safe` optimisation), after the ADR-0008
-optimisations. The budgets are per script execution, from the harness tests. For scale, a transaction may use
-10,000M CPU and 14M memory units on mainnet (16.5M memory on DevKit). The ADR-0008 tables give the numbers from
-before the optimisations.
+The validators are compiled by JuLC (target `plutus-v3-pv11`) with its COMPACT optimisation profile
+(`pv11-compact-preview2`), the default of the JuLC that the next JOUST release brings. The sizes are the deployed
+script's bytes, the measure the runtime holds to the 15,000-byte reference-script limit. They come from
+[`docs/research/julc-0.1.0-pre24-impact.md`](https://github.com/bloxbean/joust/blob/main/docs/research/julc-0.1.0-pre24-impact.md), {/* joust-version-ok: 0.1.0-pre24-impact.md */}
+which also has the figures under the earlier JuLC: COMPACT made every script 16 % to 26 % smaller.
 
-These tables were measured with JuLC's `pv11-safe` profile, on an earlier build of these examples. JOUST now builds
-with JuLC's COMPACT profile (`pv11-compact-preview2`). In a separate comparison, across JOUST's 96 validators and 188
-script transactions recorded on DevKit, COMPACT made the scripts about 19 % smaller and the calls about 17 % cheaper in
-CPU and 23 % cheaper in memory; the figures in these tables are not those.
+| Module | Validators | Bytes |
+|---|---:|---:|
+| `examples/counter` | 1 | 3,407 |
+| `examples/escrow` | 1 | 3,619 |
+| `examples/vault` | 1 | 3,962 |
+| `examples/crowdfund` | 1 | 5,213 |
+| `examples/bank` | 1 | 5,253 |
+| `examples/treasury` | 2 | 6,222 |
+| `examples/pool` | 1 | 6,426 |
+| `examples/rollup` | 1 | 7,186 |
+| `examples/oracle` | 2 | 7,401 |
+| `examples/upgrade` | 2 | 7,587 |
+| `examples/token` | 1 | 7,930 |
+| `examples/staking` | 1 | 8,440 |
+| `examples/dex` | 1 | 8,548 |
+| `examples/market` | 1 | 9,237 |
+| `examples/registry` | 1 | 10,289 |
+| `examples/fees` | 2 | 12,362 |
+| `examples/guild` | 2 | 16,409 |
+| `examples/locker` | 2 | 19,732 |
+| `examples/dsl` | 70 | 468,679 |
+| `julc-state-verifier` (MapVerifier, OutputVerifier) | 2 | 4,811 |
 
-| Contract | Script size | Call | Purpose | CPU | Mem |
-|---|---|---|---|---|---|
-| Counter | 5,631 B | create | MINT | 86.2M | 271k |
-| | | increment | SPEND | 73.4M | 213k |
-| | | reset | SPEND | 74.2M | 216k |
-| | | close | SPEND + MINT (burn) | 94.1M + 17.6M | 317k + 64k |
-| Vault | 6,273 B | open | MINT | 92.7M | 290k |
-| | | deposit | SPEND | 99.4M | 303k |
-| | | withdraw | SPEND | 140.6M | 445k |
-| | | close | SPEND + MINT | 97.9M + 17.6M | 330k + 64k |
-| Escrow | 5,688 B | open | MINT | 102.5M | 314k |
-| | | release / refund | SPEND + MINT | 92.1M + 17.6M | 309k + 64k |
-| Crowdfund | 7,976 B | launch | MINT | 102.8M | 317k |
-| | | contribute | SPEND | 132.8M | 385k |
-| | | refund | SPEND | 156.9M | 460k |
-| | | refund, 27 backers (`maxDatumBytes` = 1024, at capacity) | SPEND | 286.6M | 559k |
-| | | claim | SPEND + MINT | 99.0M + 17.6M | 336k + 64k |
-| Bank | 7,920 B | open account | MINT | 124.1M | 392k |
-| | | deposit (owned) | SPEND | 105.9M | 323k |
-| | | withdraw (owned, `@Shared` read) | SPEND | 171.4M | 547k |
-| | | close (owned) | SPEND | 96.4M | 327k |
-| Pool | 9,586 B | create intent | MINT | 110.3M | 321k |
-| | | cancel intent | SPEND | 48.3M | 165k |
-| | | batch of 3 (donate, buy, buy) | SPEND instance | 517.6M | 1,619k |
-| | | batch of 10 donations (all scripts) | | 4,629.8M | 13,976k |
-| Jar (.jsc) | 9,507 B | tip | SPEND | 102.3M | 312k |
-| | | withdraw (with an `if` arm) | SPEND | 144.5M | 460k |
-| Points (.jsc) | 12,276 B (+ MapVerifier) | give | SPEND + VERIFIER | 235.1M + 393.6M | 768k + 1,496k |
-| Rollup | 10,447 B | commit (16 steps) | SPEND | 651.9M | 1,892k |
-| | | challenge, worst case (32 accounts, 16 steps) | SPEND | 2,644.1M | 7,781k |
-| Token | 11,718 B (+ MapVerifier 4,700 B, shared) | create | MINT + VERIFIER | 121.2M + 32.0M | 366k + 138k |
-| | | mint (1 read, 1 write) | SPEND + VERIFIER | 156.2M + 336.5M | 483k + 1,277k |
-| | | transfer (2 reads, 2 writes) | SPEND + VERIFIER | 218.4M + 502.3M | 707k + 1,901k |
-| | | transfer, 203 holders in the map | SPEND + VERIFIER | 218.4M + 742.4M | 707k + 2,923k |
-| Dex | 12,008 B (+ OutputVerifier 703 B, shared) | open | MINT | 100.4M | 302k |
-| | | addLiquidity (LP minted, sent) | SPEND + MINT + VERIFIER | 256.5M + 57.8M + 21.2M | 793k + 214k + 86k |
-| | | swapAdaForToken | SPEND + VERIFIER | 221.6M + 21.2M | 688k + 86k |
-| | | swapTokenForAda | SPEND | 197.8M | 611k |
-| | | removeLiquidity (LP burned) | SPEND + MINT + VERIFIER | 296.3M + 69.5M + 22.1M | 913k + 260k + 90k |
-| Market | 11,325 B | offer (NFT in) | MINT | 159.1M | 497k |
-| | | buy (payout, NFT send, royalty send) | SPEND + MINT + VERIFIER | 345.7M + 24.0M + 35.3M | 1,127k + 100k + 145k |
-| | | cancel | SPEND + MINT + VERIFIER | 191.0M + 24.0M + 21.2M | 634k + 100k + 86k |
+A module with two validators gives their total. The largest single scripts are `examples/dsl` coverage contracts,
+about 10.9 KB at most (`Mix.jsc`, 10,852 bytes), so each has about 4 KB of headroom under the limit. A contract with
+sixteen keyed types, the most a contract may declare, is 13,464 bytes, and `examples/registry`'s
+`CapacityDevnetTest` creates one on DevKit.
 
-The registry's validator is 14,717 bytes; its whole-transaction budgets are on the
-[Keyed objects](/contracts/keyed-objects/#costs) page (ADR-0016, M1 notes).
+Some calls, from the examples' recorded DevKit transactions (CPU and memory for all the transaction's scripts):
 
-All contracts read their script by reference (ADR-0002 D9); the first deploy of a contract type publishes it.
-ADR-0008 cut the generated checks' cost by 30-60 % in plain contracts and the scripts by about 2.4 KB, so the
-size-based fee is now the largest part of a simple call's fee. The source of this table is
-[`examples/README.md`](https://github.com/bloxbean/joust/blob/main/examples/README.md).
+| Call | CPU | Memory | Fee |
+|---|---:|---:|---:|
+| `Counter.increment` | 69.5 M | 178 k | 0.254 ADA |
+| `Dex.addLiquidity` | 295.3 M | 850 k | 0.436 ADA |
+| `Dex.swapAdaForToken` | 212.5 M | 605 k | 0.402 ADA |
+| `Pool` batch of 4 intents | 983.0 M | 2,712 k | 0.562 ADA |
+| `Token.transfer` (MerkleMap) | 477.4 M | 1,556 k | 0.527 ADA |
+
+For scale, a transaction may use 10,000 M CPU and 14 M memory units on mainnet (16.5 M memory on DevKit). The
+per-call budgets of every example, measured under the earlier JuLC, are in
+[`examples/README.md`](https://github.com/bloxbean/joust/blob/main/examples/README.md); they are higher than today's.
+
+All contracts read their script by reference; the first deploy of a contract type publishes it. A fee pays for the
+transaction's bytes and, per byte, for the reference scripts it uses, so smaller scripts lower fees as well.
 
 <Aside type="tip">
 A MerkleMap call runs two scripts: the contract's spend and the shared `MapVerifier`. The verifier's cost grows with
-the number of keys touched and, slowly, with the map's size (compare the Token transfer with 203 holders). A batch
-of 10 donations uses 13,976k memory, close to mainnet's 14M limit: the batcher's default is 8 intents
-(`Batcher.DEFAULT_MAX`, ADR-0004 §6).
+the number of keys touched and, slowly, with the map's size. A batch of intents is memory-bound: the batcher applies
+at most 8 intents by default (`Batcher.DEFAULT_MAX`).
 </Aside>
 
 ## Next steps
@@ -461,6 +576,6 @@ of 10 donations uses 13,976k memory, close to mainnet's 14M limit: the batcher's
 <CardGrid>
   <LinkCard title="Your first contract" href="/start/first-contract/" description="Write a counter from scratch." />
   <LinkCard title="Fees and script size" href="/contracts/fees-and-size/" description="What a call costs, and how to keep scripts small." />
-  <LinkCard title="Testing" href="/contracts/testing/" description="The JVM, harness and DevKit levels every example uses." />
-  <LinkCard title="Architecture decisions" href="/project/architecture-decisions/" description="The ADR behind each example." />
+  <LinkCard title="Testing" href="/contracts/testing/" description="Offline tests, the harness and DevKit, as every example uses them." />
+  <LinkCard title="Architecture decisions" href="/project/architecture-decisions/" description="The reasons behind each feature." />
 </CardGrid>

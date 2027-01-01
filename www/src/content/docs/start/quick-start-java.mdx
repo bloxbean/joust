@@ -3,13 +3,14 @@ title: "Quick start: Java & Gradle"
 description: Create a JOUST project with joust new, check its JOUST version, then build, test and run its Counter contract (Java or .jsc) on Yaci DevKit.
 ---
 
-import { Aside, FileTree, LinkCard, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+import { Aside, FileTree, LinkCard, Steps, Tabs, TabItem, CardGrid } from '@astrojs/starlight/components';
 
-This page takes you from the `joust` command to a contract running on a local Cardano network, with Java 25 and
+This page takes you from the native `joust` command to a contract running on a local Cardano network, with JDK 25 and
 Gradle. You create a project with `joust new`, build and test it, and run it on Yaci DevKit. Then you look at each
 file it wrote.
 
-If you would rather use Node and no JDK, see [Quick start: JavaScript & TypeScript](/start/quick-start-npm/).
+The contract can be Java or `.jsc`; the tests and the app are Java either way. If you would rather use Node and no
+JDK, see the [Quick start](/start/quick-start/). [JOUST for Java](/java/) gives the overview of the Java path.
 
 <Aside type="caution" title="Experimental, pre-release">
 
@@ -32,23 +33,31 @@ entry on the [releases page](https://github.com/bloxbean/joust/releases) whose t
 
 ## Create, build and run
 
+{/* unreleased: native .jsc default and --onchain */}
+<Aside type="note" title="In the next release">
+On `main` the native `joust new my-counter` defaults to `.jsc` with JuLC. The latest
+[release](https://github.com/bloxbean/joust/releases) defaults to Java for Gradle.
+The explicit language options below work on both. The next release also adds
+[`--onchain aiken`](/apps/gradle-builds/#the-aiken-backend) for `.jsc` projects.
+</Aside>
+
 <Steps>
 
 1. **Create the project.**
 
-   <Tabs syncKey="lang">
-   <TabItem label="Java">
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
 
    ```sh
-   joust new my-counter                  # -p org.example for your own package (default: app)
+   joust new my-counter -l jsc           # the contract in .jsc, a language preview; -p org.example for your own package
    cd my-counter
    ```
 
    </TabItem>
-   <TabItem label=".jsc">
+   <TabItem label="Java">
 
    ```sh
-   joust new my-counter -l jsc           # the contract in .jsc, a language preview
+   joust new my-counter -l java          # -p org.example for your own package (default: app)
    cd my-counter
    ```
 
@@ -56,14 +65,15 @@ entry on the [releases page](https://github.com/bloxbean/joust/releases) whose t
    </Tabs>
 
    ```text
-   Created /path/to/my-counter (Gradle, java, JOUST <version>)
+   Created /path/to/my-counter (Gradle, jsc, JOUST <version>)
 
      cd my-counter
      ./gradlew build     # the validator, the client, the description; and the tests
      ./gradlew run       # the counter on Yaci DevKit: yaci-devkit up --enable-yaci-store
    ```
 
-   The directory must be new or empty. It holds a `Counter` contract, its tests, a small app that runs it on DevKit,
+   The `.jsc` project also prints a language preview notice. With `-l java` the first line says
+   `(Gradle, java, JOUST <version>)`. The directory must be new or empty. It holds a `Counter` contract, its tests, a small app that runs it on DevKit,
    and the Gradle wrapper ([what it wrote](#what-joust-new-wrote)).
 
 2. **Check the JOUST version.** It is the version on the plugin line of `build.gradle`:
@@ -169,7 +179,44 @@ by hand instead.
 
 ### The contract
 
-<Tabs syncKey="lang">
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="src/main/jsc/app/Counter.jsc"
+jsc 1
+package app
+
+contract Counter(maxDatumBytes = 128) {
+  state { count: Int, owner: Key }
+
+  init() {
+    return { count: 0, owner: caller }
+  }
+
+  action increment(by: Int) {
+    require(by > 0, "increment must be positive")
+    return { ...state, count: count + by }
+  }
+
+  action reset() only owner {
+    return { ...state, count: 0 }
+  }
+
+  destroy close() only owner {
+    pay(owner, balance)
+  }
+
+  view count(): Int = count
+}
+```
+
+The build lowers it to the Java contract on the Java tab (into `build/generated/sources/jsc`) and compiles that.
+`Counter.abi.json` beside it records how the state and the calls are encoded on chain: the build fails when that
+changes, until you accept it with `./gradlew acceptJscAbi` and commit the new manifest. `.jsc` is a language preview:
+a later JOUST may compile the same file to a different script hash, so use it on DevKit and testnets, not to hold
+value. See [.jsc](/languages/jsc/).
+
+</TabItem>
 <TabItem label="Java">
 
 ```java title="src/main/java/app/Counter.java"
@@ -223,43 +270,6 @@ public class Counter {
     }
 }
 ```
-
-</TabItem>
-<TabItem label=".jsc">
-
-```jsc title="src/main/jsc/app/Counter.jsc"
-jsc 1
-package app
-
-contract Counter(maxDatumBytes = 128) {
-  state { count: Int, owner: Key }
-
-  init() {
-    return { count: 0, owner: caller }
-  }
-
-  action increment(by: Int) {
-    require(by > 0, "increment must be positive")
-    return { ...state, count: count + by }
-  }
-
-  action reset() only owner {
-    return { ...state, count: 0 }
-  }
-
-  destroy close() only owner {
-    pay(owner, balance)
-  }
-
-  view count(): Int = count
-}
-```
-
-The build lowers it to the Java contract on the other tab (into `build/generated/sources/jsc`) and compiles that.
-`Counter.abi.json` beside it records how the state and the calls are encoded on chain: the build fails when that
-changes, until you accept it with `./gradlew acceptJscAbi` and commit the new manifest. `.jsc` is a language preview:
-a later JOUST may compile the same file to a different script hash, so use it on DevKit and testnets, not to hold
-value. See [.jsc](/languages/jsc/).
 
 </TabItem>
 </Tabs>
@@ -321,7 +331,7 @@ class CounterTest {
 ```
 
 The examples' [`CounterTest`](https://github.com/bloxbean/joust/blob/main/examples/counter/src/test/java/org/julclang/state/examples/counter/CounterTest.java)
-covers every call, including the create and the close; [Testing](/contracts/testing/) explains the harness.
+covers every call, including the create and the close; [Testing with StateHarness](/java/testing/) explains the harness.
 
 ### The DevKit app
 
@@ -437,7 +447,7 @@ final class Devnet {
 
 ## Try it in the playground
 
-<Aside type="caution" title="Experimental">
+<Aside type="note">
 The playground runs on JOUST's npm packages and their WebAssembly engine, even for a Gradle project.
 </Aside>
 
@@ -500,7 +510,9 @@ More in [Troubleshooting](/reference/troubleshooting/).
 
 ## Next steps
 
+<CardGrid>
 <LinkCard title="Your first contract" description="Every line of the counter, and how a call becomes a transaction." href="/start/first-contract/" />
 <LinkCard title="Java off-chain runtime" description="StateRuntime options, clients, Compose and wallets." href="/apps/java-runtime/" />
-<LinkCard title="Testing" description="JVM tests, the harness, the attack suite and DevKit tests." href="/contracts/testing/" />
+<LinkCard title="Testing with StateHarness" description="JVM tests, the harness, the attack suite and DevKit tests." href="/java/testing/" />
 <LinkCard title="Vault tutorial" description="Deposits, time locks and payouts." href="/tutorials/vault/" />
+</CardGrid>

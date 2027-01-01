@@ -1,87 +1,124 @@
 ---
 title: Your first contract
-next:
-  link: /tutorials/vault/
-  label: 'Vault: deposits, time and payouts'
-description: Build the counter step by step - state, @Init, actions with and without Ctx, @OnlyOwner, @View, @Destroy - then run it on Yaci DevKit from Java or JavaScript.
+description: Build the counter step by step in .jsc (or Java) - state, init, actions, only owner, a view, a destroy - then test it offline and run it on Yaci DevKit.
 ---
 
-import { LinkCard, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+import { Aside, LinkCard, Steps, Tabs, TabItem, CardGrid } from '@astrojs/starlight/components';
 
-In this tutorial you build the contract from
-[`examples/counter`](https://github.com/bloxbean/joust/tree/main/examples/counter): a counter anyone can increment,
-that only its owner can reset or close. It is small, but it uses every basic part of a JOUST contract, and by the end
-you will have created, changed and closed one on a local Cardano network.
+In this tutorial you build the counter that `npm create joust` writes: a counter anyone can increment, that only its
+owner can reset or close. It is small, but it uses every basic part of a JOUST contract, and by the end you will have
+created, changed and closed one, offline and on a local Cardano network.
 
-You need a project from [Quick start: Java & Gradle](/start/quick-start-java/) (`joust new`), and Yaci DevKit for the
-last part. Your project already has the whole contract in `src/main/java/app/Counter.java`: open it and follow along,
-since the steps below build it up a piece at a time (imports left out). Each Cardano term is explained the first time it comes up; the
-[Glossary](/reference/glossary/) has them all.
+You need the project from the [Quick start](/start/quick-start/) (`npm create joust@latest my-app`). It already holds
+the whole contract in `contracts/app/Counter.jsc`. Open it and read along: the steps below take it a piece at a time,
+and you build it once, after the last step. Keep the file as it is. Don't empty it to type the steps in: the template's
+`Counter.abi.json` records how the finished contract's calls are encoded, so a build of only some of them is refused
+with `JSC0002` (that check guards deployed instances: see [The ABI manifest](/languages/jsc/#the-abi-manifest)). Each Cardano term is explained the first time it comes up; the [Glossary](/reference/glossary/) has them
+all.
+
+Each step shows the contract in `.jsc` and, in a second tab, the same contract in Java. A Java project from
+[Quick start: Java & Gradle](/start/quick-start-java/) has it in `src/main/java/app/Counter.java` (imports are left
+out below).
+
+<Aside type="caution" title="A preview language">
+`.jsc` is JOUST's default language, and a preview: a later JOUST may compile the same file to a different script hash,
+and an independent security review of how `.jsc` compiles to the validator is still to come. Use it on DevKit and
+testnets, not to hold value.
+</Aside>
 
 ## Build the contract
 
 <Steps>
 
-1. **Declare the contract and its state.**
+1. **Declare the contract, its state and how an instance starts.**
 
-   ```java
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="contracts/app/Counter.jsc"
+   jsc 1
+   package app
+
+   contract Counter(maxDatumBytes = 128) {
+     state { count: Int, owner: Key }
+
+     init() {
+       return { count: 0, owner: caller }
+     }
+   }
+   ```
+
+   `jsc 1` is the language header every `.jsc` file starts with, and `package app` names the contract `app.Counter`.
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="src/main/java/app/Counter.java"
    @StateContract(maxDatumBytes = 128)
    public class Counter {
 
        /** The state, stored as the inline datum of the state UTxO. */
        public record State(BigInteger count, byte[] owner) {}
+
+       /** The deployer becomes the owner. */
+       @Init
+       public static State init(Ctx ctx) {
+           return new State(BigInteger.ZERO, ctx.caller());
+       }
    }
    ```
 
-   `@StateContract` marks the class for the JOUST processor. The state is a plain Java record.
+   `@StateContract` marks the class for the JOUST processor, and the state is a plain Java record. Numbers are
+   `BigInteger`: a Java `int` or `long` would wrap on the JVM and not on chain, so the build rejects them in contract
+   code. Every contract method is `public static` and pure. `Ctx` is an optional **last** parameter that carries
+   `caller` and the other facts of the transaction.
+
+   </TabItem>
+   </Tabs>
 
    On Cardano, coins sit in **UTxOs** (unspent transaction outputs). A UTxO at a script's address can carry a
-   **datum**, a piece of structured data: JOUST stores your `State` there, as an *inline* datum (in the UTxO
-   itself). One instance of the counter is one such UTxO.
+   **datum**, a piece of structured data: JOUST stores your `state` there, as an *inline* datum (in the UTxO itself).
+   One instance of the counter is one such UTxO.
 
    Two details matter already:
-   - **Numbers are `BigInteger`.** On chain, integers are unbounded; a Java `int` or `long` would wrap on the JVM
-     and not on chain, so the build rejects them in contract code.
-   - **`owner` is a `byte[]`**: the 28-byte hash of a payment key, which is how Cardano names who may sign.
+   - **`Int` is unbounded**, as integers are on chain: there is no overflow.
+   - **`owner` is a `Key`**: the 28-byte hash of a payment key, which is how Cardano names who may sign.
 
    `maxDatumBytes = 128` caps the serialised state. Every UTxO must hold a minimum amount of ADA that grows with its
    size (the **min-ADA deposit**). JOUST derives the counter's deposit from the cap, 2.2 ADA (2,200,000
    **lovelace**; 1 ADA = 1,000,000 lovelace), and the validator refuses any state that grows past it, so no call can
    make the UTxO unspendable.
 
-2. **Create instances with `@Init`.**
+   `init` returns the first state. Here the creator becomes the owner: `caller` is the key of whoever makes the call,
+   and the validator requires that key's signature. When you create a counter, the transaction spends a UTxO of yours
+   (the *seed*) and **mints** a token under the contract's own **minting policy** (the script that decides when a token
+   may be created). That token, the **thread token**, marks the state UTxO; its name, derived from the seed, is the
+   **instance id**. Because the seed can be spent only once, no one can ever mint a second token for the same
+   instance.
 
-   ```java
-   /** The deployer becomes the owner. */
-   @Init
-   public static State init(Ctx ctx) {
-       return new State(BigInteger.ZERO, ctx.caller());
-   }
+   With an ABI manifest of its own, this much would build with a warning, which step 5 removes: it has no way to end,
+   so its deposit would be locked forever.
+
+2. **Add an action anyone can call.**
+
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="contracts/app/Counter.jsc"
+     action increment(by: Int) {
+       require(by > 0, "increment must be positive")
+       return { ...state, count: count + by }
+     }
    ```
 
-   Exactly one method carries `@Init`. It returns the first state. Every contract method is `public static` and
-   pure: it gets everything as arguments and returns the result, so it can run anywhere.
+   An `action` takes its arguments and returns the next state. Inside it, `state` is the current state and its fields
+   are in scope by name (`count`, `owner`). Values never change, so there is no `count += by`:
+   `{ ...state, count: count + by }` builds a new state that keeps every other field.
 
-   `Ctx` is an optional **last** parameter with the facts of the transaction:
+   </TabItem>
+   <TabItem label="Java">
 
-   | Field | Meaning |
-   |---|---|
-   | `caller()` | The key hash of whoever calls. The validator requires that key's signature |
-   | `received()` | Lovelace this call adds to the contract (zero unless the method is `@Payable`) |
-   | `balance()` | Lovelace the call may allocate: the contract's funds minus the deposit (everything, in a `@Destroy`) |
-   | `validFrom()`, `validTo()` | The transaction's validity interval, in POSIX milliseconds |
-
-   The client fills these in; the generated validator checks each one against the real transaction before your
-   method runs. Here the deployer becomes the owner.
-
-   When you deploy, the transaction spends a UTxO of yours (the *seed*) and **mints** a token under the contract's
-   own **minting policy** (the script that decides when a token may be created). That token, the **thread token**,
-   marks the state UTxO; its name, derived from the seed, is the **instance id**. Because the seed can be spent only
-   once, no one can ever mint a second token for the same instance.
-
-3. **Add an action anyone can call, with no `Ctx`.**
-
-   ```java
+   ```java title="src/main/java/app/Counter.java"
    /** Anyone can increment by a positive amount (no Ctx: no signature needed, cheaper). */
    @Action
    public static State increment(State s, BigInteger by) {
@@ -93,17 +130,31 @@ since the steps below build it up a piece at a time (imports left out). Each Car
    An `@Action` takes the current state first, then its arguments, and returns the next state. Records are
    immutable: you build a new one.
 
-   `Require.that(condition, message)` is how a contract states a rule. On the JVM it throws a `RequireException`
-   carrying your message, so the client refuses the call before building anything. On chain it records the message
-   and fails the script.
+   </TabItem>
+   </Tabs>
 
-   This method does not declare `Ctx`, so the validator does not require a signature or a validity interval: anyone
-   can increment, and the check is cheaper. The arguments travel in the **redeemer**, the data a transaction gives
-   the validator when it spends a script UTxO.
+   `require(condition, message)` is how a contract states a rule. Off chain it refuses the call with your message, so
+   the client refuses before building anything. On chain it fails the script.
 
-4. **Add an action only the owner can call.**
+   `increment` never reads `caller`, so the validator does not require a signature: anyone can increment, and the
+   check is cheaper. The arguments travel in the **redeemer**, the data a transaction gives the validator when it
+   spends a script UTxO.
 
-   ```java
+3. **Add an action only the owner can call.**
+
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="contracts/app/Counter.jsc"
+     action reset() only owner {
+       return { ...state, count: 0 }
+     }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="src/main/java/app/Counter.java"
    /** Only the owner can reset. */
    @Action
    @OnlyOwner
@@ -112,14 +163,28 @@ since the steps below build it up a piece at a time (imports left out). Each Car
    }
    ```
 
-   `@OnlyOwner` means "the transaction must be signed by the key in the state's `owner` field". It is shorthand for
-   `@SignedBy("owner")`, and it checks the **current** state, before the call. The method itself needs no `Ctx`:
-   the generated validator checks the signature, and the generated client refuses the call early if the caller's
-   key is not the owner's.
+   `@OnlyOwner` is shorthand for `@SignedBy("owner")`.
 
-5. **Add a read-only view.**
+   </TabItem>
+   </Tabs>
 
-   ```java
+   `only owner` means "the transaction must be signed by the key in the state's `owner` field". It checks the
+   **current** state, before the call. The function itself needs no `caller`: the generated validator checks the
+   signature, and the generated client refuses the call early if the caller's key is not the owner's.
+
+4. **Add a read-only view.**
+
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="contracts/app/Counter.jsc"
+     view count(): Int = count
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="src/main/java/app/Counter.java"
    /** Read-only view (off-chain, no transaction). */
    @View
    public static BigInteger count(State s) {
@@ -127,12 +192,28 @@ since the steps below build it up a piece at a time (imports left out). Each Car
    }
    ```
 
-   A `@View` never goes on chain. It becomes a getter on the client that reads the current state and computes the
-   answer locally, without a transaction.
+   </TabItem>
+   </Tabs>
 
-6. **Let the owner close it, and return the deposit.**
+   A view never goes on chain. It becomes a method on the client that reads the current state and computes the
+   answer locally, without a transaction. Adding or removing a view leaves the validator as it was: its script hash
+   does not change.
 
-   ```java
+5. **Let the owner close it, and return the deposit.**
+
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="contracts/app/Counter.jsc"
+     destroy close() only owner {
+       pay(owner, balance)
+     }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="src/main/java/app/Counter.java"
    /** Only the owner can close the counter; the deposit goes back to them. */
    @Destroy
    @OnlyOwner
@@ -141,97 +222,79 @@ since the steps below build it up a piece at a time (imports left out). Each Car
    }
    ```
 
-   A `@Destroy` ends the instance: the thread token is burned and the UTxO is not continued. It returns a list of
-   `Payout`s (a key hash and an amount of lovelace), and it must pay out **everything** the UTxO holds: in a
-   `@Destroy`, `ctx.balance()` is the whole amount, deposit included. That is why `Ctx` is required here. Without a
-   `@Destroy`, the deposit of every instance would stay locked forever (the processor warns about it).
+   A `@Destroy` returns a list of `Payout`s (a key hash and an amount of lovelace), and needs `Ctx` for the balance.
+
+   </TabItem>
+   </Tabs>
+
+   A `destroy` ends the instance: the thread token is burned and the UTxO is not continued. It must pay out
+   **everything** the UTxO holds: in a destroy, `balance` is the whole amount, deposit included, and `pay(owner,
+   balance)` sends it to the owner. Without a destroy, the deposit of every instance would stay locked forever (the
+   warning from step 1).
 
 </Steps>
 
-The whole file, with its imports, is
+The whole file is the template's
+[`Counter.jsc`](https://github.com/bloxbean/joust/blob/main/js/create-joust/variants/jsc/contracts/app/Counter.jsc),
+and its Java twin is
 [`Counter.java`](https://github.com/bloxbean/joust/blob/main/examples/counter/src/main/java/org/julclang/state/examples/counter/Counter.java).
 
-## The same contract in .jsc
+### The facts of the transaction
 
-If you prefer a syntax closer to TypeScript, `.jsc` (a language preview) says the same thing and lowers to an equivalent Java
-class.
+`caller` and `balance` are two of the facts a function may read about the transaction that calls it. In Java they are
+the fields of `Ctx`; in `.jsc` you read them by name, and the lowering adds `Ctx` where you do.
 
-<Tabs syncKey="lang">
-<TabItem label="Java">
+| `.jsc` | Java | Meaning |
+|---|---|---|
+| `caller` | `ctx.caller()` | The key hash of whoever calls. The validator requires that key's signature |
+| `received` | `ctx.received()` | Lovelace this call adds to the contract (zero unless the action is `payable`, `@Payable` in Java) |
+| `balance` | `ctx.balance()` | Lovelace the call may allocate: the contract's funds minus the deposit (everything, in a destroy) |
+| `validFrom`, `validTo` | `ctx.validFrom()`, `ctx.validTo()` | The transaction's validity interval, in POSIX milliseconds |
 
-```java title="Counter.java"
-@StateContract(maxDatumBytes = 128)
-public class Counter {
-    public record State(BigInteger count, byte[] owner) {}
-
-    @Init
-    public static State init(Ctx ctx) {
-        return new State(BigInteger.ZERO, ctx.caller());
-    }
-
-    @Action
-    public static State increment(State s, BigInteger by) {
-        Require.that(by.compareTo(BigInteger.ZERO) > 0, "increment must be positive");
-        return new State(s.count().add(by), s.owner());
-    }
-
-    @Action @OnlyOwner
-    public static State reset(State s) {
-        return new State(BigInteger.ZERO, s.owner());
-    }
-
-    @Destroy @OnlyOwner
-    public static JulcList<Payout> close(State s, Ctx ctx) {
-        return Payouts.of(s.owner(), ctx.balance());
-    }
-
-    @View
-    public static BigInteger count(State s) {
-        return s.count();
-    }
-}
-```
-
-</TabItem>
-<TabItem label=".jsc">
-
-```jsc title="Counter.jsc"
-jsc 1
-package app
-
-contract Counter(maxDatumBytes = 128) {
-  state { count: Int, owner: Key }
-
-  init() {
-    return { count: 0, owner: caller }
-  }
-
-  action increment(by: Int) {
-    require(by > 0, "increment must be positive")
-    return { ...state, count: count + by }
-  }
-
-  action reset() only owner {
-    return { ...state, count: 0 }
-  }
-
-  destroy close() only owner {
-    pay(owner, balance)
-  }
-
-  view count(): Int = count
-}
-```
-
-`init` returns the first state and an action the next one: `{ ...state, count: count + by }` keeps every other field.
-Values never change, so there is no `count += by`. `caller` and `balance` read `Ctx`, which the lowering adds where they
-are used; `only owner` becomes `@SignedBy("owner")`. The build also writes `Counter.abi.json`, the contract's encoding,
-which you commit beside the file. See [.jsc](/languages/jsc/).
-
-</TabItem>
-</Tabs>
+The client fills these in; the generated validator checks each one against the real transaction before your
+function runs. A function that reads none of them gets none of these checks, and is cheaper.
 
 ## Build it
+
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+```sh
+npm run build
+```
+
+`joust build` lowers `Counter.jsc` to a Java contract, compiles it to the validator, and writes the typed client into
+`build/joust/`. The lowered Java is in `build/joust/generated/app/Counter.java`, each part marked with the `.jsc`
+position it came from:
+
+```java title="build/joust/generated/app/Counter.java (generated, excerpt)"
+    // Counter.jsc:21:3
+    @Action
+    public static State increment(State s__, BigInteger by) {
+        // Counter.jsc:22:5
+        Require.that((by.compareTo(BigInteger.valueOf(0L)) > 0), "increment must be positive");
+        return new State(s__.count().add(by), s__.owner());
+    }
+
+    // Counter.jsc:27:3
+    @Action
+    @SignedBy("owner")
+    public static State reset(State s__) {
+        return new State(BigInteger.valueOf(0L), s__.owner());
+    }
+```
+
+The client's types are in `build/joust/Counter.d.ts`:
+
+```ts title="build/joust/Counter.d.ts (generated, excerpt)"
+export type CounterState = { "count": bigint; "owner": Hex };
+  increment(wallet: Cip30Api, args: { "by": Int }): Promise<CallResult>;
+  reset(wallet: Cip30Api, args?: Record<string, never>): Promise<CallResult>;
+  close(wallet: Cip30Api, args?: Record<string, never>): Promise<CallResult>;
+```
+
+</TabItem>
+<TabItem label="Gradle">
 
 ```sh
 ./gradlew build                        # in a project from joust new; in a JOUST checkout: ./gradlew :examples:counter:build
@@ -239,8 +302,9 @@ which you commit beside the file. See [.jsc](/languages/jsc/).
 
 The processor writes `CounterValidator` and `CounterClient` into
 `build/generated/sources/annotationProcessor/java/main`, and JuLC compiles the validator into
-`META-INF/plutus/CounterValidator.plutus.json`. Open `CounterValidator.java`: you will find your methods called from
-the spend arms, and the checks around them. For example, `reset`:
+`META-INF/plutus/CounterValidator.plutus.json`. A `.jsc` contract is lowered first, into
+`build/generated/sources/jsc`. Open `CounterValidator.java`: you will find your functions called from the spend arms,
+and the checks around them. For example, `reset`:
 
 ```java title="CounterValidator.java (generated)"
 static boolean onReset(Reset r, Counter.State current, TxInfo tx, TxInInfo own, byte[] policy, byte[] id, BigInteger inLovelace) {
@@ -252,17 +316,65 @@ static boolean onReset(Reset r, Counter.State current, TxInfo tx, TxInInfo own, 
 ```
 
 `continues` checks that exactly one output carries the thread token, at the same address, with a datum equal to
-`next` and exactly the same value. [How JOUST works](/start/how-it-works/) walks through the rest.
+`next` and exactly the same value.
 
-## Run it
+</TabItem>
+</Tabs>
+
+[How JOUST works](/start/how-it-works/) walks through the generated validator and client.
+
+## Test it offline
+
+```sh
+npm test
+```
+
+`test/counter.test.js` creates a counter on an in-memory ledger, increments it to 7, has an increment of 0 refused
+with your message, has a stranger's `close` refused, closes it as the owner, and checks that the attack suite found
+no mutation the validator accepts. No chain is needed. In a Gradle project, `./gradlew test` runs
+`CounterTest`, which evaluates the compiled validator with `StateHarness` ([Testing with StateHarness](/java/testing/)).
+
+## Run it on DevKit
 
 Start Yaci DevKit (`yaci-devkit up --enable-yaci-store`, in a terminal of its own), then drive the counter from an
 application.
 
-<Tabs syncKey="lang">
+<Tabs syncKey="client">
+<TabItem label="JavaScript">
+
+`npm start` builds, deploys the contract's script and runs `index.js`, which makes the calls below with one wallet,
+funded from DevKit's faucet:
+
+```js title="index.js (abridged)"
+const counter = new Counter(rt.options('app.Counter'));
+const { instance } = await counter.deploy(wallet, {});        // init: a new counter, owned by this wallet
+await instance.increment(wallet, { by: 5n });
+await instance.increment(wallet, { by: 2n });
+console.log((await instance.state()).count);                  // 7n, read from the chain
+await instance.increment(wallet, { by: 0n })                  // refused: increment must be positive
+  .catch((e) => console.log('refused', e.message));
+await instance.close(wallet);                                 // owner only; the deposit goes back to the owner
+console.log(await instance.state());                          // null: the counter is gone
+```
+
+```sh
+npm start
+```
+
+```text
+count       7n
+refused     increment must be positive [app/Counter.jsc:22:5 (a require in increment)]
+closed      tx f75ee72d…
+state       null
+```
+
+(Only the last lines, with the hash shortened.) The refusal names the `.jsc` line of the `require` that failed. It
+comes back before anything is signed, because the same function ran in the runtime engine first.
+
+</TabItem>
 <TabItem label="Java">
 
-In a project from `joust new`, `CounterMain` drives the counter (`src/main/java/app/CounterMain.java`):
+In a project from `joust new`, `CounterMain` drives the counter with two funded accounts:
 
 ```java title="src/main/java/app/CounterMain.java"
 var runtime = Devnet.runtime();
@@ -298,38 +410,8 @@ closed in c4419d0b…
 ```
 
 (The runtime's own `[joust]` log lines are left out, and hashes are shortened.) `Devnet` builds the `StateRuntime` for
-DevKit and funds fresh accounts from its faucet: [the quick start](/start/quick-start-java/#the-devkit-app) shows it.
-In a JOUST checkout, `./gradlew :examples:counter:run` runs the examples' `CounterApp`, which does the same with the
-examples' `DevKit` helper.
-
-</TabItem>
-<TabItem label="JavaScript">
-
-**Experimental:** the npm path runs JOUST as WebAssembly; Java is the supported path.
-
-The project that `npm create joust` makes contains the same counter, in `.jsc` (`contracts/app/Counter.jsc`; with
-`-- --lang java`, `contracts/app/Counter.java`). After
-`npm run build` and `npm run deploy`, its DevKit test drives it from Node:
-
-```js title="test/devkit/counter.test.js (create-joust template)"
-const rt = joustRuntime({ chainUrl: deployed.chain, contracts, clock: deployed.clock, networkId: deployed.networkId,
-  deployments: deployed.contracts, ttlMs: 20_000 });
-// A fresh DevKit wallet with 100 ADA from the faucet.
-const wallet = devWallet({ chain: rt.chain, mnemonic: generateMnemonic(wordlist, 256) });
-await devkitTopUp(wallet.address, 100, config.networks.devkit.admin, { chain: rt.chain });
-
-const counter = new Counter(rt.options('app.Counter'));
-const { instance } = await counter.deploy(wallet, {});
-await instance.increment(wallet, { by: 5n });
-await instance.increment(wallet, { by: 2n });
-assert.equal((await instance.state()).count, 7n);
-await assert.rejects(instance.increment(wallet, { by: 0n }), /increment must be positive/);
-await instance.close(wallet);
-assert.equal(await instance.state(), null);
-```
-
-The same `Require` message comes back in JavaScript, because the same method ran (compiled to UPLC, in the
-runtime engine) before anything was signed.
+DevKit and funds fresh accounts from its faucet: [the Java quick start](/start/quick-start-java/#the-devkit-app) shows
+it. After `close`, `counter.state()` throws `InstanceNotFoundException`.
 
 </TabItem>
 </Tabs>
@@ -338,27 +420,31 @@ What happened on chain, call by call:
 
 | Call | Transaction |
 |---|---|
-| `deploy` | Spends a seed UTxO of Alice, mints the thread token, creates the state UTxO (datum `State(0, alice)`, 2.2 ADA). The first deploy on a network also publishes the script once as a **reference script**, a UTxO other transactions read the script from instead of carrying it |
-| `increment(bob, 5)` | Spends the state UTxO with redeemer `Increment(5)`, creates the next one with datum `State(5, alice)` |
-| `increment(alice, 2)` | The same, with datum `State(7, alice)` |
-| `reset(bob)` | Never built: the client saw Bob is not the owner |
-| `close(alice)` | Spends the state, burns the thread token, pays 2,200,000 lovelace to Alice in an output tagged with the state input |
+| deploy | The first deploy on a network publishes the script once as a **reference script**, a UTxO other transactions read the script from instead of carrying it |
+| `init` | Spends a seed UTxO of the caller, mints the thread token, creates the state UTxO (datum `{ count: 0, owner }`, 2.2 ADA) |
+| `increment(5)` | Spends the state UTxO with the redeemer `Increment(5)`, creates the next one with datum `{ count: 5, owner }` |
+| `increment(2)` | The same, with datum `{ count: 7, owner }` |
+| `increment(0)`, or `reset` by someone else | Never built: the client ran the rule first and refused |
+| `close` | Spends the state, burns the thread token, pays 2,200,000 lovelace to the owner in an output tagged with the state input |
 
-After `close`, `counter.state()` throws `InstanceNotFoundException`: no UTxO holds the token any more.
+After `close`, no UTxO holds the token any more: the counter is gone.
 
 ## What you learned
 
-- A contract is a state record plus `public static` methods: `@Init` creates, `@Action` changes, `@View` reads,
-  `@Destroy` ends and pays out.
-- `Ctx` is optional and verified. Leave it out when a method needs no caller, payment or time, and the call is
-  cheaper.
-- `@OnlyOwner` (`@SignedBy`) checks a key from the current state, on the client and on chain.
-- `Require.that` fails early on the JVM with your message, and fails the script on chain.
-- The state lives in one UTxO, marked by a thread token; the deposit stays with it until the `@Destroy` pays it out.
+- A contract is a `state` and its functions: `init` creates, an `action` changes, a `view` reads, a `destroy` ends
+  and pays out.
+- `caller`, `received`, `balance` and the validity bounds are facts of the transaction, checked by the validator.
+  Leave them out when a function needs no caller, payment or time, and the call is cheaper.
+- `only owner` checks a key from the current state, on the client and on chain.
+- `require` fails early off chain with your message, and fails the script on chain.
+- The state lives in one UTxO, marked by a thread token; the deposit stays with it until the destroy pays it out.
+- The Java contract is the same model: a state record, `@Init`, `@Action`, `@View`, `@Destroy` and `Ctx`.
 
 ## Next steps
 
-<LinkCard title="Vault: deposits, time and payouts" description="@Payable, @ValidAfter and actions that pay out." href="/tutorials/vault/" />
-<LinkCard title="State and lifecycle" description="Method shapes, deposits and the instance lifecycle in full." href="/contracts/state-and-lifecycle/" />
-<LinkCard title="Testing" description="Unit tests, the validator harness and the attack suite." href="/contracts/testing/" />
+<CardGrid>
+<LinkCard title="Vault: deposits, time and payouts" description="Payable actions, time locks and actions that pay out." href="/tutorials/vault/" />
+<LinkCard title="State and lifecycle" description="Function shapes, deposits and the instance lifecycle in full." href="/contracts/state-and-lifecycle/" />
+<LinkCard title="Testing" description="Offline tests, the attack suite, scenarios and DevKit tests." href="/contracts/testing/" />
 <LinkCard title="A counter dApp in the browser" description="The same contract, called from a page with a CIP-30 wallet." href="/tutorials/counter-dapp/" />
+</CardGrid>

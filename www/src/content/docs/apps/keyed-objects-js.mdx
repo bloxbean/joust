@@ -1,23 +1,28 @@
 ---
-title: Keyed objects in JavaScript
-description: Call keyed objects from Node and pages - JoustKeyedList and JoustKeyedObject, keyed calls through the engine, what the page checks, and retries that survive a reload.
+title: Keyed objects in TypeScript
+description: Call keyed objects from TypeScript or JavaScript, in Node and pages - JoustKeyedList and JoustKeyedObject, what the page checks, and retries that survive a reload.
 ---
 
 import { Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
-<Aside type="caution" title="Experimental">
-The npm path runs JOUST's toolchain and runtime as WebAssembly built with GraalVM Web Image, which is itself experimental. Java with Gradle and cardano-client-lib is the supported, first-class path: see [Quick start: Java](/start/quick-start-java/).
-</Aside>
-
 [Keyed objects](/contracts/keyed-objects/) are owned objects with a unique key, kept in a sorted on-chain list. From
-JavaScript you insert, look up, update, remove and retire them as you call any other contract: the runtime engine
+TypeScript or JavaScript you insert, look up, update, remove and retire them as you call any other contract: the runtime engine
 prepares the transaction, the page verifies it, and the wallet signs. Two things are different, and this page is about
 them: what the page checks before the wallet is asked, and how a retry can never make two transactions land.
 
 ## Calls
 
-`instance.keyed(type)` gives a keyed type's list, by the type's simple name. From the registry's flow on DevKit (the
-JavaScript twin of the Java example):
+`instance.keyed(type)` gives a keyed type's list, by the type's simple name. The registry declares two keyed types:
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Registry.jsc (abridged)"
+  // One ballot per voter, ever (only a retiring exit).
+  owned Ballot keyed by voter (signed, maxKeyBytes = 28) { voter: Key, choice: Int }
+
+  owned Entry keyed by name (maxKeyBytes = 64) { name: Bytes, owner: Key, stake: Int, tier: Int, guardians: List<Key>, needed: Int }
+```
+
+From the registry's flow on DevKit. The test builds `examples/registry`, the Java twin; with `Registry.jsc` the calls
+are the same, except that `change` takes `pick` and `upgrade` takes `newTier`:
 
 ```js title="js/joust-runtime/test/examples.test.js"
 const created = await reg.deploy(admin, {});
@@ -45,7 +50,7 @@ await name.call(ann, 'withdraw', { amount: ADA });
 | `find(key)` | `{ ref, key, retired, value, lovelace }`, or `null` when the chain API returned nothing |
 | `exists(key)` | whether the key is taken, live or retired |
 | `keys()` | `[{ key, retired, value }]` in list order, walked from the head |
-| `insert(wallet, method, args?, pay?, opts?)` | `{ txHash, report, key }`: an `@OwnedInit` of that type |
+| `insert(wallet, method, args?, pay?, opts?)` | `{ txHash, report, key }`: an owned init of that type (`@OwnedInit` in Java) |
 | `object(key)` | a `JoustKeyedObject` |
 | `unit(key)` | the key's token unit (policy and name, hex) |
 
@@ -75,15 +80,14 @@ When the neighbour is cooling down ([Cooldown and window](/contracts/keyed-objec
 call's window would start further ahead than the page allows, the engine refuses the call with the slot to prepare
 again at, as a field of its answer (`retryAtSlot`; a prepare service over HTTP sends it in its error body). The
 client waits for that slot and prepares again, so a call can take a minute or more. The message also says "prepare
-again at slot N", but only for people: the client never reads the slot from text, which a contract could forge
-(ADR-0020 §12.1). A window that starts a little
-ahead is submitted when it starts.
+again at slot N", but only for people: the client never reads the slot from text, which a contract could forge. A window that starts a
+little ahead is submitted when it starts.
 
 ## What the page checks
 
 A keyed call goes through `verifyKeyed`, beside the checks every call gets
 ([Verification](/apps/javascript-clients/#verification)). It reads the contract's description, never the service's
-word. Among its rules (ADR-0016 D11):
+word. Among its rules:
 
 - **The anchor.** The node an insert or a remove relinks must be spent with `Link`, named by the mint redeemer, and
   carry the token its datum implies. Its output must be the same node with only `next` and `linkedAt` changed, at the
@@ -102,7 +106,7 @@ word. Among its rules (ADR-0016 D11):
 - **One keyed call per transaction.** A composition containing a keyed call is refused (`verifyComposed`,
   `runComposed`).
 
-The page also refuses, for now, a keyed call with an `@AuthorizedBy` governor.
+The page also refuses, for now, a keyed call with a governor (`authorized` in `.jsc`, `@AuthorizedBy` in Java).
 
 ## Retries that survive a reload
 
@@ -150,7 +154,7 @@ anything is prepared.
 
 <CardGrid>
   <LinkCard title="Keyed objects" href="/contracts/keyed-objects/" description="The contract side: declaring keyed types, inserts, removes, retires and limits." />
-  <LinkCard title="JavaScript clients" href="/apps/javascript-clients/" description="JoustContract, the verifier and prepare services." />
+  <LinkCard title="Calling contracts from TypeScript" href="/apps/javascript-clients/" description="JoustContract, the verifier and prepare services." />
   <LinkCard title="Pages" href="/apps/pages/" description="The engine in a worker, Vite and static builds." />
   <LinkCard title="@julclang/state-client" href="/reference/state-client/" description="The package reference." />
 </CardGrid>

@@ -1,15 +1,11 @@
 ---
-title: JavaScript clients
-description: Call JOUST contracts from JavaScript - generated clients, JoustContract, joustRuntime in Node, prepare services, the page verifier and JSON conventions.
+title: Calling contracts from TypeScript
+description: Call JOUST contracts from TypeScript or JavaScript - generated typed clients, JoustContract, the runtime in Node and offline, prepare services, the page verifier and JSON conventions.
 ---
 
-import { Aside, Tabs, TabItem, LinkCard, CardGrid } from '@astrojs/starlight/components';
+import { Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
-<Aside type="caution" title="Experimental">
-The npm path runs JOUST's toolchain and runtime as WebAssembly built with GraalVM Web Image, which is itself experimental. Java with Gradle and cardano-client-lib is the supported, first-class path: see [Quick start: Java](/start/quick-start-java/).
-</Aside>
-
-A JavaScript app calls a JOUST contract through three parts that do not trust one another:
+A TypeScript or JavaScript app calls a JOUST contract through three parts that do not trust one another:
 
 - a **client** (generated, or `JoustContract`) that holds the contract's description and its deployment;
 - a **prepare service** that builds the unsigned transaction: the runtime engine in Node or in a page's worker, or a
@@ -22,15 +18,60 @@ specifically, see [Pages](/apps/pages/); for wallets, [Wallets](/apps/wallets/).
 
 ## Generated clients
 
-`joust build` writes a client for each contract next to its description: `build/joust/<Contract>.js` and
-`<Contract>.d.ts`. The module inlines the description, so the page **pins** it: a service can never hand the page a
-different contract to verify against.
+`joust build` writes a client for each contract next to its description: `build/joust/<Contract>.js` and its
+TypeScript types, `<Contract>.d.ts`. The module inlines the description, so the page **pins** it: a service can never
+hand the page a different contract to verify against. The client is the same whether the contract is written in
+`.jsc` or Java, and whichever on-chain backend built it.
+
+For the template's counter, `contracts/app/Counter.jsc`:
+
+```jsc title="js/create-joust/variants/jsc/contracts/app/Counter.jsc (abridged)"
+contract Counter(maxDatumBytes = 128) {
+  // The state, stored as the inline datum of the state UTxO.
+  state { count: Int, owner: Key }
+
+  // The deployer becomes the owner; the count starts at 0.
+  init() {
+    return { count: 0, owner: caller }
+  }
+
+  // Anyone can increment by a positive amount (it never reads caller: no signature needed, cheaper).
+  action increment(by: Int) {
+    require(by > 0, "increment must be positive")
+    return { ...state, count: count + by }
+  }
+```
+
+the build writes these types (abridged):
+
+```ts title="build/joust/Counter.d.ts (abridged)"
+export type CounterState = { "count": bigint; "owner": Hex };
+
+export declare class Counter {
+  constructor(o: JoustOptions);
+  readonly contract: JoustContract;
+  deploy(wallet: Cip30Api, args: Record<string, never>): Promise<CallResult & { instance: CounterInstance }>;
+  at(instanceId: Hex): CounterInstance;
+}
+export declare class CounterInstance {
+  readonly id: Hex;
+  read(): Promise<{ ref: string; state: CounterState; lovelace: bigint } | null>;
+  state(): Promise<CounterState | null>;
+  increment(wallet: Cip30Api, args: { "by": Int }): Promise<CallResult>;
+  reset(wallet: Cip30Api, args?: Record<string, never>): Promise<CallResult>;
+  close(wallet: Cip30Api, args?: Record<string, never>): Promise<CallResult>;
+}
+```
+
+Import the client from TypeScript or JavaScript alike; [Generated TypeScript types](/languages/typescript/) explains
+each type. An integer argument (`Int`) takes a `bigint`, a decimal string or a safe integer; state comes back as
+`bigint`s.
 
 For a contract built with Gradle, generate the same client from the description the processor writes
 (`META-INF/joust/<package>.<Contract>.json`) with `joust-gen`, the bin of `@julclang/state-client`:
 
 ```sh
-npx joust-gen build/classes/java/main/META-INF/joust/com.example.Counter.json --out src/generated
+npx joust-gen build/classes/java/main/META-INF/joust/app.Counter.json --out src/generated
 # joust-gen <description.json>... --out <dir> [--import <module>]
 ```
 
@@ -43,15 +84,16 @@ For a contract `C`:
 
 | Generated | From | Methods |
 |---|---|---|
-| `class C` | the contract | `constructor(options)`, `deploy(wallet, args, pay?)` (the `@Init`), `at(instanceId)`, `contract` (the `JoustContract`) |
-| `class CInstance` | one instance | `id`, `read()`, `state()`, one method per `@Action` and `@Destroy` |
-| method of a `@Batched` action | | submits an intent (see [Batched intents](/contracts/batched-intents/)) |
-| method of a `@Quorum` or `@AuthorizedBy` action | | takes a further `opts`: `{ cosigners, governor }` |
-| `@OwnedInit` methods, a lookup method, `objects()` | owned objects | on `CInstance`; each creation returns `{ ..., object }` |
+| `class C` | the contract | `constructor(options)`, `deploy(wallet, args, pay?)` (the `init`), `at(instanceId)`, `contract` (the `JoustContract`) |
+| `class CInstance` | one instance | `id`, `read()`, `state()`, one method per `action` and `destroy` |
+| method of a `batched` action (`@Batched`) | | submits an intent (see [Batched intents](/contracts/batched-intents/)) |
+| method of a `quorum` or `authorized` action (`@Quorum`, `@AuthorizedBy`) | | takes a further `opts`: `{ cosigners, governor }` |
+| `owned init` methods (`@OwnedInit`), a lookup method, `objects()` | owned objects | on `CInstance`; each creation returns `{ ..., object }` |
 | `class C<Type>Object` | one owned object | `id`, `read()`, one method per owned action and destroy |
 
-`pay` appears only on payable methods. Since ADR-0015 M4 every call is generated, including those that need MerkleMap
-proofs, foreign reads, sends, moves, deposits and batches: the engine prepares them and the page verifier covers each.
+`pay` appears only on `payable` methods. Every call is generated, including those that need BigMap proofs, foreign
+reads, sends, moves, deposits and batches: the engine prepares them and the page verifier covers each. The names in
+parentheses are the Java annotations of the same features.
 
 ```js
 import { Bank } from './build/joust/Bank.js';
@@ -96,19 +138,19 @@ await counter.at(instance).call(wallet, 'increment', { by: 3n });
 
 | Method | What it does | Resolves to |
 |---|---|---|
-| `contract.deploy(wallet, args?, pay?)` | creates an instance with the `@Init` method | `{ txHash, report, instance }` (the id, hex) |
+| `contract.deploy(wallet, args?, pay?)` | creates an instance with the `init` method | `{ txHash, report, instance }` (the id, hex) |
 | `contract.at(id)` | an instance (`JoustInstance`) | |
 | `instance.call(wallet, name, args?, pay?, opts?)` | an action or destroy; `opts`: `{ cosigners, governor }` | `{ txHash, report }` |
-| `instance.create(wallet, name, args?, pay?)` | an `@OwnedInit` creation | `{ txHash, report, object }` |
+| `instance.create(wallet, name, args?, pay?)` | an owned init (a creation) | `{ txHash, report, object }` |
 | `instance.object(id)` | an owned object (`JoustObject`) | |
 | `object.call(wallet, name, args?, pay?)` | an owned action or destroy | `{ txHash, report }` |
-| `instance.keyed(type)` | a keyed type's list (`JoustKeyedList`): `insert`, `find`, `exists`, `keys`, `object(key).call(...)`; see [Keyed objects in JavaScript](/apps/keyed-objects-js/) (on `main`, next release) | |
-| `instance.intent(wallet, name, args?, pay?, opts?)` | locks an intent for a `@Batched` action; `opts.deadline` in ms (default 30 minutes) | `{ txHash, report, created, intent }` |
+| `instance.keyed(type)` | a keyed type's list (`JoustKeyedList`): `insert`, `find`, `exists`, `keys`, `object(key).call(...)`; see [Keyed objects in TypeScript](/apps/keyed-objects-js/) | |
+| `instance.intent(wallet, name, args?, pay?, opts?)` | locks an intent for a `batched` action; `opts.deadline` in ms (default 30 minutes) | `{ txHash, report, created, intent }` |
 | `instance.cancelIntent(wallet, intentId)` | withdraws the wallet's pending intent | `{ txHash, report, created }` |
 | `instance.batch(wallet, opts?)` | as a batcher, applies up to `opts.max` (8) intents | `{ txHash, report, applied, skipped }` |
-| `contract.registerStake(wallet)` | registers the contract's stake credential (ADR-0010) | the hash, or `null` if registered already |
-| `contract.delegate(wallet, pool, opts?)` | delegates its stake through its `@Certify` handler | `{ txHash, report }` |
-| `contract.collect(wallet, opts?)` | withdraws its rewards through `@Withdraw`; `opts.amount`, `opts.args` | `{ txHash, report }` |
+| `contract.registerStake(wallet)` | registers the contract's stake credential ([Staking and governance](/contracts/staking-and-governance/)) | the hash, or `null` if registered already |
+| `contract.delegate(wallet, pool, opts?)` | delegates its stake through its `certify` handler (`@Certify`) | `{ txHash, report }` |
+| `contract.collect(wallet, opts?)` | withdraws its rewards through its `withdraw` handler (`@Withdraw`); `opts.amount`, `opts.args` | `{ txHash, report }` |
 
 `wallet` is always a [CIP-30](/apps/wallets/) API object. `pay` is `{ lovelace?, assets? }`, with assets as
 `[[policyHex, [[assetNameHex, quantity]]]]`. A missing argument, a payment to a method that is not payable, or a wallet
@@ -125,33 +167,63 @@ on another network is refused before anything is prepared.
 | `instance.pendingIntents()` | the instance's intents on chain: `[{ intent, ref, owner, deadline, received, call, lovelace }]` |
 
 These read the chain view, by the instance's or object's token at the deployment's address, and decode with the
-description. A MerkleMap field decodes as its root (`{ root, reads, writes }`); read its values through a mirror (see
-[MerkleMap mirrors](/apps/map-mirrors/)).
+description. A BigMap (`MerkleMap` in Java) field decodes as its root (`{ root, reads, writes }`); read its values
+through a mirror (see [BigMap mirrors](/apps/map-mirrors/)).
 
 <Aside type="note" title="Views">
-The description lists the contract's `@View` methods (`x-joust.views`), but the JavaScript client generates no view
-methods yet. Read the state with `state()` and compute in JavaScript, or call a Java prepare service's view endpoint
-through `httpService(url).view({ contract, instance, view, args })` (`julc-state-server`'s `POST /api/view`).
+The description lists the contract's views (`view` in `.jsc`, `@View` in Java; `x-joust.views`), but the client
+generates no view methods yet. Read the state with `state()` and compute in your app, or call a Java prepare service's
+view endpoint through `httpService(url).view({ contract, instance, view, args })` (`julc-state-server`'s
+`POST /api/view`).
 </Aside>
+
+## Offline, in tests
+
+`@julclang/joust/test` runs a client with no chain: an in-memory ledger, on which the runtime engine prepares each call
+as on a chain and evaluates the validators. This is the template's test, which `npm test` runs:
+
+```js title="test/counter.test.js (abridged)"
+import { offline } from '@julclang/joust/test';
+import { Counter } from '../build/joust/Counter.js';
+
+const contracts = JSON.parse(readFileSync(new URL('../build/joust/contracts.json', import.meta.url), 'utf8'));
+
+const net = await offline({ contracts });
+const owner = await net.wallet(100);                          // a fresh wallet holding 100 ADA
+const counter = new Counter(await net.options('app.Counter', owner));
+const { instance } = await counter.deploy(owner, {});
+await instance.increment(owner, { by: 5n });
+await assert.rejects(instance.increment(owner, { by: 0n }), /increment must be positive/);
+assert.deepEqual(net.ledger.acceptedAttacks(), []);           // the validators refused every attack
+```
+
+`net.options(contract, wallet, params?)` publishes the contract's reference script with that wallet first. The ledger,
+its rules and the attack suite are in [Testing](/contracts/testing/).
 
 ## In Node: `joustRuntime`
 
-In Node, `@julclang/joust-runtime` gives you everything at once: the engine as a prepare service, a chain view over
-one provider, and the deployments. This is the template's test:
+On a chain, `@julclang/joust-runtime` gives you everything at once: the engine as a prepare service, a chain view over
+one provider, and the deployments. From the template's `index.js`, after `joust deploy`:
 
-```js title="test/counter.test.js"
+```js title="index.js (abridged)"
 import { joustRuntime, devWallet, devkitTopUp } from '@julclang/joust-runtime';
-import { Counter } from '../build/joust/Counter.js';
+import { Counter } from './build/joust/Counter.js';   // generated by `joust build`
 
-const rt = joustRuntime({ chainUrl: deployed.chain, contracts, clock: deployed.clock, networkId: deployed.networkId,
-  deployments: deployed.contracts, ttlMs: 20_000 });
+const rt = joustRuntime({
+  chainUrl: deployed.chain, networkId: deployed.networkId, clock: deployed.clock, ttlMs: 20_000,
+  contracts: read('build/joust/contracts.json'), deployments: deployed.contracts,
+});
+
+// A throwaway wallet, funded with 100 ADA by the DevKit's faucet.
 const wallet = devWallet({ chain: rt.chain, mnemonic: generateMnemonic(wordlist, 256) });
 await devkitTopUp(wallet.address, 100, config.networks.devkit.admin, { chain: rt.chain });
 
 const counter = new Counter(rt.options('app.Counter'));
-const { instance } = await counter.deploy(wallet, {});
+const { instance, txHash } = await counter.deploy(wallet, {});
 await instance.increment(wallet, { by: 5n });
 ```
+
+`deployed` is `build/joust/deployments.devkit.json`.
 
 `rt.options(contract)` returns `{ service, chain, deployment }` for a generated client, finding the deployment by the
 contract's full title (`app.Counter`) or its simple name. The runtime's members:
@@ -164,7 +236,7 @@ contract's full title (`app.Counter`) or its simple name. The runtime's members:
 | `rt.deployments` | the deployments, by contract title |
 | `rt.options(contract, extra?)` | `{ service, chain, deployment, ...extra }` for a client |
 | `rt.ensureDeployment(contract, wallet, params?)` | the contract's deployment, publishing its reference script first if it is not on chain; also publishes JOUST's map and output verifiers when the contract needs them |
-| `rt.ensureGovernor(name, params, wallet)` | a plain JuLC validator from `validators.json` as an `@AuthorizedBy` governor: parameters applied, stake credential registered once |
+| `rt.ensureGovernor(name, params, wallet)` | a plain JuLC validator from `validators.json` as an `authorized` (`@AuthorizedBy`) governor: parameters applied, stake credential registered once |
 | `rt.compose(wallet, steps, extra?)` | several calls in one transaction |
 
 Every option of `joustRuntime` is in the [`@julclang/joust-runtime` reference](/reference/joust-runtime/#joustruntimeoptions).
@@ -199,7 +271,7 @@ A prepare service is any object with `prepare(request)`. Clients do not care whi
 |---|---|---|
 | `engineService(o)` (`@julclang/joust-runtime`; `rt.service`) | in this Node process | tests, scripts, backends |
 | `engineWorker(worker, o)` (`@julclang/joust-runtime/page`) | in a page's Web Worker | pages ([Pages](/apps/pages/)) |
-| `httpService(url)` (`@julclang/state-client`) | in a server: `POST <url>/prepare` | a Java prepare service ([Java runtime](/apps/java-runtime/)), or `joust dev`'s `/joust/service` |
+| `httpService(url)` (`@julclang/state-client`) | in a server: `POST <url>/prepare` | `joust dev`'s `/joust/service`, or a Java prepare service ([Java runtime](/apps/java-runtime/)) |
 
 The request is plain JSON, which the client builds:
 
@@ -275,7 +347,7 @@ For a single call, `verifyPrepared` refuses:
 
 The pinned validator checks the rest on chain: that the next state is what the method computes, that payouts are paid
 and that the script's value is conserved. Rules the validators enforce that do not bound what the wallet can lose
-(claim order, I30, deposit values) are left to them. An honest node refuses a body that breaks them at submission; at
+(the order of claims, deposit values) are left to them. An honest node refuses a body that breaks them at submission; at
 worst a block producer could include it phase-2-invalid and take the collateral, which the page bounds by
 `limits.maxCollateral`.
 
@@ -291,7 +363,7 @@ try {
   await instance.increment(wallet, { by: 1n });
 } catch (e) {
   if (e instanceof VerificationError) console.error('refused before signing:', e.problems);
-  else throw e;   // a contract refusal (Require.that's message), a wallet decline, a chain error
+  else throw e;   // a contract refusal (require's message), a wallet decline, a chain error
 }
 ```
 

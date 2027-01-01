@@ -3,14 +3,45 @@ title: Gradle builds
 description: What the org.julclang.joust Gradle plugin adds, the build files joust new writes, how to set a build up by hand, and how to build against a JOUST checkout.
 ---
 
-import { Aside, FileTree, LinkCard, Tabs, TabItem } from '@astrojs/starlight/components';
+import { Aside, FileTree, LinkCard, Tabs, TabItem, CardGrid } from '@astrojs/starlight/components';
 
-A JOUST project on the JVM is an ordinary Gradle build. `joust new` writes one that applies the Gradle plugin
-`org.julclang.joust`, and the plugin does the JOUST setup. This page
-explains what the plugin adds, and how to write the same build by hand when you need to: an existing build, or a
-JOUST built from a checkout. For a first project, start with [Quick start: Java & Gradle](/start/quick-start-java/).
+A JOUST project for a Java app is an ordinary Gradle build. Its contracts can be `.jsc` (in `src/main/jsc/`) or Java
+(in `src/main/java/`), and the app that calls them is Java. The native `joust new` writes one that applies the Gradle
+plugin `org.julclang.joust`, and the plugin does the JOUST setup. This page explains what the plugin adds, its
+switches, and how to write the same build by hand when you need to: an existing build, or a JOUST built from a
+checkout. For a first project, start with [Quick start: Java & Gradle](/start/quick-start-java/). Writing your app in
+TypeScript or JavaScript instead? An npm project needs no JDK and no Gradle:
+[Projects and the joust CLI](/apps/cli-and-projects/) compares the two.
 
 ## The build `joust new` writes
+
+```sh
+joust new my-counter -l jsc     # the contract in .jsc: src/main/jsc/app/Counter.jsc
+joust new my-counter -l java    # the contract in Java: src/main/java/app/Counter.java
+```
+
+<FileTree>
+
+- my-counter/
+  - settings.gradle
+  - build.gradle
+  - gradle.properties
+  - gradlew (with gradle/wrapper/)
+  - src/
+    - main/jsc/app/ with -l jsc: the contract and its ABI manifest
+      - Counter.jsc
+      - Counter.abi.json
+    - main/java/app/
+      - Counter.java with -l java
+      - CounterMain.java the counter on Yaci DevKit (./gradlew run)
+      - Devnet.java
+    - test/java/app/
+      - CounterTest.java
+
+</FileTree>
+
+The Java files are the same for both languages: a `.jsc` contract generates the same `CounterClient` as its Java twin.
+`gradle.properties` gives the daemon 2 GB (`org.gradle.jvmargs=-Xmx2g`) and turns on Gradle's configuration cache.
 
 ```groovy title="settings.gradle"
 // JOUST's Gradle plugin (org.julclang.joust) comes from the BloxBean Maven repository, and only from there.
@@ -72,15 +103,80 @@ The plugin does what the hand-written `build.gradle` [below](#the-build-files-by
 | `julc-state-processor`, `julc-annotation-processor`, `julc-state-api:<v>:onchain` | the annotation processor path |
 | `julc-state-testkit`, `junit-platform-launcher` | the tests |
 | UTF-8 and `-parameters`; native access and in-memory map mirrors for tests; native access for `run` | compile, test and run tasks |
-| `generateJsc`, when `src/main/jsc` exists: `.jsc` contracts lowered to Java before compiling; with it `acceptJscAbi`, `checkJscAbi` (the [ABI manifest](/languages/jsc-reference/#the-abi-manifest)) and `remapJscDiagnostics` (javac's errors on the generated Java, at their `.jsc` positions) | the build |
+| `generateJsc`, when `src/main/jsc` exists: `.jsc` contracts lowered to Java (into `build/generated/sources/jsc/java/main`) before compiling | the build |
+| with it, the [ABI manifest](/languages/jsc-reference/#the-abi-manifest) tasks: `checkJscAbi` (part of `check`), `acceptJscAbi` (writes the manifests, to review and commit; `--contract C --committed-sha256 h1 --sha256 h2` accepts one reviewed change) and `jscAbiDiff --contract C` (prints the committed manifest and the one the build computes now, with their SHA-256) | the build |
+| with it, `acceptJoustLock` (writes `joust.lock`, the hashes of the libraries the build uses) and `remapJscDiagnostics` (javac's errors on the generated Java, reported again at their `.jsc` positions) | the build |
+| `joustVerify` (next release) checks [source properties](/apps/verification/) with Z3, using the plugin's matching `julc-state-proof` runner | `build/joust/verification/` |
 | `joustHostSpec`: what `joust playground` and editor plugins run to start [the dev host](/apps/dev-host/) | `build/joust/host-spec.json` |
-| Under `joust { onchain = 'aiken' }`, the `.jsc` contracts' validators built by the pinned Aiken compiler instead of JuLC ([the Aiken backend](/languages/aiken-backend/), preview) | `generateJsc` and the annotation processor |
+| Under `onchain = 'aiken'`, the `.jsc` contracts' validators built by the pinned Aiken compiler instead of JuLC ([below](#the-aiken-backend)) | `generateJsc` and the annotation processor |
 
 You rarely run `joustHostSpec` yourself: `joust playground` runs it. [The dev host](/apps/dev-host/) explains what it
 records and how a tool starts the host from it.
 
-In a Gradle build, `joust build`, `joust test` and `joust run` run `./gradlew build`, `test` and `run` (a
-subproject's directory selects the subproject); see [the native `joust`](/reference/joust-cli/#the-native-joust).
+In a Gradle build, the native `joust`'s `joust build`, `joust test` and `joust run` run `./gradlew build`, `test` and
+`run` (a subproject's directory selects the subproject), and `joust playground` works over the build (`visualize` and
+`scenario` too, from the next release); [Projects and the joust CLI](/apps/cli-and-projects/#a-gradle-project) has the details.
+
+## The plugin's switches
+
+```groovy title="build.gradle"
+joust {
+    blockfrost = false    // leave out cardano-client-backend-blockfrost (default true)
+    onchain = 'aiken'     // the .jsc contracts' on-chain backend: 'julc' (default) or 'aiken'
+}
+```
+
+| Switch | Default | Meaning |
+|---|---|---|
+| `joust { blockfrost }` | `true` | adds `cardano-client-backend-blockfrost` (Yaci Store on DevKit, or Blockfrost) |
+| `joust { onchain }`, or `-Pjoust.onchain=<backend>` | `julc` | the on-chain backend of the build's `.jsc` contracts: `julc` or `aiken`; anything else fails the build |
+| `-Pjoust.aiken=<path>` | | the Aiken compiler, under `onchain = 'aiken'` ([below](#the-aiken-backend)) |
+| `-Pjoust.traces` | off | each failing validator check traces its name, under either backend (larger scripts; debugging only) |
+| `-Pjoust.javaLibraries=experimental` | off | allows `joustLibrary` dependencies ([below](#java-libraries-for-jsc)) |
+
+{/* unreleased: the Gradle plugin's -Pjoust.traces */}
+<Aside type="note" title="In the next release">
+The Gradle plugin's `-Pjoust.traces` property is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet. Until then, pass the processor option
+yourself: `tasks.named('compileJava') { options.compilerArgs += ['-Ajoust.traces=true'] }`.
+</Aside>
+
+### The Aiken backend
+
+From the next release, `joust new my-counter` defaults to `.jsc` with JuLC.
+Use `joust new my-counter --onchain aiken` to generate the Aiken configuration below.
+`-l java` requires JuLC.
+
+`onchain = 'aiken'` (or `./gradlew build -Pjoust.onchain=aiken`) builds every `.jsc` contract's validator with
+[Aiken](https://aiken-lang.org) instead of JuLC: `generateJsc` also writes the contracts' Aiken modules (under
+`build/generated/aiken/`), and the annotation processor compiles them with the Aiken compiler. Java `@StateContract`s
+keep JuLC. The client, the description and the transactions are the same as under JuLC; the script and its hash are
+Aiken's, and they are the same as an npm build's of the same source.
+
+{/* unreleased: the Aiken backend */}
+<Aside type="note" title="In the next release">
+The Aiken backend is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet: its plugin fails on `onchain` with "Could not set unknown property 'onchain'".
+</Aside>
+
+The build needs the Aiken compiler at exactly the version JOUST pins, v1.1.23 (`aikup install v1.1.23`). The plugin
+looks for it in this order, and only under `onchain = 'aiken'`:
+`-Pjoust.aiken=<path>`, the `JOUST_AIKEN` environment variable, `aiken` on `PATH`, then aikup's `~/.aiken/bin/aiken`.
+A missing compiler or another version fails the build with `JSC1401`; nothing falls back to JuLC. The compiler binary
+is an input of `compileJava`, so another compiler rebuilds. The Aiken project each build compiled is kept for audit
+in `build/aiken/project-<random>/` (the plugin empties `build/aiken` first, so it holds the last build's).
+
+A contract outside what the backend builds is refused with `JSC1400`, naming the feature, and so is a script over the
+15,000-byte reference-script limit, even where the JuLC script fits. Aiken scripts are not smaller than JuLC's in
+general. [On-chain backends](/languages/aiken-backend/) has what the backend builds, the sizes and the trade-offs.
+
+### Java libraries for `.jsc`
+
+The `joustLibrary` configuration takes Java (JuLC) on-chain libraries that `.jsc` contracts import with `java:`. It is
+**not available through the plugin yet**: its certifier, `julc-state-toolchain`, and JOUST's on-chain API sources are
+not published. A build that declares a `joustLibrary` dependency fails with that reason, unless it sets
+`-Pjoust.javaLibraries=experimental` and supplies the toolchain itself (as `examples/dsl` in the JOUST repository
+does). A Java contract can still use a JuLC library from the annotation processor path.
 
 ## Where JOUST comes from
 
@@ -106,7 +202,7 @@ grep -m1 '^julc ' gradle/libs.versions.toml              # the JuLC version it n
 ```
 
 This publishes `julc-state-api` (with its `onchain` jar), `-processor`, `-runtime`, `-testkit`, `-verifier`, `-dsl`,
-`-serve`, `-host`, `-server`, and the Gradle plugin `org.julclang.joust`. Without `-Pversion`, it publishes under the
+`-serve`, `-host`, `-server`, `-aiken`, and the Gradle plugin `org.julclang.joust`. Without `-Pversion`, it publishes under the
 version in `gradle.properties`, which is usually a released version: the unreleased code in `~/.m2` would then shadow
 that release in every build that lists `mavenLocal()`.
 
@@ -242,5 +338,7 @@ More in [Troubleshooting](/reference/troubleshooting/).
 
 ## Next steps
 
+<CardGrid>
 <LinkCard title="The Java off-chain runtime" description="StateRuntime options, clients, Compose and wallets." href="/apps/java-runtime/" />
 <LinkCard title="Examples" description="Every example contract, and how to run them from a JOUST checkout." href="/reference/examples/" />
+</CardGrid>

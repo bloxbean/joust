@@ -1,23 +1,24 @@
 ---
 title: Multisig treasury
-description: A council-governed treasury with deploy-time @Params, @Quorum payments, a guardian script approving through a zero withdrawal, an @Invariant and authenticated events.
+description: A council-governed treasury with deploy-time params, quorum payments, a guardian that can freeze it (a key or a governor script), an invariant and authenticated events.
 ---
 
 import { Tabs, TabItem, Aside, Steps, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
-This tutorial walks through [`examples/treasury`](https://github.com/bloxbean/joust/tree/main/examples/treasury), a
-multisig treasury, and runs it on Yaci DevKit. A council of keys decides by quorum; a guardian fixed at deploy time
-can freeze the treasury; every state keeps a reachable quorum; and payments and council changes emit events that
-indexers can trust.
+This tutorial walks through a multisig treasury and runs it. A council of keys decides by quorum; a guardian fixed at
+deploy time can freeze the treasury; every state keeps a reachable quorum; and payments and council changes emit
+events that indexers can trust. The contract is
+[`Treasury.jsc`](https://github.com/bloxbean/joust/blob/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Treasury.jsc);
+its Java twin is [`examples/treasury`](https://github.com/bloxbean/joust/tree/main/examples/treasury).
 
-You will use five features from [ADR-0009](https://github.com/bloxbean/joust/blob/main/docs/adr/0009-option-i-params-auth-invariants-events.md):
-`@Params`, `@Quorum`, `@AuthorizedBy` with a script, `@Invariant`, and events.
+You will use five features: deploy-time `params`, `quorum`, `authorized` (by a key or a script), an `invariant`, and
+events.
 
 <Aside type="caution" title="Experimental, pre-release">
 
-JOUST is experimental and pre-release (not for production). The Java path needs JDK 25; JOUST's releases are in the
-BloxBean release repository (see the [Java quick start](/start/quick-start-java/)). For the DevKit run,
-start Yaci DevKit with `yaci-devkit up --enable-yaci-store`.
+JOUST is experimental and pre-release: use it on DevKit and testnets, never to hold value. `.jsc` is a preview: the
+same file may compile to a different script hash in a later JOUST, and an independent security review of how `.jsc`
+compiles to the validator is pending.
 
 </Aside>
 
@@ -26,6 +27,18 @@ start Yaci DevKit with `yaci-devkit up --enable-yaci-store`.
 <Steps>
 
 1. **Deploy-time parameters.** The guardian and the payout cap are fixed when the treasury is deployed:
+
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Treasury.jsc"
+   contract Treasury(maxDatumBytes = 640) {
+     params { guardian: Credential, maxPayout: Int }
+     state { council: List<Key>, quorum: Int, frozen: Bool }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
 
    ```java title="examples/treasury/src/main/java/org/julclang/state/examples/treasury/Treasury.java"
    @StateContract(maxDatumBytes = 640)
@@ -37,15 +50,37 @@ start Yaci DevKit with `yaci-devkit up --enable-yaci-store`.
        public record State(JulcList<byte[]> council, BigInteger quorum, boolean frozen) {}
    ```
 
-   `@Params` values are applied to the script itself, so each `Config` gives a different script hash, policy id and
-   address. Nobody can change them later, and no action can swap the guardian. `guardian` is a `Credential`: a key
-   or a script. The council and quorum live in the state, because the council can rotate.
+   </TabItem>
+   </Tabs>
 
-   **What this taught:** put what must never change in `@Params`; what may change, in the state.
+   The params are applied to the script itself, so each set of params gives a different script hash, policy id and
+   address. Nobody can change them later, and no call can swap the guardian. `guardian` is a `Credential`: a key or a
+   script. The council and quorum live in the state, because the council can rotate.
+
+   **What this taught:** put what must never change in the params; what may change, in the state.
 
 2. **Open and fund.**
 
-   ```java
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Treasury.jsc"
+     init(council: List<Key>, quorum: Int) payable {
+       return { council, quorum, frozen: false }
+     }
+
+     action fund() payable {
+       require(received > 0, "fund with some ADA")
+       return state
+     }
+   ```
+
+   A body reads the params as `params.maxPayout`; callers never pass them.
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="examples/treasury/src/main/java/org/julclang/state/examples/treasury/Treasury.java"
    @Init @Payable
    public static State open(Config cfg, JulcList<byte[]> council, BigInteger quorum, Ctx ctx) {
        return new State(council, quorum, false);
@@ -58,15 +93,44 @@ start Yaci DevKit with `yaci-devkit up --enable-yaci-store`.
    }
    ```
 
-   The params come first in `@Init` (there is no state yet), right after the state elsewhere. `fund` returns the
-   state unchanged: the validator's exact value check still requires the treasury's UTxO to grow by exactly
-   `received`.
+   In Java a method declares the params record to read it: first in `@Init` (there is no state yet), right after the
+   state elsewhere. Callers never pass it.
 
-   **What this taught:** a method declares the params record to read them; callers never pass it.
+   </TabItem>
+   </Tabs>
+
+   `fund` returns the state unchanged: the validator's exact value check still requires the treasury's UTxO to grow
+   by exactly `received`. (The `.jsc` creation is `init`; the Java one is `open`.)
+
+   **What this taught:** the params are part of the script; the state holds what changes.
 
 3. **Pay by quorum, and emit an event.**
 
-   ```java
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Treasury.jsc"
+     event Paid { to: Key, amount: Int }
+     event CouncilChanged { members: Int, quorum: Int }
+     event Frozen { frozen: Bool }
+   ```
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Treasury.jsc"
+     // Pays amount to to; needs a quorum of the council.
+     action pay(to: Key, amount: Int) quorum council quorum {
+       require(!frozen, "the treasury is frozen")
+       require(amount > 0 && amount <= params.maxPayout, "amount out of range")
+       require(amount <= balance, "not enough funds")
+       pay(to, amount)
+       emit(Paid { to, amount })
+       return state
+     }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="examples/treasury/src/main/java/org/julclang/state/examples/treasury/Treasury.java"
    public sealed interface Event permits Paid, CouncilChanged, Frozen {}
    public record Paid(byte[] to, BigInteger amount) implements Event {}
    public record CouncilChanged(BigInteger members, BigInteger quorum) implements Event {}
@@ -86,17 +150,41 @@ start Yaci DevKit with `yaci-devkit up --enable-yaci-store`.
    }
    ```
 
-   - `@Quorum(keys = "council", threshold = "quorum")` requires at least `quorum` of the transaction's signers to be
-     in the **current** council.
-   - `Spent` has three components the processor recognises by name: `state`, `payouts` and `events`.
-   - The events travel in the redeemer, and the validator requires them to equal what the method returned. An event
-     read from a valid JOUST transaction is therefore exactly what the contract emitted.
+   In Java the events are a sealed interface, and the result record's `events` component carries them.
 
-   **What this taught:** an M-of-N rule is one annotation; events are part of the checked result.
+   </TabItem>
+   </Tabs>
+
+   - `quorum council quorum` (Java: `@Quorum(keys = "council", threshold = "quorum")`) requires at least `quorum` of
+     the transaction's signers to be in the **current** council.
+   - `emit(Paid { to, amount })` records an event. The events travel in the redeemer, and the validator requires them
+     to equal what the call computed. An event read from a valid JOUST transaction is therefore exactly what the
+     contract emitted.
+
+   **What this taught:** an M-of-N rule is one modifier; events are part of the checked result.
 
 4. **Rotate the council, guarded by an invariant.**
 
-   ```java
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Treasury.jsc"
+     // Replaces the council; needs a quorum of the current one. The new council must keep a reachable quorum.
+     action rotate(newCouncil: List<Key>, newQuorum: Int) quorum council quorum {
+       emit(CouncilChanged { members: newCouncil.length, quorum: newQuorum })
+       return { ...state, council: newCouncil, quorum: newQuorum }
+     }
+   ```
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Treasury.jsc"
+     // A quorum the council can reach.
+     invariant reachable = quorum > 0 && quorum <= council.length
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="examples/treasury/src/main/java/org/julclang/state/examples/treasury/Treasury.java"
    /** Replaces the council; needs a quorum of the current one. The new council must keep a reachable quorum. */
    @Action @Quorum(keys = "council", threshold = "quorum")
    public static Changed rotate(State s, JulcList<byte[]> council, BigInteger quorum) {
@@ -112,16 +200,38 @@ start Yaci DevKit with `yaci-devkit up --enable-yaci-store`.
    }
    ```
 
+   </TabItem>
+   </Tabs>
+
    The quorum check reads the **input** state, so a rotation needs the current council's approval and cannot
-   authorise itself. The `@Invariant` runs on every state the validator accepts as an output (and in the client,
-   first), so no rotation can leave a quorum nobody can reach. Because the contract uses `@Quorum`, the validator
-   also checks that council keys are strictly ascending and 28 bytes each.
+   authorise itself. The invariant runs on every state the validator accepts as an output (and in the client,
+   first), so no rotation can leave a quorum nobody can reach. Because the contract uses a quorum, the validator also
+   checks that council keys are strictly ascending, distinct and 28 bytes each.
 
    **What this taught:** invariants protect the contract from transitions that would lock it.
 
-5. **Freeze through a guardian script.**
+5. **Freeze through the guardian, and close.**
 
-   ```java
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Treasury.jsc"
+     // The guardian freezes or unfreezes the treasury.
+     action freeze(on: Bool) authorized params.guardian {
+       emit(Frozen { frozen: on })
+       return { ...state, frozen: on }
+     }
+
+     // Ends the treasury, paying everything to to; needs a quorum.
+     destroy close(to: Key) quorum council quorum {
+       pay(to, balance)
+     }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="examples/treasury/src/main/java/org/julclang/state/examples/treasury/Treasury.java"
    /** The guardian freezes or unfreezes the treasury. */
    @Action @AuthorizedBy("params.guardian")
    public static Changed freeze(State s, boolean frozen) {
@@ -136,14 +246,25 @@ start Yaci DevKit with `yaci-devkit up --enable-yaci-store`.
    }
    ```
 
-   `@AuthorizedBy("params.guardian")` needs the guardian's approval. On DevKit the guardian is a **script**, a
-   withdraw-zero governor: a transaction that withdraws zero lovelace from the script's reward account makes the
-   ledger run it. The governor's redeemer must list `Approval(policy, target, action)` naming this treasury, this
-   instance and the `freeze` action, so one approval cannot be reused elsewhere:
+   </TabItem>
+   </Tabs>
 
-   ```java title="examples/treasury/src/main/java/org/julclang/state/examples/treasury/Guardian.java"
+   `authorized params.guardian` (Java: `@AuthorizedBy("params.guardian")`) needs the guardian's approval. A key
+   guardian approves by signing. A script guardian is a **governor**, a withdraw-zero script: a transaction that
+   withdraws zero lovelace from the script's reward account makes the ledger run it. The governor's redeemer must list
+   `Approval(policy, target, action)` naming this treasury, this instance and the `freeze` call, so one approval cannot
+   be reused elsewhere. (The `.jsc` argument names are `on`, `newCouncil` and `newQuorum`; the Java ones are `frozen`,
+   `council` and `quorum`.)
+
+   **What this taught:** another key or script can authorise a call, bound to exactly that call.
+
+6. **The governor stays in Java.** A governor is not a state contract but a plain JuLC validator, and a `.jsc` file
+   is either a contract or a library, so `.jsc` cannot express one. The `.jsc` treasury's tests use this Java
+   governor:
+
+   ```java title="examples/dsl/src/main/java/org/julclang/state/examples/dsl/TreasuryGuardian.java"
    @WithdrawValidator
-   public class Guardian {
+   public class TreasuryGuardian {
 
        @Param static byte[] owner;
 
@@ -155,33 +276,94 @@ start Yaci DevKit with `yaci-devkit up --enable-yaci-store`.
    }
    ```
 
-   `Guardian` approves when its owner signs, and refuses any other purpose, so nobody can deregister it. A real
-   governor would decide by votes or another contract's state.
-
-   **What this taught:** another script can authorise an action, bound to exactly that action.
+   It approves when its owner signs, and refuses any other purpose, so nobody can deregister it. A real governor would
+   decide by votes or another contract's state. It is a copy of `examples/treasury`'s `Guardian`. A key works as a
+   guardian too, with no Java at all: the npm run below uses one.
 
 </Steps>
 
 ## Run it
 
-The treasury has no app class; its DevKit test plays the whole flow.
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+In a project from the [Quick start](/start/quick-start/) (no DevKit needed), copy the contract and its ABI manifest
+into `contracts/app/`, as in the [vault tutorial](/tutorials/vault/#run-it):
+
+```sh
+V=$(npx joust version | cut -d' ' -f2)
+B=https://raw.githubusercontent.com/bloxbean/joust/v$V/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
+curl -fsS -o contracts/app/Treasury.jsc $B/Treasury.jsc
+curl -fsS -o contracts/app/Treasury.abi.json $B/Treasury.abi.json
+```
+
+`V` is your project's JOUST version, so the files come from that release's tag and match your toolchain.
+
+Save this test as `test/treasury.test.js`, then run `npx joust test`:
+
+```js title="test/treasury.test.js"
+// Treasury, offline: a council quorum co-signs one transaction; the guardian freezes it; every payment emits an event.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { offline } from '@julclang/joust/test';
+import { Treasury } from '../build/joust/Treasury.js';
+
+const contracts = JSON.parse(readFileSync(new URL('../build/joust/contracts.json', import.meta.url), 'utf8'));
+const ADA = 1_000_000n;
+
+test('a treasury: quorum payments, a guardian freeze, a rotation, close', { timeout: 300_000 }, async () => {
+  const net = await offline({ contracts });
+  // The council's keys must be sorted and distinct (the generated check).
+  const members = [await net.wallet(1000), await net.wallet(1000), await net.wallet(1000)].sort((x, y) => (x.keyHash < y.keyHash ? -1 : 1));
+  const [a, b] = members;
+  const [guardian, bob] = [await net.wallet(100), await net.wallet(10)];
+  const council = members.map((m) => m.keyHash);
+  // The params are fixed at deploy: here the guardian is a key (a governor script works too).
+  const params = { guardian: { $variant: 'PubKeyCredential', hash: guardian.keyHash }, maxPayout: 50n * ADA };
+  const treasury = new Treasury(await net.options('org.julclang.state.examples.dsl.Treasury', a, params));
+  const { instance: t } = await treasury.deploy(a, { council, quorum: 2n }, { lovelace: 60n * ADA });
+
+  await assert.rejects(t.pay(a, { to: bob.keyHash, amount: 10n * ADA }));         // one signature is not a quorum
+  const paid = await t.pay(a, { to: bob.keyHash, amount: 10n * ADA }, { cosigners: [b] });
+  assert.deepEqual(paid.report.events, [{ $variant: 'Paid', to: bob.keyHash, amount: 10n * ADA }]);
+
+  await t.freeze(guardian, { on: true });
+  await assert.rejects(t.pay(a, { to: bob.keyHash, amount: ADA }, { cosigners: [b] }), /the treasury is frozen/);
+  await t.freeze(guardian, { on: false });
+  await t.rotate(a, { newCouncil: council.slice(0, 2), newQuorum: 2n }, { cosigners: [b] });
+  assert.deepEqual((await t.state()).council, council.slice(0, 2));
+  await t.close(b, { to: a.keyHash }, { cosigners: [a] });
+  assert.equal(await t.state(), null);
+  assert.deepEqual(net.ledger.acceptedAttacks(), []);
+});
+```
+
+- `net.options(contract, wallet, params)` applies the params to the script before it publishes it: each set of
+  params is its own deployment.
+- `{ cosigners: [b] }` has a second council wallet sign the same transaction, after it is verified. One signature
+  alone is refused before anything is signed.
+- `paid.report.events` holds the events the call emitted, as the validator checked them.
+- A script guardian is passed as the call's `governor` option instead of a signature; see
+  [Authorisation](/contracts/authorization/).
+
+</TabItem>
+<TabItem label="Gradle">
+
+The Java twin has no app class; its DevKit test plays the whole flow, with the governor script as the guardian.
 
 <Steps>
 
 1. **Read the flow.**
 
-   <Tabs syncKey="lang">
-   <TabItem label="Java">
-
    ```java title="examples/treasury/src/test/java/org/julclang/state/examples/treasury/TreasuryDevnetTest.java"
    Account[] members = {DevKit.fundedAccount(300), DevKit.fundedAccount(300), DevKit.fundedAccount(300)};
-   Arrays.sort(members, Comparator.comparing(a -> HexUtil.encodeHexString(Keys.pkh(a))));   // keys ascending
+   Arrays.sort(members, Comparator.comparing(a -> HexUtil.encodeHexString(Keys.pkh(a))));
    var a = members[0];
    var b = members[1];
    var owner = DevKit.fundedAccount(100);
    var bob = DevKit.fundedAccount(10);
 
-   // The guardian script, with its owner applied, and its stake credential registered once.
    var guardian = JulcScriptLoader.load(Guardian.class, new BytesPlutusData(Keys.pkh(owner)));
    String reward = DevKit.registerScriptStake(guardian, owner);
    var cfg = new Treasury.Config(new Credential.ScriptCredential(new ScriptHash(guardian.getScriptHash())),
@@ -192,48 +374,31 @@ The treasury has no app class; its DevKit test plays the whole flow.
    var t = TreasuryClient.deploy(runtime, cfg, a, council, BigInteger.TWO, ADA.multiply(BigInteger.valueOf(200)));
    assertEquals(TreasuryClient.policyIdFor(cfg), t.instance().contract().policyId(), "the params pin the script");
 
-   // 2 of 3: a calls, b co-signs. The Paid event comes back with the result.
    var paid = t.pay(a, Keys.pkh(bob), ADA.multiply(BigInteger.TEN), b);
-   paid.events(Treasury.Paid.class).get(0).amount();          // 10 ADA
+   assertEquals(new Treasury.Paid(Keys.pkh(bob), ADA.multiply(BigInteger.TEN)).amount(),
+           paid.events(Treasury.Paid.class).get(0).amount(), "the authenticated event");
    assertThrows(RuntimeException.class, () -> t.pay(a, Keys.pkh(bob), ADA), "one signature is not a quorum");
 
-   // The guardian freezes: a zero withdrawal from its script, with an Approvals redeemer for this action (tag 3).
    byte[] policy = HexUtil.decodeHexString(t.instance().contract().policyId());
    byte[] id = HexUtil.decodeHexString(t.instanceId());
    JulcList<Approval> approvals = JulcList.<Approval>empty().prepend(new Approval(policy, id, BigInteger.valueOf(3)));
    var frozen = t.freeze(owner, true, Authorization.script(reward, guardian, new Approvals(approvals), owner));
+   assertTrue(frozen.state().frozen());
    assertThrows(RuntimeException.class, () -> t.pay(a, Keys.pkh(bob), ADA, b), "frozen");
    t.freeze(owner, false, Authorization.script(reward, guardian, new Approvals(approvals), owner));
 
-   // Rotate to a council of two, then close by quorum.
    t.rotate(a, JulcList.<byte[]>empty().prepend(Keys.pkh(b)).prepend(Keys.pkh(a)), BigInteger.TWO, a, b);
    t.close(a, Keys.pkh(a), b);
    ```
 
-   The generated client takes `@Quorum` co-signers as trailing `Account`s, and an `Authorization` for
-   `@AuthorizedBy`. `DevKit.registerScriptStake` is the examples' helper that registers the governor's stake
-   credential.
+   The council's keys are sorted first (the generated check wants them ascending). The guardian is the governor
+   script with its owner applied; `DevKit.registerScriptStake`, the examples' helper, registers its stake credential
+   once. The generated Java client takes quorum co-signers as trailing `Account`s: `b` co-signs the payment. The
+   freeze passes an `Authorization`: a zero withdrawal from the guardian script, with an `Approvals` redeemer naming
+   this treasury, this instance and the `freeze` action (tag 3).
 
-   </TabItem>
-   <TabItem label="JavaScript">
-
-   ```js
-   // The same calls with the generated JavaScript client and CIP-30 wallets.
-   const treasury = new Treasury({ service, chain, deployment });     // deployment: one applied Config
-   const { instance } = await treasury.deploy(walletA, { council, quorum: 2n }, { lovelace: 200_000_000n });
-
-   const paid = await instance.pay(walletA, { to: bobKeyHash, amount: 10_000_000n }, { cosigners: [walletB] });
-   paid.report.events;   // [{ $variant: 'Paid', to: bobKeyHash, amount: 10000000n }]
-
-   await instance.freeze(walletA, { frozen: true }, { governor: { governor, signers: [ownerWallet] } });
-   ```
-
-   Each co-signer's wallet signs the same transaction, after the page has verified it.
-
-   </TabItem>
-   </Tabs>
-
-2. **Run the tests.**
+2. **Run the tests.** From a clone of the JOUST repository, with JDK 25 (and Yaci DevKit,
+   `yaci-devkit up --enable-yaci-store`, for the DevKit test):
 
    ```sh
    ./gradlew :examples:treasury:test
@@ -260,22 +425,38 @@ The treasury has no app class; its DevKit test plays the whole flow.
 
 </Steps>
 
+</TabItem>
+</Tabs>
+
+## With the Aiken backend
+
+{/* unreleased: the Aiken backend */}
+<Aside type="note" title="In the next release">
+The Aiken backend is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet.
+</Aside>
+
+`Treasury.jsc` also builds with the [Aiken backend](/languages/aiken-backend/) in Gradle (`joust { onchain = 'aiken' }`).
+A governor such as `TreasuryGuardian` is Java, so it always builds with JuLC, whichever backend the treasury uses. {/* known-issue: aiken-wasm-params */} On
+`main`, the npm toolchain's Aiken build stops on this contract with an internal error (`JSC0005`): build it with
+Gradle for Aiken until that is fixed.
+
 ## What you built
 
 A treasury where:
 
 - spending needs a quorum of the council, checked against the council **before** the call;
 - the council can change, but never into one that cannot reach its quorum;
-- an independent script can freeze it, with an approval bound to one instance and one action;
+- an independent key or script can freeze it, with an approval bound to one instance and one call;
 - the guardian and the payout cap are fixed by the script hash;
 - every payment and council change is recorded as an event the validator checked.
 
-About 70 lines of contract code; every one of those guarantees is generated.
+About 35 lines of `.jsc`; every one of those guarantees is generated.
 
 ## Next steps
 
 <CardGrid>
-<LinkCard title="Authorization" href="/contracts/authorization/" description="@Quorum and @AuthorizedBy in depth." />
+<LinkCard title="Authorisation" href="/contracts/authorization/" description="Quorums, authorized calls and governors in depth." />
 <LinkCard title="Params, invariants and events" href="/contracts/params-invariants-events/" description="Pinning, invariants, event provenance." />
 <LinkCard title="Staked vault and governance" href="/tutorials/staked-vault/" description="A council that stakes and votes." />
 <LinkCard title="Security model" href="/contracts/security-model/" description="What the validator enforces." />

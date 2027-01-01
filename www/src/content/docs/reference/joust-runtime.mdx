@@ -3,16 +3,14 @@ title: "@julclang/joust-runtime"
 description: API reference of @julclang/joust-runtime - joustRuntime and its options, engineService, the page worker and engineWorker, mirrors, snapshots and DevKit helpers.
 ---
 
-import { Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
-
-<Aside type="caution" title="Experimental">
-The npm path runs JOUST's toolchain and runtime as WebAssembly built with GraalVM Web Image, which is itself experimental. Java with Gradle and cardano-client-lib is the supported, first-class path: see [Quick start: Java](/start/quick-start-java/).
-</Aside>
+import { LinkCard, CardGrid } from '@astrojs/starlight/components';
 
 `@julclang/joust-runtime` calls JOUST contracts from JavaScript with no JVM. It holds the **runtime engine**: JOUST's
 off-chain runtime compiled to Wasm (a GraalVM Web Image), a pure function of a call request and a snapshot of the
 chain, with no I/O and no keys. The JavaScript layer fetches what the engine asks for from a chain provider, keeps
-MerkleMap mirrors, and hands the result to `@julclang/state-client`, which verifies it before a wallet signs. Source:
+MerkleMap mirrors, and hands the result to `@julclang/state-client`, which verifies it before a wallet signs. It runs
+contracts built with either [on-chain backend](/languages/aiken-backend/), JuLC or Aiken: the backend changes the
+validator script, not the calls, the client or the transactions. Source:
 [`js/joust-runtime/src`](https://github.com/bloxbean/joust/tree/main/js/joust-runtime/src).
 
 It needs Node 22 or newer; on Node 22 the package enables Wasm exception references itself
@@ -24,6 +22,7 @@ It needs Node 22 or newer; on Node 22 the package enables Wasm exception referen
 | `@julclang/joust-runtime/worker` | imported in a module worker, serves the runtime there |
 | `@julclang/joust-runtime/page` | `engineWorker`: a prepare service backed by that worker (no dependencies) |
 | `@julclang/joust-runtime/load` | `loadImage(jsFile)`: loads a JOUST engine image in Node |
+| `@julclang/joust-runtime/host` | `engineService`, for the dev host's worker (`joust-host`); under the `joust-host` condition it loads the engine from bytes that passed the host's fingerprint check. Internal: use the main entry point |
 
 In a browser build, two internal modules switch to their browser twins through `package.json` `imports` with the
 `browser` condition: `#engine` (fetches and evaluates the engine with SRI) and `#file-map-store` (throws: no file
@@ -53,7 +52,7 @@ const rt = joustRuntime({ chainUrl, contracts, clock, networkId: 0, deployments,
 | `mapStore` | | instead of mirrors: the earlier node store (`memoryMapStore`, `fileMapStore`) |
 | `engine` | this package's `engine/` | where the engine is: `{ dir }` in Node, `{ url, integrity }` in a browser |
 | `prefetch` | on | `false` turns off fetching the up-front needs (tip, parameters, wallet, reference scripts, the target UTxO) before the first engine run |
-| `record` | | `(fixture) => void`: each prepared call as a replayable fixture (ADR-0015 I3) |
+| `record` | | `(fixture) => void`: each prepared call as a replayable fixture (request, snapshot, map proofs, clock) |
 | `CSL` | | ignored (earlier versions read transactions with it) |
 
 Contracts built by an incompatible toolchain are refused when the runtime is made: a description version other than
@@ -154,7 +153,10 @@ See [Pages](/apps/pages/).
 ### `loadEngine(o)`
 
 `loadEngine({ dir })` in Node, `loadEngine({ url, integrity })` in a browser: the engine's API, loaded once per process
-or worker. `joustRuntime` calls it; you rarely need it.
+or worker. `joustRuntime` calls it; you rarely need it. `engineFilesOf(engine)` gives, in Node, the SHA-256 (hex, by
+file name) of the files a loaded engine was loaded from, or `null` if `loadEngine` did not load it or its files changed
+while loading: compare with these, never with the files on disk now, when you need the engine to be particular bytes.
+In a browser it returns `null`.
 
 ## MerkleMap mirrors
 

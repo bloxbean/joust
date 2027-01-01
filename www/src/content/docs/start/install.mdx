@@ -1,13 +1,13 @@
 ---
 title: Install JOUST
-description: Install the joust command, pick your path (Java or .jsc with Gradle, or JavaScript with npm), set up Yaci DevKit, and check which JOUST version you have.
+description: What to install for your path - Node 22 for .jsc and npm, Yaci DevKit for on-chain steps, the pinned Aiken compiler for the Aiken backend, the native joust and a JDK for Gradle.
 ---
 
 import { Aside, LinkCard, CardGrid, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
 
-Everything starts from one command, `joust`. It creates a project for the path you choose, and inside a project it
-runs that project's build. This page installs it, with the few tools your path needs, and shows how to check which
-JOUST version you are on.
+To write a contract in `.jsc` and call it from Node or a page you need **Node.js 22 or newer**, and nothing else: no
+JDK, no Gradle, no GraalVM. Everything else on this page is for a later step or another path: Yaci DevKit for running
+on a local chain, the Aiken compiler for the Aiken backend, and the native `joust` with a JDK for Gradle projects.
 
 <Aside type="caution" title="Experimental, pre-release">
 
@@ -20,85 +20,34 @@ you see.
 
 ## Pick your path
 
-| You want to | Contract in | App in | You need | Status |
-|---|---|---|---|---|
-| Build a Cardano app on the JVM | Java | Java, on cardano-client-lib | JDK 25 (Gradle comes with the project); Node.js for DevKit and the playground | Supported |
-| Try JOUST's compact contract syntax | [`.jsc`](/languages/jsc/) | Java | JDK 25 | Language preview |
-| Build a Node script or a browser dApp | `.jsc` or Java | JavaScript or TypeScript | Node 22 or newer (no JDK) | Experimental |
+| You want to | Contract in | App in | You need |
+|---|---|---|---|
+| Write a contract and call it from Node or a browser page | [`.jsc`](/languages/jsc/) (or Java) | JavaScript or TypeScript | Node 22 or newer |
+| The same, with the validator generated in Aiken | `.jsc` | JavaScript or TypeScript | Node 22 or newer, and the pinned Aiken compiler (npm installs it) |
+| Build a Cardano app on the JVM | Java or `.jsc` | Java, on cardano-client-lib | JDK 25 and the native `joust` (Gradle comes with the project) |
 
-You can change your mind later: a contract compiles to the same validator and the same description from either side.
+Every path gets the same contract model, the same validator checks and the same description. You can change your mind
+later: a contract compiles to the same validator from npm and from Gradle.
 
 ## Install
 
 <Steps>
 
-1. **Install `joust`.**
-
-   <Tabs>
-   <TabItem label="Homebrew">
+1. **Install Node.js 22 or newer** (npm comes with it), from [nodejs.org](https://nodejs.org) or your package manager.
+   Check it:
 
    ```sh
-   brew install bloxbean/tap/joust
+   node --version         # v22 or newer
    ```
 
-   For Apple silicon Macs and Linux (x86_64, arm64). There is no native `joust` for Intel Macs or Windows. There, a
-   Java project needs its build written by hand ([Gradle builds](/apps/gradle-builds/#the-build-files-by-hand)), and a
-   JavaScript project uses the npm path.
+   That is all the [Quick start](/start/quick-start/) needs to create a project, build it and test it offline:
+   `npm create joust@latest my-app` fetches JOUST's packages from npmjs.org into the project, and the project's own
+   `@julclang/joust` gives you `npx joust` and the `npm run` scripts. You check the JOUST version inside the project
+   after `npm install` (`npx joust version`). Outside a project, `npx joust` would fetch an unrelated package.
 
-   </TabItem>
-   <TabItem label="Release archive">
-
-   Download `joust-<version>-<platform>.zip` and `joust-<version>-SHA256SUMS.txt` for your platform (`<platform>` is
-   `macos-aarch64`, `linux-x86_64` or `linux-arm64`) from the newest release on the
-   [releases page](https://github.com/bloxbean/joust/releases). Check it, unpack it and put `joust` on your `PATH`:
-
-   ```sh
-   shasum -a 256 -c joust-<version>-SHA256SUMS.txt --ignore-missing
-   gh attestation verify joust-<version>-<platform>.zip -R bloxbean/joust   # optional; needs the GitHub CLI
-   unzip joust-<version>-<platform>.zip
-   sudo mv joust /usr/local/bin/              # or any directory on your PATH
-   ```
-
-   On macOS, also clear the quarantine flag, since the binary is not notarised: `xattr -d com.apple.quarantine joust`.
-
-   </TabItem>
-   <TabItem label="npm only (experimental)">
-
-   On the npm path you do not need the native `joust`: `npm create joust@latest` creates a project, and the project's
-   own `@julclang/joust` gives you `npx joust` and the `npm run` scripts. See
-   [Quick start: JavaScript & TypeScript](/start/quick-start-npm/).
-
-   Do not also install `@julclang/joust` globally next to the native `joust`: both install a command named `joust`, and
-   the second would replace the first. Keep the native one global and `@julclang/joust` per project.
-
-   </TabItem>
-   </Tabs>
-
-   The native `joust` is a single binary: it needs neither a JDK nor Node to run.
-
-2. **Check it.**
-
-   ```sh
-   joust version          # joust <version> (native)
-   ```
-
-   On the npm path you check the version later, inside your project after `npm install`, with `npx joust version`
-   ([Quick start: JavaScript](/start/quick-start-npm/)). Outside a project, `npx joust` would fetch an unrelated package.
-
-   Compare `<version>` with the newest release on the [releases page](https://github.com/bloxbean/joust/releases).
-   `joust new` writes the version of the `joust` that runs it into the project, so upgrade before you create a
-   project (`brew upgrade joust`, or a newer archive).
-
-3. **Install what your path needs.**
-
-   - **Gradle (Java or `.jsc`):** JDK 25. You do not need Gradle: `joust new` writes the Gradle wrapper (`./gradlew`)
-     into the project.
-   - **npm (JavaScript, experimental):** Node 22 or newer. The playground (`joust playground`) needs Node 22 too, on
-     both paths.
-
-4. **Install and start a local Cardano network.** The quick starts run on
-   [Yaci DevKit](https://github.com/bloxbean/yaci-devkit), a private Cardano network on your machine: its faucet hands
-   out test ADA, so nothing costs real money. Install it once (it needs Node.js; DevKit's README also has Docker and zip
+2. **Install Yaci DevKit, for the steps that run on a chain.** Building, the offline tests and the playground work
+   without it. [Yaci DevKit](https://github.com/bloxbean/yaci-devkit) is a private Cardano network on your machine:
+   its faucet hands out test ADA, so nothing costs real money. Install it once (DevKit's README also has Docker and zip
    distributions, which start differently):
 
    ```sh
@@ -112,11 +61,80 @@ You can change your mind later: a contract compiles to the same validator and th
    yaci-devkit up --enable-yaci-store
    ```
 
-   You only need DevKit for the steps that run on a chain: building, the tests and the playground work without it.
-
    Yaci Store then answers on `http://localhost:8080` (a Blockfrost-compatible API), the DevKit admin API on
    `http://localhost:10000` (slot clock, faucet), and the Yaci Viewer explorer on `http://localhost:5173`. See
    [Networks and chain providers](/apps/networks-and-providers/).
+
+3. **For the Aiken backend only: the pinned Aiken compiler.**
+
+   {/* unreleased: the Aiken backend */}
+   <Aside type="note" title="In the next release">
+   The Aiken backend is on `main` and comes with the next JOUST release; the newest
+   [release](https://github.com/bloxbean/joust/releases) does not have it yet.
+   </Aside>
+
+   The Aiken backend runs the [Aiken](https://aiken-lang.org) compiler at exactly the version JOUST pins, v1.1.23 (a
+   build such as `aiken v1.1.23+…` is accepted; any other version is refused with `JSC1401`). In an npm project you
+   need do nothing: `npm create joust@latest my-app -- --onchain aiken` adds the compiler, `@aiken-lang/aiken`, as a
+   dev dependency, and `npm install` fetches its binary (do not install with `--ignore-scripts`). Otherwise, install
+   it with aikup and put it on your `PATH`:
+
+   ```sh
+   aikup install v1.1.23
+   aiken --version        # aiken v1.1.23+…
+   ```
+
+   [For Aiken developers](/start/for-aiken-developers/) walks through a project.
+
+4. **For Gradle projects only: the native `joust` and JDK 25.** The native `joust` creates Gradle projects
+   (`joust new`) and runs their build. It is a single binary that needs neither a JDK nor Node to run, and it exists for
+   Apple silicon Macs and Linux (x86_64, arm64); there is none for Intel Macs or Windows, where a Gradle build is
+   written by hand ([Gradle builds](/apps/gradle-builds/#the-build-files-by-hand)). It is optional on the npm path,
+   where it only hands over to `npm create joust` (`joust new my-app -t node`).
+
+   <Tabs>
+   <TabItem label="Homebrew">
+
+   ```sh
+   brew install bloxbean/tap/joust
+   ```
+
+   </TabItem>
+   <TabItem label="Release archive">
+
+   Download `joust-<version>-<platform>.zip` and `joust-<version>-SHA256SUMS.txt` from the newest release on the
+   [releases page](https://github.com/bloxbean/joust/releases); `<platform>` is `macos-aarch64`, `linux-x86_64` or
+   `linux-arm64`. Check the archive, unpack it (it unpacks into a folder, `joust-<version>-<platform>/`) and put the
+   `joust` inside on your `PATH`:
+
+   ```sh
+   shasum -a 256 -c joust-<version>-SHA256SUMS.txt --ignore-missing
+   gh attestation verify joust-<version>-<platform>.zip -R bloxbean/joust   # optional; needs the GitHub CLI
+   unzip joust-<version>-<platform>.zip
+   sudo mv joust-<version>-<platform>/joust /usr/local/bin/              # or any directory on your PATH
+   ```
+
+   The binary is not notarised: on macOS, if you downloaded the archive with a browser, clear its quarantine flag with
+   `xattr -d com.apple.quarantine /usr/local/bin/joust` (a download with `gh` or `curl` has none).
+
+   </TabItem>
+   </Tabs>
+
+   Check it, and compare `<version>` with the newest release on the
+   [releases page](https://github.com/bloxbean/joust/releases):
+
+   ```sh
+   joust version          # joust <version> (native)
+   ```
+
+   `joust new` writes the version of the `joust` that runs it into the project, so upgrade before you create a project
+   (`brew upgrade joust`, or a newer archive).
+
+   A Gradle project also needs **JDK 25**. You do not need Gradle itself: `joust new` writes the Gradle wrapper
+   (`./gradlew`) into the project. The playground needs Node 22 on this path too. See [JOUST for Java](/java/).
+
+   Do not also install `@julclang/joust` globally next to the native `joust`: both install a command named `joust`, and
+   the second would replace the first. Keep the native one global and `@julclang/joust` per project.
 
 </Steps>
 
@@ -125,8 +143,22 @@ You can change your mind later: a contract compiles to the same validator and th
 A project pins its JOUST version in one place. Upgrading JOUST means changing that version, after checking the
 [releases page](https://github.com/bloxbean/joust/releases) for the newest one.
 
-<Tabs syncKey="lang">
-<TabItem label="Java">
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+```json title="package.json (dependencies)"
+"@julclang/joust": "<version>",
+"@julclang/joust-runtime": "<version>",
+"@julclang/state-client": "<version>"
+```
+
+Keep all three at the same version. From the next release, match the optional `@julclang/joust-aiken`
+and `@julclang/joust-proof` packages to that version too. Only [source verification](/apps/verification/)
+needs JDK 25 and Z3 in an npm project.
+`npx joust version` prints the one the project uses, and `npm view @julclang/joust version` the newest on npm.
+
+</TabItem>
+<TabItem label="Gradle">
 
 ```groovy title="build.gradle"
 plugins {
@@ -135,26 +167,9 @@ plugins {
 }
 ```
 
-The Gradle plugin brings every other version (JuLC, cardano-client-lib) from the JOUST release it belongs to, so
-they always match. See [Gradle builds](/apps/gradle-builds/).
-
-</TabItem>
-<TabItem label=".jsc">
-
-The same `build.gradle` line as for Java: a `.jsc` project on Gradle is a Java project with its contract in
-`src/main/jsc/`.
-
-</TabItem>
-<TabItem label="JavaScript">
-
-```json title="package.json (dependencies)"
-"@julclang/joust": "<version>",
-"@julclang/joust-runtime": "<version>",
-"@julclang/state-client": "<version>"
-```
-
-All three are released together, at the same version. `npx joust version` prints the one the project uses, and
-`npm view @julclang/joust version` the newest on npm.
+The same line for a Java or a `.jsc` contract (a `.jsc` contract in a Gradle project sits in `src/main/jsc/`). The
+plugin brings every other version (JuLC, cardano-client-lib) from the JOUST release it belongs to, so they always
+match. See [Gradle builds](/apps/gradle-builds/).
 
 </TabItem>
 </Tabs>
@@ -162,6 +177,7 @@ All three are released together, at the same version. `npx joust version` prints
 ## Next steps
 
 <CardGrid>
-  <LinkCard title="Quick start: Java & Gradle" href="/start/quick-start-java/" description="joust new, build, test and run a counter on DevKit (Java or .jsc)." />
-  <LinkCard title="Quick start: JavaScript & TypeScript" href="/start/quick-start-npm/" description="(Experimental) The same counter from Node and a browser page, with npm only." />
+  <LinkCard title="Quick start" href="/start/quick-start/" description="A .jsc contract with npm: create, test offline, then run it on DevKit and in a page." />
+  <LinkCard title="For Aiken developers" href="/start/for-aiken-developers/" description="The same project with its validator generated in Aiken." />
+  <LinkCard title="Quick start: Java & Gradle" href="/start/quick-start-java/" description="joust new, then build, test and run a counter on DevKit with Gradle." />
 </CardGrid>

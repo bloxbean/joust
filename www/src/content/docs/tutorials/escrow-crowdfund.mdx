@@ -5,21 +5,27 @@ description: Two contracts with several parties - an escrow with two ways to end
 
 import { Tabs, TabItem, Aside, Steps, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
-Two contracts from the examples, each adding something the [vault](/tutorials/vault/) did not have:
+Two contracts, each adding something the [vault](/tutorials/vault/) did not have:
 
-- [`examples/escrow`](https://github.com/bloxbean/joust/tree/main/examples/escrow): three parties, **two ways to
-  end** (two `@Destroy` methods), and a rule that mixes identity and time.
-- [`examples/crowdfund`](https://github.com/bloxbean/joust/tree/main/examples/crowdfund): many backers in a
-  **`JulcMap` in the state**, kept in canonical order with `SortedMaps`, refunds paid to the caller, and a capacity
-  bounded by `maxDatumBytes`.
+- **Escrow** ([`Escrow.jsc`](https://github.com/bloxbean/joust/blob/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Escrow.jsc);
+  Java twin [`examples/escrow`](https://github.com/bloxbean/joust/tree/main/examples/escrow)): three parties,
+  **two ways to end** (two `destroy` calls), and a rule that mixes identity and time.
+- **Crowdfund** ([`Crowdfund.jsc`](https://github.com/bloxbean/joust/blob/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Crowdfund.jsc);
+  Java twin [`examples/crowdfund`](https://github.com/bloxbean/joust/tree/main/examples/crowdfund)): many backers in
+  a **map in the state**, kept in canonical order, refunds paid to the caller, and a capacity bounded by
+  `maxDatumBytes`.
 
 <Aside type="caution" title="Experimental, pre-release">
 
-JOUST is experimental and pre-release (not for production). The Java path needs JDK 25; JOUST's releases are in the
-BloxBean release repository (see the [Java quick start](/start/quick-start-java/)). Start Yaci DevKit
-with `yaci-devkit up --enable-yaci-store` before the run steps.
+JOUST is experimental and pre-release: use it on DevKit and testnets, never to hold value. `.jsc` is a preview: the
+same file may compile to a different script hash in a later JOUST, and an independent security review of how `.jsc`
+compiles to the validator is pending.
 
 </Aside>
+
+You need a project from the [Quick start](/start/quick-start/) for the npm runs (Node 22 or newer, no DevKit), or a
+clone of the JOUST repository with JDK 25 and Yaci DevKit (`yaci-devkit up --enable-yaci-store`) for the Gradle runs,
+as in the [vault tutorial](/tutorials/vault/#before-you-start).
 
 ## Part 1: escrow
 
@@ -30,6 +36,24 @@ ends and everything it holds goes to the winner.
 <Steps>
 
 1. **The state and the opening.** The buyer deploys and funds the escrow in one step:
+
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Escrow.jsc"
+   contract Escrow(maxDatumBytes = 192) {
+     state { buyer: Key, seller: Key, arbiter: Key, amount: Int, deadline: Int }
+
+     // The buyer deposits the price.
+     init(seller: Key, arbiter: Key, deadline: Int) payable {
+       require(received > 0, "the escrow must be funded")
+       require(before(deadline), "deadline must be in the future")
+       return { buyer: caller, seller, arbiter, amount: received, deadline }
+     }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
 
    ```java title="examples/escrow/src/main/java/org/julclang/state/examples/escrow/Escrow.java"
    @StateContract(maxDatumBytes = 192)
@@ -47,13 +71,31 @@ ends and everything it holds goes to the winner.
        }
    ```
 
-   `seller` and `arbiter` are arguments, payment key hashes. The buyer is whoever signs the deploy.
+   </TabItem>
+   </Tabs>
 
-   **What this taught:** a payable `@Init` creates and funds an instance in one transaction.
+   `seller` and `arbiter` are arguments, payment key hashes. The buyer is whoever signs the deploy. (The `.jsc`
+   creation is `init`; the Java one is `open`.)
 
-2. **Release: two `@Destroy` methods.** A contract may have several ways to end. `release` pays the seller:
+   **What this taught:** a payable `init` creates and funds an instance in one transaction.
 
-   ```java
+2. **Release: two ways to end.** A contract may have several `destroy` calls. `release` pays the seller:
+
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Escrow.jsc"
+     // Buyer or arbiter: the seller delivered, pay them.
+     destroy release() open {
+       require(caller == buyer || caller == arbiter, "only the buyer or the arbiter can release")
+       pay(seller, balance)
+     }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="examples/escrow/src/main/java/org/julclang/state/examples/escrow/Escrow.java"
    /** Buyer or arbiter: the seller delivered, pay them. */
    @Destroy
    public static JulcList<Payout> release(State s, Ctx ctx) {
@@ -63,14 +105,34 @@ ends and everything it holds goes to the winner.
    }
    ```
 
-   "Buyer or arbiter" is a choice between two keys, so it is written in the body with `ctx.caller()` (verified by a
-   signature) and `ByteStringLib.equals` (never `==` on `byte[]`).
+   In Java, compare `byte[]` with `ByteStringLib.equals`, never `==`: on the JVM `==` compares references.
 
-   **What this taught:** use `Ctx` and `Require` for authorisation an annotation cannot express.
+   </TabItem>
+   </Tabs>
+
+   "Buyer or arbiter" is a choice between two keys, so it is written in the body, with `caller` (checked by a
+   signature). In `.jsc`, `caller == buyer` compares the bytes by value. A call that can pay out must say who may call
+   it; `open` says anyone may, so the body's `require` is its only guard.
+
+   **What this taught:** use `caller` and `require` for authorisation that `only` cannot express.
 
 3. **Refund: identity or time.**
 
-   ```java
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Escrow.jsc"
+     // Seller or arbiter at any time, anyone after the deadline: give the buyer their money back.
+     destroy refund() open {
+       require(caller == seller || caller == arbiter || after(deadline), "only the seller or the arbiter can refund before the deadline")
+       pay(buyer, balance)
+     }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="examples/escrow/src/main/java/org/julclang/state/examples/escrow/Escrow.java"
    /** Seller or arbiter at any time, anyone after the deadline: give the buyer their money back. */
    @Destroy
    public static JulcList<Payout> refund(State s, Ctx ctx) {
@@ -80,58 +142,106 @@ ends and everything it holds goes to the winner.
    }
    ```
 
-   `Clock.after(ctx, t)` holds only if the whole transaction happens at or after `t`. After the deadline the buyer,
-   or anyone, can get the money back, so funds can never be stuck if the seller and arbiter disappear.
+   </TabItem>
+   </Tabs>
 
-   **What this taught:** `Clock` composes with other conditions; give every contract a way out.
+   `after(deadline)` (Java: `Clock.after(ctx, deadline)`) holds only if the whole transaction happens at or after the
+   deadline. After it the buyer, or anyone, can get the money back, so funds can never be stuck if the seller and
+   arbiter disappear. `.jsc` allows `after` and `before` only at the top of a `require`, alone or under `&&` or `||`,
+   as here: see [Time](/contracts/time/).
 
-   <Aside type="note">
-
-   `.jsc` allows `after(t)` and `before(t)` at the top of a `require`, alone or under `&&` or `||`, so this refund
-   fits in `.jsc` too (`caller == seller` compares bytes by value):
-
-   ```jsc
-   destroy refund() open {
-     require(caller == seller || caller == arbiter || after(deadline), "only the seller or the arbiter can refund before the deadline")
-     pay(buyer, balance)
-   }
-   ```
-
-   `open` says anyone may call a method that pays out; the body's `require` is then its only guard.
-
-   </Aside>
-
-4. **Run it.**
-
-   ```sh
-   ./gradlew :examples:escrow:run
-   ```
-
-   ```java title="examples/escrow/src/main/java/org/julclang/state/examples/escrow/EscrowApp.java"
-   var deal = EscrowClient.deploy(runtime, buyer, Keys.pkh(seller), Keys.pkh(arbiter), deadline, price);
-   System.out.println("escrow " + deal.instanceId() + " holds " + deal.lovelace() + " lovelace");
-
-   try {
-       deal.release(seller);   // the seller can't pay themselves
-   } catch (RequireException e) {
-       System.out.println("seller release rejected off-chain: " + e.getMessage());
-   }
-   var r = deal.release(buyer);
-   System.out.println("buyer released: seller received " + r.payouts().get(0).lovelace() + " lovelace in " + r.txHash());
-   ```
-
-   The output (ids and hashes differ):
-
-   ```text
-   escrow 8f2d…41c7 holds 27400000 lovelace
-   seller release rejected off-chain: only the buyer or the arbiter can release
-   buyer released: seller received 27400000 lovelace in 3b9e…d012
-   ```
-
-   The escrow holds the 25 ADA price plus its 2.4 ADA deposit, and the release pays all of it to the seller: a
-   destroy must allocate everything.
+   **What this taught:** time conditions compose with other conditions; give every contract a way out.
 
 </Steps>
+
+### Run the escrow
+
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+Copy `Escrow.jsc` and `Escrow.abi.json` into `contracts/app/`, as in the [vault tutorial](/tutorials/vault/#run-it):
+
+```sh
+V=$(npx joust version | cut -d' ' -f2)
+B=https://raw.githubusercontent.com/bloxbean/joust/v$V/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
+curl -fsS -o contracts/app/Escrow.jsc $B/Escrow.jsc
+curl -fsS -o contracts/app/Escrow.abi.json $B/Escrow.abi.json
+```
+
+`V` is your project's JOUST version, so the files come from that release's tag and match your toolchain.
+
+Save this test as `test/escrow.test.js`, then run `npx joust test`:
+
+```js title="test/escrow.test.js"
+// Escrow, offline: released by the buyer; refunded by anyone once the deadline has passed.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { offline } from '@julclang/joust/test';
+import { Escrow } from '../build/joust/Escrow.js';
+
+const contracts = JSON.parse(readFileSync(new URL('../build/joust/contracts.json', import.meta.url), 'utf8'));
+const ADA = 1_000_000n;
+
+test('an escrow: release by the buyer, refund by anyone after the deadline', { timeout: 300_000 }, async () => {
+  const net = await offline({ contracts });
+  const { clock } = net.ledger;
+  const now = () => clock.zeroTimeMs + net.ledger.slot * clock.slotLengthMs;   // the ledger's time
+  const [buyer, seller, arbiter, stranger] = [await net.wallet(100), await net.wallet(10), await net.wallet(10), await net.wallet(10)];
+  const escrow = new Escrow(await net.options('org.julclang.state.examples.dsl.Escrow', buyer));
+  const parties = { seller: seller.keyHash, arbiter: arbiter.keyHash };
+
+  const { instance: deal } = await escrow.deploy(buyer, { ...parties, deadline: BigInt(now() + 3_600_000) }, { lovelace: 25n * ADA });
+  await assert.rejects(deal.release(seller), /only the buyer or the arbiter can release/);
+  await deal.release(buyer);
+  assert.equal(await deal.state(), null);
+
+  const { instance: deal2 } = await escrow.deploy(buyer, { ...parties, deadline: BigInt(now() + 120_000) }, { lovelace: 25n * ADA });
+  await assert.rejects(deal2.refund(stranger), /only the seller or the arbiter can refund before the deadline/);
+  net.ledger.advance(180_000);                                                      // the deadline passes
+  await deal2.refund(stranger);
+  assert.equal(await deal2.state(), null);
+  assert.deepEqual(net.ledger.acceptedAttacks(), []);
+});
+```
+
+A wallet's `keyHash` is its payment key hash, which is what a `Key` argument takes. The seller's release is refused
+with the contract's own message before anything is signed; the stranger's refund is refused until the deadline has
+passed, then accepted.
+
+</TabItem>
+<TabItem label="Gradle">
+
+```sh
+./gradlew :examples:escrow:run
+```
+
+```java title="examples/escrow/src/main/java/org/julclang/state/examples/escrow/EscrowApp.java"
+var deal = EscrowClient.deploy(runtime, buyer, Keys.pkh(seller), Keys.pkh(arbiter), deadline, price);
+System.out.println("escrow " + deal.instanceId() + " holds " + deal.lovelace() + " lovelace");
+
+try {
+    deal.release(seller);   // the seller can't pay themselves
+} catch (RequireException e) {
+    System.out.println("seller release rejected off-chain: " + e.getMessage());
+}
+var r = deal.release(buyer);
+System.out.println("buyer released: seller received " + r.payouts().get(0).lovelace() + " lovelace in " + r.txHash());
+```
+
+The output (ids and hashes differ):
+
+```text
+escrow 8f2d…41c7 holds 27400000 lovelace
+seller release rejected off-chain: only the buyer or the arbiter can release
+buyer released: seller received 27400000 lovelace in 3b9e…d012
+```
+
+The escrow holds the 25 ADA price plus its 2.4 ADA deposit, and the release pays all of it to the seller: a destroy
+must allocate everything.
+
+</TabItem>
+</Tabs>
 
 ## Part 2: crowdfund
 
@@ -141,6 +251,24 @@ backer takes their contribution back, and the creator closes the empty campaign.
 <Steps>
 
 1. **A map in the state.**
+
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Crowdfund.jsc"
+   contract Crowdfund(maxDatumBytes = 1024) {
+     state { creator: Key, goal: Int, deadline: Int, minContribution: Int, raised: Int, backers: Map<Key, Int> }
+
+     init(goal: Int, deadline: Int, minContribution: Int) {
+       require(goal > 0, "goal must be positive")
+       require(minContribution >= 2 ada, "minimum contribution is at least 2 ADA")
+       require(before(deadline), "deadline must be in the future")
+       return { creator: caller, goal, deadline, minContribution, raised: 0, backers: Map.empty() }
+     }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
 
    ```java title="examples/crowdfund/src/main/java/org/julclang/state/examples/crowdfund/Crowdfund.java"
    @StateContract(maxDatumBytes = 1024)
@@ -161,14 +289,33 @@ backer takes their contribution back, and the creator closes the empty campaign.
        }
    ```
 
+   </TabItem>
+   </Tabs>
+
    `backers` maps each backer's key hash to what they put in. The whole map lives in the datum, so its size is
-   bounded by `maxDatumBytes = 1024` (which sets a 6 ADA deposit).
+   bounded by `maxDatumBytes = 1024` (which sets a 6 ADA deposit). `2 ada` is 2,000,000 lovelace. (The Java creation
+   is `launch`; the `.jsc` one is `init`.)
 
    **What this taught:** collections can live in the state, and their size has a price.
 
 2. **Contribute, keeping the map canonical.**
 
-   ```java
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Crowdfund.jsc"
+     action contribute() payable {
+       require(before(deadline), "the campaign has ended")
+       require(received >= minContribution, "below the minimum contribution")
+       const prior = backers.get(caller) ?? 0
+       return { ...state, raised: raised + received, backers: backers.set(caller, prior + received) }
+     }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="examples/crowdfund/src/main/java/org/julclang/state/examples/crowdfund/Crowdfund.java"
    @Action
    @Payable
    public static State contribute(State s, Ctx ctx) {
@@ -180,18 +327,41 @@ backer takes their contribution back, and the creator closes the empty campaign.
    }
    ```
 
-   Why `SortedMaps` and not `JulcMap.insert`? `insert` prepends, so the map's order depends on who contributed when.
-   But cardano-client-lib writes inline datums in canonical CBOR, which sorts map keys. A map out of canonical order
-   would be written differently from the state the validator recomputes, and the call would fail on chain. (It did, on
-   DevKit, whenever backers arrived out of key order; that is how JOUST found the problem.) `SortedMaps.put` keeps the
-   keys in canonical order on the JVM and on chain alike, and the runtime refuses a non-canonical state before it
-   submits anything.
+   In Java, why `SortedMaps` and not `JulcMap.insert`? `insert` prepends, so the map's order would depend on who
+   contributed when. A map out of canonical order would be written differently from the state the validator
+   recomputes, and the call would fail on chain. (It did, on DevKit, whenever backers arrived out of key order; that is
+   how JOUST found the problem.) `SortedMaps.put` keeps the keys in canonical order on the JVM and on chain alike.
 
-   **What this taught:** state maps must be canonical; `SortedMaps` does it for `byte[]`-keyed amounts.
+   </TabItem>
+   </Tabs>
+
+   Inline datums are written as canonical CBOR, which sorts map keys, so a state map must always be in canonical
+   order. A `.jsc` `Map` is: `set` keeps the keys sorted, and `get(k) ?? 0` gives a default for a missing key. The
+   runtime refuses a non-canonical state before it submits anything.
+
+   **What this taught:** state maps must be canonical; `.jsc` maps always are.
 
 3. **Refund the caller.**
 
-   ```java
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Crowdfund.jsc"
+     // The goal was missed: a backer takes their contribution back.
+     action refund() open {
+       require(after(deadline), "the campaign is still running")
+       require(raised < goal, "the goal was reached: no refunds")
+       require(backers.has(caller), "nothing to refund")
+       const amount = backers.get(caller) ?? 0
+       pay(caller, amount)
+       return { ...state, raised: raised - amount, backers: backers.delete(caller) }
+     }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="examples/crowdfund/src/main/java/org/julclang/state/examples/crowdfund/Crowdfund.java"
    /** The goal was missed: a backer takes their contribution back. */
    @Action
    public static Result refund(State s, Ctx ctx) {
@@ -205,14 +375,41 @@ backer takes their contribution back, and the creator closes the empty campaign.
    }
    ```
 
-   The payout goes to `ctx.caller()`, the verified signer, so a backer can only refund themselves. `containsKey` comes
-   before `get`, because `get` on a missing key aborts on chain without a message.
+   In Java, `containsKey` comes before `get`, because `get` on a missing key aborts on chain without a message.
 
-   **What this taught:** an action can pay the caller; check map membership before reading.
+   </TabItem>
+   </Tabs>
 
-4. **Claim or close: `@SignedBy("creator")`.**
+   The payout goes to `caller`, the verified signer, so a backer can only refund themselves; `open` says anyone may
+   call it, with the body's checks as its guard.
 
-   ```java
+   **What this taught:** an action can pay the caller; check map membership before you rely on an entry.
+
+4. **Claim or close: only the creator.**
+
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Crowdfund.jsc"
+     // The goal was reached: the creator takes everything.
+     destroy claim() only creator {
+       require(after(deadline), "the campaign is still running")
+       require(raised >= goal, "the goal was not reached")
+       pay(creator, balance)
+     }
+
+     // The goal was missed and every backer has been refunded: the creator closes the campaign.
+     destroy close() only creator {
+       require(after(deadline), "the campaign is still running")
+       require(backers.isEmpty, "backers still have funds in the campaign")
+       pay(creator, balance)
+     }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="examples/crowdfund/src/main/java/org/julclang/state/examples/crowdfund/Crowdfund.java"
    /** The goal was reached: the creator takes everything. */
    @Destroy
    @SignedBy("creator")
@@ -232,76 +429,117 @@ backer takes their contribution back, and the creator closes the empty campaign.
    }
    ```
 
-   `@SignedBy("creator")` names the state field whose key must sign. Two destroys again: one when the goal was met,
-   one after a failed campaign is emptied.
+   </TabItem>
+   </Tabs>
 
-   **What this taught:** `@SignedBy` works with any `byte[]` field, not only `owner`.
+   `only creator` (Java: `@SignedBy("creator")`) names the state field whose key must sign. Two destroys again: one
+   when the goal was met, one after a failed campaign is emptied.
 
-5. **Capacity.** Each backer adds an entry to the datum. With `maxDatumBytes = 1024`, the harness test fills the
+   **What this taught:** `only` works with any key field, not just `owner`.
+
+5. **Capacity.** Each backer adds an entry to the datum. With `maxDatumBytes = 1024`, the Java harness test fills the
    campaign with 2 ADA contributions until the next one would not fit: 27 backers. Two choices keep this safe:
 
    - the minimum contribution (at least 2 ADA) makes filling the campaign expensive;
    - refunds, claims and closes only shrink the state, so they never fail on size. The test checks a refund at
-     capacity (286.6M CPU, 559k memory, well within limits).
+     capacity, well within the execution limits.
 
-   A contract that needs many more entries should use a [MerkleMap](/contracts/merklemaps/).
+   A contract that needs many more entries should use a [BigMap](/contracts/merklemaps/).
 
    **What this taught:** bound growth with `maxDatumBytes`, add an economic floor, and keep the shrinking paths open.
 
-6. **Run it.** The app runs a campaign that misses its goal:
-
-   ```sh
-   ./gradlew :examples:crowdfund:run
-   ```
-
-   ```java title="examples/crowdfund/src/main/java/org/julclang/state/examples/crowdfund/CrowdfundApp.java"
-   long deadline = System.currentTimeMillis() + 60_000;
-   var campaign = CrowdfundClient.deploy(runtime, creator, ADA.multiply(BigInteger.valueOf(100)),
-           BigInteger.valueOf(deadline), ADA.multiply(BigInteger.TWO));
-   System.out.println("campaign " + campaign.instanceId() + " launched; goal 100 ADA");
-
-   campaign.contribute(ann, ADA.multiply(BigInteger.TEN));
-   campaign.contribute(ben, ADA.multiply(BigInteger.valueOf(5)));
-   campaign.contribute(ann, ADA.multiply(BigInteger.valueOf(3)));
-   System.out.println("raised " + campaign.raised() + "; ann " + campaign.contributionOf(Keys.pkh(ann)));
-
-   while (System.currentTimeMillis() < deadline + 2_000) Thread.sleep(1_000);
-   campaign.refund(ann);
-   campaign.refund(ben);
-   System.out.println("goal missed: both backers refunded; raised now " + campaign.raised());
-   campaign.close(creator);
-   System.out.println("creator closed the campaign");
-   ```
-
-   ```text
-   campaign 1a7c…e930 launched; goal 100 ADA
-   raised 18000000; ann 13000000
-   goal missed: both backers refunded; raised now 0
-   creator closed the campaign
-   ```
-
-   Ann's two contributions were added under one key; after the deadline each backer got their own amount back, and
-   the creator closed the empty campaign and took back the 6 ADA deposit.
-
 </Steps>
 
-## From JavaScript
+### Run the crowdfund
 
-The generated JavaScript clients make the same calls from a page or Node, with CIP-30 wallets:
+The run is a campaign that misses its goal.
 
-```js
-const campaign = new Crowdfund({ service, chain, deployment });
-const { instance } = await campaign.deploy(creatorWallet,
-  { goal: 100_000_000n, deadline: BigInt(Date.now() + 60_000), minContribution: 2_000_000n });
-await instance.contribute(annWallet, {}, { lovelace: 10_000_000n });
-// After the deadline:
-await instance.refund(annWallet, {});
-await instance.close(creatorWallet, {});
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+Copy `Crowdfund.jsc` and `Crowdfund.abi.json` into `contracts/app/` (as above, with `Crowdfund` in the file
+names), save this test as `test/crowdfund.test.js`, and run `npx joust test`:
+
+```js title="test/crowdfund.test.js"
+// Crowdfund, offline: backers in a map, a missed goal, refunds, and the creator closing the empty campaign.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { offline } from '@julclang/joust/test';
+import { Crowdfund } from '../build/joust/Crowdfund.js';
+
+const contracts = JSON.parse(readFileSync(new URL('../build/joust/contracts.json', import.meta.url), 'utf8'));
+const ADA = 1_000_000n;
+
+test('a crowdfund that misses its goal: contributions, refunds, close', { timeout: 300_000 }, async () => {
+  const net = await offline({ contracts });
+  const { clock } = net.ledger;
+  const now = () => clock.zeroTimeMs + net.ledger.slot * clock.slotLengthMs;   // the ledger's time
+  const [creator, ann, ben] = [await net.wallet(100), await net.wallet(100), await net.wallet(100)];
+  const crowdfund = new Crowdfund(await net.options('org.julclang.state.examples.dsl.Crowdfund', creator));
+
+  const { instance: campaign } = await crowdfund.deploy(creator,
+    { goal: 100n * ADA, deadline: BigInt(now() + 120_000), minContribution: 2n * ADA });
+  await campaign.contribute(ann, {}, { lovelace: 10n * ADA });
+  await campaign.contribute(ben, {}, { lovelace: 5n * ADA });
+  await campaign.contribute(ann, {}, { lovelace: 3n * ADA });                      // a repeat backer: one entry
+  const s = await campaign.state();
+  assert.equal(s.raised, 18n * ADA);
+  assert.equal(s.backers.length, 2);
+  assert.equal(s.backers.find(([key]) => key === ann.keyHash)[1], 13n * ADA);
+  await assert.rejects(campaign.refund(ann), /the campaign is still running/);
+
+  net.ledger.advance(180_000);                                                      // the deadline passes
+  await assert.rejects(campaign.contribute(ben, {}, { lovelace: 5n * ADA }), /the campaign has ended/);
+  await campaign.refund(ann);
+  await campaign.refund(ben);
+  assert.equal((await campaign.state()).raised, 0n);
+  await campaign.close(creator);
+  assert.equal(await campaign.state(), null);
+  assert.deepEqual(net.ledger.acceptedAttacks(), []);
+});
 ```
 
-See [JavaScript clients](/apps/javascript-clients/).
+A map comes back from `state()` as an array of `[key, value]` pairs in canonical key order. Ann's two contributions
+are one entry; after the deadline each backer gets their own amount back, and the creator closes the empty campaign.
 
-## Test them
+</TabItem>
+<TabItem label="Gradle">
+
+```sh
+./gradlew :examples:crowdfund:run
+```
+
+```java title="examples/crowdfund/src/main/java/org/julclang/state/examples/crowdfund/CrowdfundApp.java"
+long deadline = System.currentTimeMillis() + 60_000;
+var campaign = CrowdfundClient.deploy(runtime, creator, ADA.multiply(BigInteger.valueOf(100)),
+        BigInteger.valueOf(deadline), ADA.multiply(BigInteger.TWO));
+System.out.println("campaign " + campaign.instanceId() + " launched; goal 100 ADA");
+
+campaign.contribute(ann, ADA.multiply(BigInteger.TEN));
+campaign.contribute(ben, ADA.multiply(BigInteger.valueOf(5)));
+campaign.contribute(ann, ADA.multiply(BigInteger.valueOf(3)));
+System.out.println("raised " + campaign.raised() + "; ann " + campaign.contributionOf(Keys.pkh(ann)));
+
+while (System.currentTimeMillis() < deadline + 2_000) Thread.sleep(1_000);
+campaign.refund(ann);
+campaign.refund(ben);
+System.out.println("goal missed: both backers refunded; raised now " + campaign.raised());
+campaign.close(creator);
+System.out.println("creator closed the campaign");
+```
+
+```text
+campaign 1a7c…e930 launched; goal 100 ADA
+raised 18000000; ann 13000000
+goal missed: both backers refunded; raised now 0
+creator closed the campaign
+```
+
+Ann's two contributions were added under one key; after the deadline each backer got their own amount back, and the
+creator closed the empty campaign and took back the 6 ADA deposit.
+
+Test both examples with:
 
 ```sh
 ./gradlew :examples:escrow:test :examples:crowdfund:test
@@ -313,19 +551,34 @@ deadline (accepted after it). `CrowdfundTest` checks that contributions keep the
 caller, and the capacity case above. The `…DevnetTest` classes run the clients end to end when DevKit is up, and are
 skipped otherwise.
 
+</TabItem>
+</Tabs>
+
+## With the Aiken backend
+
+{/* unreleased: the Aiken backend */}
+<Aside type="note" title="In the next release">
+The Aiken backend is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet.
+</Aside>
+
+`Escrow.jsc` and `Crowdfund.jsc` also build with the [Aiken backend](/languages/aiken-backend/) (`"onchain": "aiken"`
+in `joust.config.json`, or `joust { onchain = 'aiken' }` in Gradle), and both tests above pass unchanged with it. The
+Java twins always build with JuLC.
+
 ## What you learned
 
-- A contract can have several `@Destroy` methods, each with its own rules.
-- `Ctx.caller` with `ByteStringLib.equals` expresses "one of these parties"; `@SignedBy("field")` expresses "this one".
-- `Clock.after` and `Clock.before` turn deadlines into rules that hold for the whole transaction.
-- A `JulcMap` in the state must stay in canonical key order: `SortedMaps`.
+- A contract can have several `destroy` calls, each with its own rules.
+- `caller == x || caller == y` expresses "one of these parties"; `only field` expresses "this one".
+- `after` and `before` turn deadlines into rules that hold for the whole transaction.
+- A map in the state must stay in canonical key order: `.jsc` maps always are; in Java use `SortedMaps`.
 - `maxDatumBytes` caps growth; design the shrinking paths so they always work.
 
 ## Next steps
 
 <CardGrid>
-<LinkCard title="Token balances in a MerkleMap" href="/tutorials/token-merklemap/" description="An unbounded map with a 32-byte root." />
+<LinkCard title="Token balances in a BigMap" href="/tutorials/token-merklemap/" description="An unbounded map with a 32-byte root." />
 <LinkCard title="Multisig treasury" href="/tutorials/multisig-treasury/" description="Quorums, governor scripts, invariants, events." />
 <LinkCard title="State and lifecycle" href="/contracts/state-and-lifecycle/" description="Maps, lists and size limits in detail." />
-<LinkCard title="Authorization" href="/contracts/authorization/" description="Every way to restrict a caller." />
+<LinkCard title="Authorisation" href="/contracts/authorization/" description="Every way to restrict a caller." />
 </CardGrid>

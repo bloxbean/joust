@@ -40,6 +40,29 @@ Types such as `JulcList`, `JulcMap` and `PlutusData` come from JuLC (`org.julcla
 | [`OutputClaim`, `OutputClaims`](#outputclaim-and-outputclaims) | records | generated code | The shared output-claim registry |
 | [`mpf.*`](#the-mpf-package) | package | generated code, verifier | Merkle Patricia Forestry proofs and map claims |
 
+## In .jsc
+
+This page is the Java reference, part of JOUST for Java. A `.jsc` contract calls none of these classes by name: the
+language has a built-in, a statement or a type for each one, and its lowering to Java uses the class below. The
+[.jsc reference](/languages/jsc-reference/) and the [.jsc standard library](/languages/jsc-std/) have the details.
+
+| Java | `.jsc` | Example |
+|---|---|---|
+| `Ctx` | the built-ins `caller`, `received`, `balance`, `validFrom` and `validTo` | `return { owner: caller, unlockAt, total: received }` (`examples/dsl/.../Vault.jsc`) |
+| `Require.that(cond, "msg")` | the statement `require(cond, "msg")` | `require(amount <= total, "insufficient funds")` (`examples/dsl/.../Vault.jsc`) |
+| `Clock.after`, `Clock.before` | `after(t)` and `before(t)` in a body; the modifiers `after field` and `before field` on a method | `require(before(unlockAt), "unlockAt must be in the future")` (`examples/dsl/.../Vault.jsc`) |
+| `Payout`, `Payouts` | the statement `pay(key, amount)` | `pay(owner, balance)` (`examples/dsl/.../Vault.jsc`) |
+| `Funds` | the built-in `funds`: `funds.received`, `funds.held`, `funds.policy`, `funds.self`, `funds.deposits` | `send(wallet(seller), funds.held)` (`examples/dsl/.../Market.jsc`) |
+| `Send`, `Sends`, `Datum` | the statement `send(address, value)`, with an inline datum as an optional third argument (a record value); `wallet(key)` and `script(hash)` make addresses | `send(wallet(to), Value.lovelace(amount), Receipt { to, amount })` (`examples/dsl/.../Tipper.jsc`) |
+| `Assets`, `Value` | the type `Value`: `Value.lovelace(n)`, `Value.asset(policy, name, n)`, `Value.none()`, `+`, `v.covers(w)`, `v.lovelace`; `isEmpty`, `withoutLovelace` and `scale` from `std/value`. Mints are `mint(name, n)` and `burn(name, n)`, and `accept(value)` names the assets a call takes in | `accept(withoutLovelace(funds.received))` (`examples/dsl/.../Tipper.jsc`) |
+| `Deposit`, `Deposits`, `DepositClaim` | the statement `deposit(target, value, memo)`; the modifier `receives`; the received deposits in `funds.deposits` | `funds.deposits.fold(0, (acc, d) => acc + d.value.lovelace)` (`examples/dsl/.../Pot.jsc`) |
+| `ForeignInstance` | a params field of type `Instance<C>`, with `import contract` | `params { oracle: Instance<Oracle>, maxAgeMs: Int }` (`examples/dsl/.../Kiosk.jsc`) |
+| `Certs` | `isRegistration`, `delegatesOnlyTo` and `isDRepLifecycle` from `std/certs` | `import { isRegistration, delegatesOnlyTo, isDRepLifecycle } from "std/certs"` (`examples/dsl/.../StakedVault.jsc`) |
+| `MerkleMap`, `MapEntry`, `MerkleMaps` | the type `BigMap<K, V>`: `BigMap.empty()`, `m[k]`, `m.get(k)`, `m.has(k)`, `m.set(k, v)`, `m.delete(k)`, and `m.isEmpty` in a destroy only | `balances.set(to, balances[to] + amount)` (`examples/dsl/.../Token.jsc`) |
+| `SortedMaps` (over a `JulcMap`) | the type `Map<K, V>`, an inline map kept in canonical order for you | `limits.get(who) ?? 0` (`examples/dsl/.../Ledger.jsc`) |
+| `Approval`, `Approvals` | none: a governor script is a plain JuLC validator, written in Java. A `.jsc` method names it with `authorized` | |
+| `OutputClaim`, `OutputClaims`, `mpf.*` | none: generated code and the shared verifiers use them | |
+
 ## Ctx
 
 ```java title="Ctx.java"
@@ -48,7 +71,7 @@ public record Ctx(byte[] caller, BigInteger received, BigInteger balance, BigInt
 
 Transaction facts an `@Init`, `@Action` or `@Destroy` method (and owned methods) may read. Declare it as the method's
 last parameter, or the last before `Funds`. The client supplies it; the generated validator verifies every field
-against the transaction before calling your method (ADR-0001 D3).
+against the transaction before calling your method.
 
 | Component | Meaning |
 |---|---|
@@ -73,10 +96,10 @@ public static void that(boolean condition, String message)
 
 `Require.that(cond, "message")` fails the call when `cond` is false. On the JVM it throws `RequireException` with the
 message, so the client reports why a call was rejected before submitting anything. On chain (the bundled source in
-`src/onchain/java`) it traces the message and fails the script. Both fail on exactly the same inputs (ADR-0001 D7).
+`src/onchain/java`) it traces the message and fails the script. Both fail on exactly the same inputs.
 A third variant, `src/discovery/java`, is compiled only into the transition programs the runtime engine runs: it traces
-`joust:require <message>` before failing, so the engine tells the contract's refusal from any other failure by that tag
-(ADR-0020). Validators never use it.
+`joust:require <message>` before failing, so the engine tells the contract's refusal from any other failure by that tag.
+Validators never use it.
 
 ```java title="RequireException.java"
 public class RequireException extends RuntimeException {
@@ -154,7 +177,7 @@ Sources: [`Payout.java`](https://github.com/bloxbean/joust/blob/main/julc-state-
 public record Funds(byte[] policy, byte[] self, Value received, Value held, JulcList<DepositClaim> deposits) {}
 ```
 
-Native assets seen by a method of an asset-aware contract (ADR-0007 D1). Declare it as the last parameter, after `Ctx`
+Native assets seen by a method of an asset-aware contract. Declare it as the last parameter, after `Ctx`
 if there is one. The client supplies it; the generated validator checks every field.
 
 | Component | Meaning |
@@ -180,7 +203,7 @@ Guide: [Native assets, mints and sends](/contracts/assets-mints-sends/).
 public record Send(Address to, Value value, OutputDatum datum) {}
 ```
 
-An output a method sends from the UTxO it acts on (ADR-0007 D5): to any address, key or script, with any datum. The
+An output a method sends from the UTxO it acts on: to any address, key or script, with any datum. The
 generated validator requires an output at `to` with exactly `datum`, no reference script and at least `value`, claimed
 for this call in the shared output registry so no other obligation can count it. For lovelace to a key, `Payout` is
 cheaper.
@@ -221,7 +244,7 @@ Source: [`Datum.java`](https://github.com/bloxbean/joust/blob/main/julc-state-ap
 
 ## Assets
 
-Multi-asset values for contract code (ADR-0007), with the same results on the JVM and on chain. Every value these
+Multi-asset values for contract code, with the same results on the JVM and on chain. Every value these
 functions return is canonical, as the ledger writes values: policies and token names in ascending byte order, no zero
 quantities, no empty token maps. Lovelace is the entry with the empty policy and the empty token name.
 
@@ -240,6 +263,14 @@ quantities, no empty token maps. Lovelace is the entry with the empty policy and
 | `static void check(Value v, String what)` | `void` | **JVM only.** Throws unless `v` is canonical (sorted, no zero quantities, no empty token maps, keys at most 32 bytes). The runtime and the harness run it on every value a method returns |
 | `static TreeMap<String, TreeMap<String, BigInteger>> read(Value v)` | `TreeMap` | **JVM only.** Entries by policy and token name, as lower-case hex, in ledger order |
 
+{/* unreleased: the withoutLovelace fix */}
+<Aside type="note" title="In the next release">
+A fix to `withoutLovelace` is on `main` and comes with the next JOUST release. In the newest
+[release](https://github.com/bloxbean/joust/releases), the JVM and the `.jsc` interpreters drop the whole empty
+policy, so a value holding a token with a non-empty name under the empty policy loses that token off chain, while the
+validator keeps it. On `main` they remove only the lovelace entry, as the validator does.
+</Aside>
+
 On chain the functions use the PV11 native Value builtins (CIP-153), which reject a non-canonical argument; ledger
 values and the results of these functions always are canonical. The JVM body normalises instead, and `check` makes
 sure a JVM test never passes on a value the chain would reject.
@@ -256,7 +287,7 @@ Guide: [Native assets, mints and sends](/contracts/assets-mints-sends/).
 ## Deposit, Deposits and DepositClaim
 
 Deposits are payments from one JOUST contract's call into another instance's continuing output in the same
-transaction (ADR-0011 D3).
+transaction.
 
 ```java title="Deposit.java"
 public record Deposit(byte[] policy, byte[] instance, Value value, PlutusData memo) {}
@@ -296,7 +327,7 @@ Guide: [Deposits](/contracts/deposits/).
 public record ForeignInstance(byte[] policy, byte[] instance) {}
 ```
 
-Another JOUST contract's instance (ADR-0011 D2): its applied script hash (policy) and its 32-byte instance id. Held
+Another JOUST contract's instance: its applied script hash (policy) and its 32-byte instance id. Held
 only in a `@Params` record, so the script it trusts is fixed at deploy. `@Reads("params.x")` and `Deposits.of` take it.
 
 ```java title="examples/oracle/src/main/java/org/julclang/state/examples/oracle/Shop.java"
@@ -314,17 +345,17 @@ public record Approvals(JulcList<Approval> approvals) {}
 ```
 
 `Approvals` is the Rewarding redeemer a Plutus governor script uses to approve JOUST actions for `@AuthorizedBy` with a
-script credential (ADR-0009 r2). Each `Approval` says the JOUST contract `policy` may run its action with redeemer tag
+script credential. Each `Approval` says the JOUST contract `policy` may run its action with redeemer tag
 `action` on `target` (an instance or object id). The governor's own rules decide which approvals it lists; each JOUST
 validator accepts only the one naming itself, its target and its action.
 
 Sources: [`Approval.java`](https://github.com/bloxbean/joust/blob/main/julc-state-api/src/main/java/org/julclang/state/api/Approval.java),
 [`Approvals.java`](https://github.com/bloxbean/joust/blob/main/julc-state-api/src/main/java/org/julclang/state/api/Approvals.java).
-Guide: [Authorization](/contracts/authorization/).
+Guide: [Authorisation](/contracts/authorization/).
 
 ## Certs
 
-Exact certificate checks for `@Certify` handlers (ADR-0010 r2), the same on the JVM and on chain.
+Exact certificate checks for `@Certify` handlers, the same on the JVM and on chain.
 
 | Method | True when |
 |---|---|
@@ -351,7 +382,7 @@ public record MerkleMap(byte[] root, JulcList<MapEntry> reads, JulcList<MapEntry
 public record MapEntry(byte[] key, boolean present, byte[] value) {}
 ```
 
-A `MerkleMap` is a map stored as a Merkle Patricia Forestry root (ADR-0002). Use it as a component of the state record
+A `MerkleMap` is a map stored as a Merkle Patricia Forestry root. Use it as a component of the state record
 (or of an owned record) to hold an unbounded map: the datum keeps only the 32-byte `root`, and each call proves the
 keys it touches. `reads` and `writes` exist only while a contract method runs: the proven entries this call may read,
 and this call's writes, latest first. In the datum both are empty.
@@ -369,7 +400,7 @@ Sources: [`MerkleMap.java`](https://github.com/bloxbean/joust/blob/main/julc-sta
 
 ## MerkleMaps
 
-Reading and changing a `MerkleMap` (ADR-0002 D2). A lookup sees this call's writes (latest first), then its read set.
+Reading and changing a `MerkleMap`. A lookup sees this call's writes (latest first), then its read set.
 Writes add to the map's pending writes; the root never changes inside a method. The verifier (a shared withdraw-zero
 script) proves the reads and computes the new root.
 
@@ -398,8 +429,8 @@ return new State(s.admin(), s.supply().add(amount), MerkleMaps.putInt(s.balances
 | Where | Source | What happens |
 |---|---|---|
 | JVM | `src/main/java` | Read from the `ReadSource` the runtime (or the test harness) binds, and recorded so it joins the read set |
-| On chain | `src/onchain/java` | Fails the script (ADR-0002 D3) |
-| Transition programs | `src/discovery/java` | Answered as absent and named in a `joust:read <root hex> <key hex>` trace, so the engine can prove every read and run again (ADR-0015 D3) |
+| On chain | `src/onchain/java` | Fails the script |
+| Transition programs | `src/discovery/java` | Answered as absent and named in a `joust:read <root hex> <key hex>` trace, so the engine can prove every read and run again |
 
 The empty root holds no key, so lookups on an empty map need no proof (this lets `@Init` read the maps it creates).
 The JVM source also has runtime hooks you do not call from contract code: the `ReadSource` interface
@@ -441,7 +472,7 @@ public record OutputClaim(BigInteger output, TxOutRef by) {}
 public record OutputClaims(JulcList<OutputClaim> claims, JulcList<DepositClaim> deposits) {}
 ```
 
-The shared output-claim registry (ADR-0007 D5). An `OutputClaim` says output `output` of the transaction is a `Send`
+The shared output-claim registry. An `OutputClaim` says output `output` of the transaction is a `Send`
 of the transition whose UTxO is `by`. `OutputClaims` is the redeemer of the JOUST output verifier: every send claim,
 by strictly increasing output index (no output is claimed twice), and every deposit claim, by non-decreasing output
 index (an output may receive several deposits). The runtime builds it; contract code does not.
@@ -482,13 +513,14 @@ on the JVM alike. Proofs are in the form `MpfTrie.getProofPlutusData` returns.
 | `ProofStep.Neighbor` | `record Neighbor(BigInteger nibble, byte[] prefix, byte[] root)` | The other child of a fork |
 | `ReadProof` | `record ReadProof(MapEntry entry, JulcList<ProofStep> proof)` | A read-set entry and its proof against the pre-call root |
 | `WriteProof` | `record WriteProof(MapEntry before, MapEntry after, JulcList<ProofStep> proof)` | One net write: the entry before and after, and the proof of its position at this step |
-| `MapClaim` | `record MapClaim(byte[] policy, TxOutRef owner, BigInteger field, byte[] oldRoot, JulcList<ReadProof> reads, JulcList<WriteProof> writes, byte[] newRoot)` | What the verifier proves for one map of one instance; found by `(policy, owner, field)` (ADR-0014) |
+| `MapClaim` | `record MapClaim(byte[] policy, TxOutRef owner, BigInteger field, byte[] oldRoot, JulcList<ReadProof> reads, JulcList<WriteProof> writes, byte[] newRoot)` | What the verifier proves for one map of one instance; found by `(policy, owner, field)` |
 | `MapClaims` | `record MapClaims(JulcList<MapClaim> claims)` | The map verifier's redeemer: every claim of the transaction |
 
 ### MapWitnesses
 
 MerkleMap checks, split between the generic map verifier (a withdraw-zero script that does the MPF work) and each
-contract's validator (which only matches claims to its own maps). ADR-0002 D3 and D9.
+contract's validator (which only matches claims to its own maps), so the costly proof work is one shared script per
+network.
 
 | Method | Side | Meaning |
 |---|---|---|
@@ -503,7 +535,7 @@ The verifier itself is the `julc-state-verifier` module.
 ## On-chain variants
 
 A few classes need a different body on chain. Their on-chain sources live in `src/onchain/java` and replace the JVM
-source in the bundle JuLC compiles; ADR-0001 D7 keeps that set tiny.
+source in the bundle JuLC compiles. The set is kept tiny, since each one is code that runs differently on the two sides.
 
 | Class | JVM body (`src/main/java`) | On-chain body (`src/onchain/java`) |
 |---|---|---|
@@ -511,7 +543,7 @@ source in the bundle JuLC compiles; ADR-0001 D7 keeps that set tiny.
 | `Assets` | `TreeMap` arithmetic that normalises; adds `check` and `read` | PV11 native Value builtins (`insertCoin`, `unionValue`, `scaleValue`, `lookupCoin`, ...) |
 | `MerkleMaps` | Reads missing keys from the bound `ReadSource` | A missing key fails the script |
 
-`src/discovery/java` holds a third `MerkleMaps`, compiled only into transition programs (ADR-0015 D3), never into
+`src/discovery/java` holds a third `MerkleMaps`, compiled only into transition programs, never into
 validators.
 
 The build's `bundleOnchainSources` task writes the JuLC library sources (`META-INF/plutus-sources/`) with these

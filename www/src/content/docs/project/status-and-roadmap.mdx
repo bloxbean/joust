@@ -1,6 +1,6 @@
 ---
 title: Status and roadmap
-description: What JOUST does today, what is experimental, what comes next, what is published and how releases are made.
+description: What JOUST does today, how stable each part is, what comes next, what is published and how releases are made.
 ---
 
 import { Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
@@ -13,9 +13,37 @@ Expect rough edges, incomplete features and bugs.
 
 </Aside>
 
-JOUST is **pre-release**. Every feature on this page is implemented, tested at three levels (the method on the JVM,
-the compiled validator in a harness with the attack suite, and end to end on Yaci DevKit) and recorded in an
-[architecture decision](/project/architecture-decisions/). Nothing has a stable release yet: APIs can still change.
+JOUST is **pre-release**. Every feature on this page is implemented and tested at three levels (the method off chain,
+the compiled validator in a harness with the attack suite, and end to end on Yaci DevKit), and the reason behind it is
+recorded in an [architecture decision](/project/architecture-decisions/). Nothing has a stable release yet: APIs can
+still change.
+
+## Status at a glance
+
+| Part | Status |
+|---|---|
+| JOUST as a whole | Experimental and pre-release (above) |
+| The npm path: `npm create joust`, `@julclang/joust`, Node 22, no JDK | Supported |
+| The Gradle path: the native `joust new`, the Gradle plugin `org.julclang.joust`, JDK 25 | Supported |
+| `.jsc` | The default language of new projects, and a **preview**: compiled hashes may still change, and an independent security review of how `.jsc` compiles to the validator is pending |
+| Java contracts | Supported, on both paths |
+| The Aiken backend (`.jsc` contracts compiled by Aiken) | **Preview**, in the next release |
+| [Source verification](/apps/verification/) for `.jsc` and Java | Preview on `main`. `joust verify` checks declared properties with Z3. Compiled validator proofs remain open |
+| The playground and the dev host | Experimental |
+| `joust scenario`, `joust explore`, `joust visualize`, `joust abi diff --upgrade`, `joust test --coverage` | On `main`, in the next release |
+| The `.jsc` language server and the VS Code extension | Pre-release |
+| The native `joust` | macOS arm64, Linux x86_64 and arm64 |
+| The optimistic L2 rollup | A spike, not a product |
+
+{/* unreleased: aiken backend, joust-aiken, scenario/explore/visualize/coverage tools, source verification, native defaults */}
+<Aside type="note" title="In the next release">
+The native `joust new` now defaults to `.jsc` on `main`, including for Gradle.
+The Aiken backend, source verification and the scenario, coverage, explore and visualisation tools
+come with the next JOUST release. The newest
+[release](https://github.com/bloxbean/joust/releases) does not have them yet. The next release also brings a JuLC
+whose scripts are smaller, so every JuLC script hash, and with it every contract's address and policy, moves:
+instances deployed with an earlier release stay at their old addresses.
+</Aside>
 
 ## What is published
 
@@ -24,124 +52,132 @@ release brings the JuLC and cardano-client-lib versions it was built with (`grad
 
 | Where | What |
 |---|---|
+| npmjs.org | `@julclang/joust`, `@julclang/joust-runtime`, `@julclang/state-client` and `create-joust`, with provenance: `npm create joust@latest`. See [Quick start](/start/quick-start/). `@julclang/joust-aiken`, the optional Aiken engine, is published from the next release; until then its `latest` tag is a placeholder with no engine, so always install it at your `@julclang/joust` version |
 | BloxBean release repository, `https://repo.bloxbean.org/maven/releases` | JOUST's Maven modules (below), the Gradle plugin `org.julclang.joust`, and the JuLC releases they need. See [Quick start: Java & Gradle](/start/quick-start-java/) |
 | Maven Central | Recent releases: each release stages a deployment, which a maintainer publishes by hand. The BloxBean release repository has every release |
-| npmjs.org | `@julclang/joust`, `@julclang/joust-runtime`, `@julclang/state-client` and `create-joust`, with provenance: `npm create joust@latest`. See [Quick start: JavaScript & TypeScript](/start/quick-start-npm/) |
 | GitHub releases | The native `joust` (macOS arm64, Linux x86_64 and arm64) with SHA-256 sums and provenance; the Homebrew formula `bloxbean/tap/joust` follows it. Releases that include the editor assets list the VS Code extension (`vscode-joust-<ext>.vsix`) and the tree-sitter grammar (`tree-sitter-jsc-<version>.tar.gz`) among their assets ([Editors](/languages/editors/)) |
 | Visual Studio Marketplace | The listing is `julc.vscode-joust`: a release that includes the extension publishes the same attested `.vsix` there ([Editors](/languages/editors/)) |
 
-Features on `main` come with the next release.
+The next release adds the optional `@julclang/joust-proof` package for npm verification and
+`julc-state-proof` for Gradle. Both need JDK 25 and a local Z3 installation.
 
 ## What works today
 
 ### Contracts
 
-| Option | What it gives you | ADR | Example |
-|---|---|---|---|
-| A | Single-UTxO state machines: `@Init`, `@Action`, `@View`, `@Destroy`, `@Payable`, `@SignedBy`/`@OnlyOwner`, `@ValidAfter`/`@ValidBefore`, payouts | 0001 | `counter`, `vault`, `escrow`, `crowdfund` |
-| B | `MerkleMap` state: unbounded maps in a 32-byte root, proofs checked by the shared `MapVerifier` | 0002, 0014 | `token`, `locker` |
-| C | `@Owned` objects beside shared state: contention-free per-user UTxOs | 0003 | `bank` |
-| D | `@Batched` intents and a permissionless batcher for hot shared state | 0004 | `pool` |
-| E | `.jsc`, an immutable contract language lowered to a Java `@StateContract` (a language preview; it replaced ADR-0005's first language) | 0018 | `dsl` |
-| F | Optimistic L2 **spike**: checkpoints, a challenge window, one-step fraud proofs | 0006 | `rollup` |
-| G | Native assets in state, minting under the contract's policy, general outputs (`Send`) | 0007 | `dex`, `market` |
-| H | Cheaper generated checks and smaller scripts | 0008 | all |
-| I | `@Params`, `@Quorum`, `@AuthorizedBy` (keys and script governors), `@Invariant`, authenticated events | 0009 | `treasury` |
-| J | Every script purpose: `@Withdraw`, `@Certify`, `@Votes`, `@Propose`, `stakeSelf` | 0010 | `staking` |
-| K | Composition (`Compose`), `@Reads`, deposits (`@Receives`), migration (`@MigrateTo`/`@Migrate`) | 0011 | `oracle`, `fees`, `upgrade` |
-| L | Several owned types, MerkleMaps in objects, moves between instances (`@Into`/`@Admits`) | 0012 | `guild` |
-| M | CIP-30 wallets (`WalletAccount`, `Compose.prepare()`), contract descriptions, the JavaScript client, the prepare service, a browser dApp | 0013 | `wallet`, `dapp` |
-| Keyed objects | `@Owned(key = ...)`: at most one object per key, in a sorted on-chain list; Java client, engine and page verifier | 0016 | `registry` |
+Each contract feature exists in `.jsc` and in Java, and each contract example has a tested `.jsc` twin
+([Examples](/reference/examples/#java-and-jsc-twins)).
 
-See [Examples](/reference/examples/) for what each example shows and how to run it.
+| Feature | What it gives you | Example |
+|---|---|---|
+| State machines | One instance per UTxO: creation, actions, views, a destroy, payments in, time rules, signers, payouts | `counter`, `vault`, `escrow`, `crowdfund` |
+| MerkleMaps (`BigMap` in `.jsc`) | Unbounded maps in a 32-byte root, proofs checked by the shared `MapVerifier` | `token`, `locker` |
+| Owned objects | Contention-free per-user UTxOs beside shared state | `bank` |
+| Batched intents | Requests locked by users, applied by a permissionless batcher, for hot shared state | `pool` |
+| Native assets | Assets in state, minting under the contract's policy, general outputs (sends) | `dex`, `market` |
+| Params, quorums, governors, invariants, events | Deploy-time parameters, M-of-N signatures, key and script governors, rules every state keeps, authenticated events | `treasury` |
+| Script purposes | Rewards, certificates, votes and proposals for the contract's own stake credential; state staked to its own script | `staking` |
+| Composition, reads, deposits, migration | Several contracts in one transaction, reading another contract's state, payments into another instance, moving an instance to a new version | `oracle`, `fees`, `upgrade` |
+| Several owned types, moves | Many kinds of objects, MerkleMaps inside objects, objects moving between instances | `guild` |
+| Keyed objects | At most one object per key, in a sorted on-chain list | `registry` |
+| Wallets and pages | CIP-30 wallets, contract descriptions, the JavaScript client and page verifier, the prepare service, a browser dApp | `wallet`, `dapp` |
 
-### JavaScript and npm (ADR-0015)
+`.jsc` can express almost every one of these. What still needs Java: plain JuLC validators (script governors such as
+`examples/treasury`'s `Guardian`), the parameter-change guardrail, and a few refused combinations: see
+[What still needs Java](/languages/jsc/#what-still-needs-java).
 
-ADR-0015 ships JOUST to JavaScript developers as two prebuilt Wasm engines inside npm packages: a toolchain that
-compiles `.jsc` and `.java` contracts in Node, and a runtime that prepares transactions in Node and in the browser.
-Its milestones M0 to M5 are implemented; their evidence is recorded in ADR-0015 §13.
+### The npm path
 
-| Milestone | What it delivered |
-|---|---|
-| M0 | The runtime builds QuickTx `Tx` (never `ScriptTx`), and fixtures recorded on DevKit (`fixtures/m0`) became the oracle for everything after |
-| S0 to S2b (gates) | The runtime in a Web Image; the toolchain engine compiling Counter, Bank and `.jsc` in Node; transition programs evaluated in the engine; read discovery for MerkleMaps |
-| M1 | Description v2 with call recipes; one description-driven runtime core shared by the JVM and the engine; deterministic replay from a call request and a snapshot |
-| M2 | The packages `@julclang/joust-runtime`, `@julclang/joust` and `create-joust`, beside `@julclang/state-client`; publishing to a local registry; the no-Java acceptance run |
-| M3 | Feature parity through npm: every example's DevKit flow passes through the npm path, byte-identical to the JVM on the recorded fixtures (`fixtures/m3`) |
-| M4 | `joust deploy` (preview through Blockfrost), `joust dev`, `joust serve`, the Vite plugin (`@julclang/joust/vite`), the engine in a page worker with SRI, pluggable chain providers (Blockfrost and Yaci Store, Ogmios), cardano-js-sdk instead of CSL, the Cardano Foundation's wallet connector, and MerkleMap mirrors |
-| M5 | The release pipeline: both Wasm engines built with GraalVM in CI, and the four packages published to npmjs.org through npm trusted publishing, with provenance |
+JOUST reaches JavaScript developers as two prebuilt Wasm engines inside npm packages, built with GraalVM Web Image: a
+toolchain that compiles `.jsc` and `.java` contracts in Node, and a runtime that prepares transactions in Node and in
+the browser. No JDK is needed. What it gives you:
 
-M4's exit was a counter dApp on the preview testnet, made with `npm create joust` from the local registry,
-prepared in the page's worker, verified by the page and signed by a browser wallet (ADR-0015 §13.11).
+- `npm create joust` (a Node script or a browser page, `.jsc` by default), `joust build`, `joust test` (offline, on an
+  in-memory ledger with the attack suite), `joust deploy` (DevKit, or preview through Blockfrost), `joust dev`,
+  `joust serve` and `joust playground`;
+- feature parity with the JVM: every example's DevKit flow passes through the npm path, byte-identical to the JVM on
+  the recorded transactions;
+- the Vite plugin (`@julclang/joust/vite`), the engine in a page worker pinned by SRI hashes, pluggable chain providers
+  (Blockfrost and Yaci Store, Ogmios), cardano-js-sdk for ledger formats, the Cardano Foundation's wallet connector,
+  and MerkleMap mirrors;
+- a release pipeline that builds both engines in CI and publishes the packages to npmjs.org through trusted
+  publishing, with provenance.
+
+A counter dApp on the preview testnet, made with `npm create joust`, prepared in the page's worker, verified by the
+page and signed by a browser wallet, is the path's end-to-end check.
 
 ### Tools and languages
 
-| What | ADR |
+| What | Status |
 |---|---|
-| One `joust new` for Java and npm: the native `joust` CLI and the Gradle plugin `org.julclang.joust` | 0017 |
-| `.jsc`: milestones M0 to M4 (the core language, values and composition, owned and keyed objects, script purposes and migration, libraries and offline tests); the first `.jsc` and `joust migrate` are removed | 0018 |
-| The `.jsc` language server (`joust-lsp`), the VS Code extension, Neovim and Helix configurations, `joust fmt` and the tree-sitter grammar ([Editors](/languages/editors/)) | 0021 |
-| Transition programs in the engine: strict input checks, a tagged `Require`, program manifests ([Program manifests](/apps/cli-and-projects/#program-manifests)); the earlier in-page Java (`-Ajoust.portable`) is retired | 0020 |
+| One `joust` command for npm and Gradle projects: the native `joust` CLI and the Gradle plugin `org.julclang.joust` ([The joust CLI](/reference/joust-cli/)) | Supported |
+| `.jsc`: the core language, values and composition, owned and keyed objects, script purposes and migration, libraries (`.jsc` and `java:`), and offline tests; the language header is `jsc 1` | Preview |
+| The Aiken backend: a `.jsc` contract's validator generated as Aiken and compiled by the pinned Aiken compiler, with the same client and transactions; `"onchain": "aiken"`, `joust { onchain = 'aiken' }`, and `@julclang/joust-aiken` for npm ([On-chain backends](/languages/aiken-backend/)) | Preview, next release |
+| The playground: test identities, a form per call, an offline ledger or DevKit, saved scenarios; its transitions and coverage view in the next release ([The playground](/apps/playground/)) | Experimental |
+| The dev host: one protocol through which the playground and editors prepare calls, from npm or the JVM ([The dev host](/apps/dev-host/)) | Experimental |
+| Scenario replays and cost comparisons (`joust scenario`), transition coverage (`joust test --coverage`, `TransitionCoverage` on the JVM), deployment review (`joust abi diff --upgrade`, `joust explore`) and diagrams (`joust visualize`) | Next release |
+| The `.jsc` language server (`joust-lsp`), the VS Code extension, Neovim and Helix configurations, `joust fmt` and the tree-sitter grammar ([Editors](/languages/editors/)) | Pre-release |
+| Transition programs in the engine: strict input checks, a tagged `Require`, program manifests ([Program manifests](/apps/cli-and-projects/#program-manifests)) | Supported |
 
 ### Experimental
 
-- **Source verification** (ADR-0025) checks declared JSC and Java properties with Z3.
-  [Try the Counter example](https://github.com/bloxbean/joust/blob/main/docs/reference/verification.md)
-  with `joust verify` or `./gradlew joustVerify`. The JSC checks work with JuLC and Aiken.
-  The preview makes no claim about the compiled validator.
-
-- **Option F** is a spike, not a product. ADR-0006 §3 lists what is not built: data availability at scale, deposits
-  and exits, large states, liveness and censorship resistance, and generating the L2 program from a contract.
+- **The optimistic L2 rollup** (`examples/rollup`) is a spike, not a product. Not built: data availability at scale,
+  deposits and exits, large states, liveness and censorship resistance, and generating the L2 program from a
+  contract.
 
 ## Known limits
 
 - **Not through npm yet:** `@Votes` and `@Propose` calls (the JVM client has no calls for them either);
-  `@Init`/`@OwnedInit` inside compositions; quorum and governors on owned objects; batches over maps or assets
-  (ADR-0015 §13.8). No example needs them.
-- **Batches** are memory-bound at about 8 intents (ADR-0004 §6).
-- **Script size:** a transaction is at most 16 KB, so a script must stay well below it. Heavy contracts (three owned
-  types with moves and maps) have exceeded it. See [Fees and script size](/contracts/fees-and-size/).
+  `@Init`/`@OwnedInit` inside compositions; quorum and governors on owned objects; batches over maps or assets. No
+  example needs them.
+- **Batches** are memory-bound at about 8 intents.
+- **Script size:** a reference script must fit a 16 KB transaction, so the runtime holds scripts to 15,000 bytes. With
+  the JuLC of the next release the largest example script is about 10.9 KB; an Aiken script is often larger than
+  JuLC's and can be over the limit when JuLC's is not. See [Fees and script size](/contracts/fees-and-size/).
 - **Mirrors over Ogmios alone** cannot be rebuilt from the chain: Ogmios serves no history, so it needs Kupo or an
-  indexer beside it (ADR-0015 §13.12).
+  indexer beside it.
 - **DevKit pays no rewards within a test** (rewards take epochs), so staking flows on DevKit collect a zero balance.
-- **Keyed objects** (ADR-0016) are refused in contracts with native assets, MerkleMaps, `@Batched` actions or
-  migration (keyed types in asset-aware contracts are ADR-0016's M4, a follow-up), and a page runs keyed calls one at
-  a time and never in a composition. See [Keyed objects](/contracts/keyed-objects/#rules-and-limits).
+- **Keyed objects** are refused in contracts with native assets, MerkleMaps, `@Batched` actions or migration, and a
+  page runs keyed calls one at a time and never in a composition. See
+  [Keyed objects](/contracts/keyed-objects/#rules-and-limits).
+- **The Aiken backend** takes `.jsc` contracts only, and refuses `std/math`'s `expMod`, `java:` libraries and a script
+  over the size limit. The npm playground refuses an Aiken project (a Gradle project's playground runs it); pages and
+  workers never compile, and `joust dev` and `vite build` serve them the Aiken build. {/* known-issue: aiken-wasm-params */} On `main`, the npm toolchain's
+  Aiken build fails on contracts whose method bodies or invariants read `params` (`JSC0005`); Gradle builds them.
 
 ## What is next
 
 ### Designs
 
-- **Programmable tokens (CIP-113)**, ADR-0019: issuers, holders, and contracts paid in such tokens. Proposed, not
-  implemented.
-- **Keyed types in asset-aware contracts**, ADR-0016's M4: a follow-up ADR.
-- **`.jsc` as the recommended language** for JavaScript developers: ADR-0018's recommendation gate waits for an
-  independent security review of the lowering, the generated checks and the bindings. Until then `.jsc` is a language
-  preview.
+- **Programmable tokens (CIP-113):** issuers, holders, and contracts paid in such tokens. Proposed, not implemented.
+- **Params and governors in the dev host:** serving `@Params` contracts and `@AuthorizedBy` calls through the dev host.
+  Proposed, not implemented.
+- **Keyed types in asset-aware contracts:** a follow-up design.
+- **`.jsc` as the recommended language:** it waits for an independent security review of the lowering, the generated
+  checks and the bindings. Until then `.jsc` is a preview.
 
 ### Follow-ups found on preview
 
-The maintainer's preview run with a real wallet (ADR-0015 §13.11) found two fee follow-ups:
+The maintainer's preview run with a real wallet found two fee follow-ups:
 
 - **Issue #33:** the fee overpays by one vkey witness (4,563 lovelace per call in that run).
 - **Issue #34:** the reference-script fee was 29 % of a call's fee. Script size is now the largest part of a simple
-  call's cost (ADR-0008).
+  call's cost.
 
 ### Upstream
 
 - **JuLC.** JOUST needs `@StateContract` as a fixed alias of `@OnchainLibrary` with a robust library-source scan
   (bloxbean/julc#311), and the scoped attribution query the npm toolchain uses (bloxbean/julc#313). Both are in the
-  JuLC release JOUST pins (`gradle/libs.versions.toml`), from the BloxBean release repository. JuLC's CIP-57
-  blueprint still lacks vocabulary for vote and propose handlers (hence `-Ajulc.blueprint=false`).
-- **cardano-client-lib.** ADR-0001 §12 and ADR-0015 list: an option to keep an inline datum's map order instead of
-  always writing canonical CBOR; documenting that QuickTx takes the fee from an output at the fee payer's address;
-  duplicate keys in `MapPlutusData`; and keeping required signers in a stable order.
+  JuLC release JOUST pins (`gradle/libs.versions.toml`). JuLC's CIP-57 blueprint still lacks vocabulary for vote and
+  propose handlers (hence `-Ajulc.blueprint=false`).
+- **cardano-client-lib:** an option to keep an inline datum's map order instead of always writing canonical CBOR;
+  documenting that QuickTx takes the fee from an output at the fee payer's address; duplicate keys in
+  `MapPlutusData`; and keeping required signers in a stable order.
 
 ### Later
 
-ADR-0015 §11 named work outside its scope: editor support (since built, ADR-0021), making `.jsc` the default
-language for JavaScript developers (above), and a Kotlin front end (queued). ADR-0015 Q2 keeps open an export of a built call
-as a CCL TxPlan, and JOUST as a QuickTx extension once CCL's prerequisites are met.
+A Kotlin front end is queued. Still open: exporting a built call as a cardano-client-lib TxPlan, and JOUST as a QuickTx
+extension once cardano-client-lib's prerequisites are met.
 
 ## How JOUST is published
 
@@ -157,8 +193,10 @@ The process is in [`docs/release-ops.md`](https://github.com/bloxbean/joust/blob
 | [`.github/workflows/docs.yml`](https://github.com/bloxbean/joust/blob/main/.github/workflows/docs.yml) | This site: builds it (with its link and version checks) on pull requests that change it; from `main`, pushes it to the `gh-pages` branch, which GitHub Pages serves once its deployment is approved |
 
 The published Maven modules are `julc-state-api` (with its `onchain` jar, the on-chain sources for a consumer's
-annotation processor path), `julc-state-dsl`, `julc-state-proof`, `julc-state-processor`, `julc-state-runtime`, `julc-state-serve`, `julc-state-host`, `julc-state-server`,
-`julc-state-testkit`, `julc-state-verifier` and `julc-state-aiken` (the optional Aiken backend's build side), and the Gradle plugin `julc-state-gradle-plugin` (`org.julclang.joust`).
+annotation processor path), `julc-state-dsl`, `julc-state-processor`, `julc-state-runtime`, `julc-state-serve`, `julc-state-host`, `julc-state-server`,
+`julc-state-testkit`, `julc-state-verifier`, `julc-state-aiken` (the optional Aiken backend's build side),
+`julc-state-proof` (the [source verification](/apps/verification/) runner in the next release) and
+the Gradle plugin `julc-state-gradle-plugin` (`org.julclang.joust`).
 The toolchain and the runtime engine ship only inside the npm packages.
 
 Before a release, the npm packages can be tried from a local registry: `./gradlew npmPublishLocal -PgraalvmHome=...`
@@ -171,6 +209,6 @@ found.
 <CardGrid>
   <LinkCard title="Architecture decisions" href="/project/architecture-decisions/" description="The full argument behind every feature on this page." />
   <LinkCard title="Examples" href="/reference/examples/" description="One tested example per feature, with script sizes and budgets." />
-  <LinkCard title="Quick start: npm & JavaScript" href="/start/quick-start-npm/" />
+  <LinkCard title="Quick start" href="/start/quick-start/" />
   <LinkCard title="Quick start: Java & Gradle" href="/start/quick-start-java/" />
 </CardGrid>

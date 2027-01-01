@@ -13,6 +13,8 @@ const jscGrammar = JSON.parse(readFileSync(new URL('../js/vscode-joust/syntaxes/
 
 export default defineConfig({
   site: SITE.url,
+  // Moved pages keep their old address (READMEs and search engines link them).
+  redirects: { '/start/quick-start-npm/': '/start/quick-start/' },
   integrations: [
     starlight({
       title: 'JOUST',

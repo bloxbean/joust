@@ -5,8 +5,12 @@ description: Take the Counter dApp from Yaci DevKit to Cardano's preview testnet
 
 import { Aside, Steps, LinkCard, CardGrid, Tabs, TabItem } from '@astrojs/starlight/components';
 
-<Aside type="caution" title="Experimental">
-The npm path runs JOUST's toolchain and runtime as WebAssembly built with GraalVM Web Image, which is itself experimental. Java with Gradle and cardano-client-lib is the supported, first-class path: see [Quick start: Java](/start/quick-start-java/).
+<Aside type="caution" title="Experimental, pre-release">
+
+JOUST is experimental and pre-release: use it on DevKit and testnets, never to hold value. `.jsc` is a preview: the
+same file may compile to a different script hash in a later JOUST, and an independent security review of how `.jsc`
+compiles to the validator is pending.
+
 </Aside>
 
 Yaci DevKit is private and fast, but browser wallets cannot join it. **Preview** is a public Cardano testnet: its ADA
@@ -14,7 +18,8 @@ Yaci DevKit is private and fast, but browser wallets cannot join it. **Preview**
 template's Counter on preview, use it with a real wallet, then build the page as static files you can host anywhere.
 
 You need the app from the [Counter dApp tutorial](/tutorials/counter-dapp/) or the
-[npm quick start](/start/quick-start-npm/), built with `npm run build`.
+[npm quick start](/start/quick-start/), built with `npm run build`. The contract may be `.jsc` or Java: deploying is
+the same.
 
 ## What changes on preview
 
@@ -100,7 +105,8 @@ script hash, so it is published as a new deployment.
 
 <Aside type="note">
 `joust deploy` stops with `set JOUST_MNEMONIC to deploy on preview` when the key is missing, and with
-`network preview reads its chain API's project id from BLOCKFROST_PREVIEW_PROJECT_ID: set it` when the project id is.
+`network preview reads its chain API's project id from BLOCKFROST_PREVIEW_PROJECT_ID: set it (export BLOCKFROST_PREVIEW_PROJECT_ID=...)`
+when the project id is.
 </Aside>
 
 ## 3. Run the page with a browser wallet
@@ -129,7 +135,7 @@ http://127.0.0.1:5178, with the chain at `/chain`.
 
 ### What a call costs on preview
 
-ADR-0015 §13.11 records a maintainer's run of this page on preview with a browser wallet. The fees were:
+A maintainer ran this page on preview with a browser wallet, with the newest release's compiler. The fees were:
 
 | Call | Fee |
 |---|---|
@@ -138,9 +144,16 @@ ADR-0015 §13.11 records a maintainer's run of this page on preview with a brows
 | Close | 309,674 lovelace |
 
 So a Counter call costs about 0.29 tADA in fees. Each fee is the protocol's fixed part (by size), the reference-script
-fee (by the size of the script the transaction references; 29% of an increment's fee, issue #34) and the script's
-execution budget. The fees also overpay by one vkey witness, 4,563 lovelace (issue #33). Creating a counter also
+fee (by the size of the script the transaction references; 29% of an increment's fee,
+[issue #34](https://github.com/bloxbean/joust/issues/34)) and the script's execution budget. The fees also overpay by
+one vkey witness, 4,563 lovelace ([issue #33](https://github.com/bloxbean/joust/issues/33)). Creating a counter also
 locks its minimum ADA in the counter's UTxO, which `close` pays back to the owner.
+
+{/* unreleased: the smaller JuLC scripts */}
+<Aside type="note" title="In the next release">
+The next JOUST release compiles smaller scripts, so these fees will be lower; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have that compiler yet.
+</Aside>
 
 ## 4. Build the page as static files
 
@@ -210,7 +223,7 @@ Vite's `base`: the plugin builds the engine's URL from it.
 The page's own code pins the engine's sha384 hashes. Its worker fetches the engine's script with
 `fetch(url, { integrity })`, and adds the Wasm module's hash to the one request that loads it. A browser then refuses
 an engine whose bytes differ, wherever it is served from. A tampered copy fails to start, and the page logs that the
-engine does not match its integrity hash. You can put the 20 MB engine on a CDN without trusting the CDN.
+engine does not match its integrity hash. You can put the engine (about 25 MB) on a CDN without trusting the CDN.
 
 And whatever builds a transaction, the page verifies it before the wallet signs. Neither the host, the CDN, the engine
 nor the chain API can make the wallet sign something other than the call the page shows.

@@ -1,7 +1,8 @@
-# examples/dsl-aiken: the M1 contracts on the Aiken backend (ADR-0026 D10)
+# examples/dsl-aiken: the M1 and M2 contracts on the Aiken backend (ADR-0026 D10)
 
-This module builds eight `.jsc` contracts of `examples/dsl` with the optional Aiken on-chain backend: Counter2, Pledges,
-Vectors, Vault, Escrow, Oracle, Guards and Branches. It then runs the existing scenarios against both validators. The
+This module builds 24 `.jsc` contracts of `examples/dsl` with the optional Aiken on-chain backend: the eight of M1
+(Counter2, Pledges, Vectors, Vault, Escrow, Oracle, Guards and Branches) and the sixteen of M2 (`m2` in build.gradle).
+It then runs the existing scenarios against both validators. The
 `.jsc` files and their ABI manifests are synced from `examples/dsl` at build time (`syncJsc`), never copied into this
 module. The two modules never share a class path, because their validators would share script resource names.
 
@@ -168,6 +169,11 @@ tests in a DevKit shard.
   a reference script (the 15,000-byte bound, unconditional since f93dfae4); the test pins the runtime's message.
 
 ### Script sizes (bytes, flat-encoded, default build)
+
+Measured with JuLC 0.1.0-pre21-rc1. JuLC 0.1.0-pre24 shrank every JuLC script: the 24 contracts now total 133,818
+bytes with JuLC against 163,245 with Aiken, and JuLC is smaller on all 24
+([the impact report](../../docs/research/julc-0.1.0-pre24-impact.md)). The table below is kept for the Aiken column
+and the history; re-measure before quoting a JuLC figure.
 
 | Contract | JuLC bytes | Aiken bytes | Change |
 |---|---:|---:|---:|

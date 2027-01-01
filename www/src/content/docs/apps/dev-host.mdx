@@ -13,9 +13,9 @@ the clock. The host only computes.
 This page has two parts. The first is for app developers: what the host is and when you need to care. The second is
 for authors of editors and other tools who want to drive it.
 
-<Aside type="caution" title="Experimental">
+<Aside type="caution" title="Pre-release">
 
-JOUST is experimental and pre-release, and so is the dev host and its protocol. Do not depend on it for production.
+JOUST is experimental and pre-release, and so are the dev host and its protocol. Do not depend on them for production.
 
 </Aside>
 
@@ -24,8 +24,9 @@ JOUST is experimental and pre-release, and so is the dev host and its protocol. 
 ### Why it exists
 
 Your contract compiles to a script, and the script's hash (a fingerprint of its bytes) decides the contract's address
-on chain. [JuLC](/reference/glossary/#julc), the compiler JOUST uses to turn Java into Cardano scripts, produces
-different bytes in different versions. So a tool that bundled its own JOUST could build transactions for other
+on chain. The compiler that turns your `.jsc` or Java contract into a Cardano script
+([JuLC](/reference/glossary/#julc), or the Aiken compiler under the Aiken backend) produces different bytes in
+different versions. So a tool that bundled its own JOUST could build transactions for other
 scripts at other addresses. The dev host avoids that: it is always the project's own JOUST, with the project's
 generated clients, run as a separate process. The project's classes never load into the tool's process.
 
@@ -33,8 +34,8 @@ There are two hosts that speak the same protocol:
 
 | Project | Host | Runs |
 | --- | --- | --- |
+| npm | The Node host, `bin/joust-host.js` in the project's `@julclang/joust` | The JOUST runtime engine (Wasm) over `build/joust/contracts.json` |
 | Gradle | The JVM host, `org.julclang.state.host.DevHost` in `julc-state-host` | The project's main runtime class path, with the project's JDK 25+ toolchain |
-| npm | The Node host, `bin/joust-host.js` in the project's `@julclang/joust` | The JOUST engine (Wasm) over `build/joust/contracts.json` |
 
 ### What it does not do
 
@@ -46,17 +47,19 @@ credential from the project or the environment. The tool checks every transactio
 
 Usually not. `joust playground` builds the project, starts the host and talks to it for you. What you may notice:
 
-<Tabs>
-<TabItem label="npm project">
+<Tabs syncKey="build">
+<TabItem label="npm">
 
 - **The host needs a build.** It reads `build/joust/contracts.json`, which `joust build` writes.
 - **It runs the files it loaded at launch.** Editing or rebuilding the project later does not change a running
   session. **After a rebuild, start a new session** to use it.
 - **Versions must match.** Contracts built by another JOUST version than the installed runtime are refused: rebuild
   with `joust build`.
+- **No Aiken builds in npm projects.** The playground refuses an npm project that builds with Aiken
+  (`"onchain": "aiken"`), so it starts no host for one. A Gradle project's playground runs its Aiken contracts.
 
 </TabItem>
-<TabItem label="Gradle project">
+<TabItem label="Gradle">
 
 - **The project needs the plugin.** The JOUST Gradle plugin (`org.julclang.joust`) adds the `joustHostSpec` task,
   which writes `build/joust/host-spec.json`. `joust playground` runs `./gradlew build joustHostSpec`. A build written
@@ -67,9 +70,18 @@ Usually not. `joust playground` builds the project, starts the host and talks to
 - **Versions must match.** The plugin resolves the host and its serving adapter (`julc-state-serve`) at the plugin's
   own version. If your application selects another version of either, `joustHostSpec` fails ("incompatible host" or
   "incompatible adapter"). A jar with a manifest `Class-Path` also fails the task.
+- **Aiken builds are served.** Under `joust { onchain = 'aiken' }` the JVM host serves the `.jsc` contracts whose
+  validators Aiken built. Their descriptions name the backend and the script's hash (`x-joust.onchain`), and the
+  client checks that hash against the script before it uses the snapshot.
 
 </TabItem>
 </Tabs>
+
+{/* unreleased: the Aiken backend */}
+<Aside type="note" title="In the next release">
+The Aiken backend is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet.
+</Aside>
 
 In both, the playground says so when you rebuild: "the project was rebuilt: start a new session to use the new
 build".
@@ -77,21 +89,22 @@ build".
 **Some contracts and calls are not served.** The host prepares only transactions the tool can check before signing.
 It refuses:
 
-- calls that need a governor's approval (`@AuthorizedBy`), and contracts with `@Params` (listed, but not served);
+- calls that need a governor's approval (`authorized` in `.jsc`, `@AuthorizedBy` in Java), and contracts with params
+  (listed, but not served);
 - [batched intents](/contracts/batched-intents/);
-- [owned objects](/contracts/owned-objects/) moved into another instance, and `@Admits` actions;
-- [migrations](/contracts/upgrades/) (`@MigrateTo`);
-- [deposits](/contracts/deposits/) (`@Receives` actions, and calls that make deposits);
+- [owned objects](/contracts/owned-objects/) moved into another instance, and `admits` (`@Admits`) actions;
+- [migrations](/contracts/upgrades/) (`migrates to`, `@MigrateTo`);
+- [deposits](/contracts/deposits/) (`receives` actions, `@Receives` in Java, and calls that make deposits);
 - methods that [read other contracts](/contracts/reads-and-composition/), and other calls whose inputs only a prepare
   service can supply;
-- [staking and governance](/contracts/staking-and-governance/) purpose handlers, and `@Quorum` on creations;
+- [staking and governance](/contracts/staking-and-governance/) purpose handlers, and a quorum on creations;
 - keyed calls it cannot check, such as a removal whose method takes no `Ctx` (`unsupported/keyed`).
 
 Named views run only on the JVM host; the Node host serves the state and listings, not named views.
 
 <Aside type="note" title="Planned">
 
-Serving `@Params` contracts and `@AuthorizedBy` calls is planned, not available today.
+Serving contracts with params and `authorized` calls is planned, not available today.
 
 </Aside>
 
@@ -125,8 +138,47 @@ The reference client in this repository is the playground's:
 
 ### Launching the host
 
-<Tabs>
-<TabItem label="Gradle project">
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+<Steps>
+
+1. Build the project with its installed `joust build`. The host reads `build/joust/contracts.json`.
+
+2. Check that the real paths of `node_modules/@julclang/joust`, its `bin/joust-host.js` and the installed
+   `@julclang/joust-runtime` are inside the project.
+
+3. Launch the project-local entry from the trusted project root:
+
+   ```sh
+   node node_modules/@julclang/joust/bin/joust-host.js --stdio
+   ```
+
+   The host refuses to start (exit status 2) under `NODE_OPTIONS` or a preload option (`--require`, `--import`,
+   `--loader`). If one of its own modules is missing or outside the project, it writes one error frame with
+   `"id": null` (`bad/stageMismatch` or `unsupported/outsideProject`) and exits with status 1 before reading any
+   request: expect that frame.
+
+4. In `initialize`, set `build.snapshot` to the absolute project root and `build.digest` to the npm fingerprint.
+
+</Steps>
+
+The npm fingerprint is one directory entry at ordinal 0 over these files, each named by its real path relative to the
+project root, sorted by UTF-8 bytes, one `<sha256> 0 dir <path>` line each ending with a line feed, then hashed with
+SHA-256:
+
+- `build/joust/contracts.json`
+- `node_modules/@julclang/joust-runtime/`: `package.json`, `src/service.js`, `src/host-service.js`, `src/exnref.js`,
+  `engine/joust-runtime.js`, `engine/joust-runtime.js.wasm`
+- `node_modules/@julclang/joust/`: `package.json`, `bin/joust-host.js`, and `src/host/frames.js`, `guard.js`,
+  `launch.js`, `resolve.js`, `transport.js`, `worker.js`
+
+The entry reads its JavaScript closure into memory once at launch and runs only those bytes. A changed file later is a
+fingerprint mismatch (`bad/stageMismatch`); a module outside the project is `unsupported/outsideProject`. The
+playground's `npmFingerprint` and `launchNpmHost` in `host.js` do this.
+
+</TabItem>
+<TabItem label="Gradle">
 
 <Steps>
 
@@ -183,51 +235,6 @@ jar is one line with an empty path, so its line ends in `jar ` (with the space) 
 
 The host computes the same digest from its real class path in `initialize`, so a snapshot changed after you checked it
 is refused with `bad/stageMismatch`. In the playground, see `snapshotLaunch` and `launchGradleHost` in `gradle.js`.
-
-</TabItem>
-<TabItem label="npm project">
-
-<Aside type="caution">
-
-The npm path runs JOUST as Wasm built with GraalVM Web Image, which is experimental.
-
-</Aside>
-
-<Steps>
-
-1. Build the project with its installed `joust build`. The host reads `build/joust/contracts.json`.
-
-2. Check that the real paths of `node_modules/@julclang/joust`, its `bin/joust-host.js` and the installed
-   `@julclang/joust-runtime` are inside the project.
-
-3. Launch the project-local entry from the trusted project root:
-
-   ```sh
-   node node_modules/@julclang/joust/bin/joust-host.js --stdio
-   ```
-
-   The host refuses to start (exit status 2) under `NODE_OPTIONS` or a preload option (`--require`, `--import`,
-   `--loader`). If one of its own modules is missing or outside the project, it writes one error frame with
-   `"id": null` (`bad/stageMismatch` or `unsupported/outsideProject`) and exits with status 1 before reading any
-   request: expect that frame.
-
-4. In `initialize`, set `build.snapshot` to the absolute project root and `build.digest` to the npm fingerprint.
-
-</Steps>
-
-The npm fingerprint is one directory entry at ordinal 0 over these files, each named by its real path relative to the
-project root, sorted by UTF-8 bytes, one `<sha256> 0 dir <path>` line each ending with a line feed, then hashed with
-SHA-256:
-
-- `build/joust/contracts.json`
-- `node_modules/@julclang/joust-runtime/`: `package.json`, `src/service.js`, `src/host-service.js`, `src/exnref.js`,
-  `engine/joust-runtime.js`, `engine/joust-runtime.js.wasm`
-- `node_modules/@julclang/joust/`: `package.json`, `bin/joust-host.js`, and `src/host/frames.js`, `guard.js`,
-  `launch.js`, `resolve.js`, `transport.js`, `worker.js`
-
-The entry reads its JavaScript closure into memory once at launch and runs only those bytes. A changed file later is a
-fingerprint mismatch (`bad/stageMismatch`); a module outside the project is `unsupported/outsideProject`. The
-playground's `npmFingerprint` and `launchNpmHost` in `host.js` do this.
 
 </TabItem>
 </Tabs>
@@ -297,7 +304,7 @@ the project. It answers with:
 | Field | Content |
 | --- | --- |
 | `protocol`, `fingerprint`, `network` | The chosen version, the fingerprint it computed, your network echoed |
-| `capabilities` | `objects` and `quorum` (both hosts), `views` (named views; JVM host only), plus `keyed` and `maps` when a served contract uses keyed objects or MerkleMaps |
+| `capabilities` | `objects` and `quorum` (both hosts), `views` (named views; JVM host only), plus `keyed` and `maps` when a served contract uses keyed objects or BigMaps (MerkleMaps) |
 | `reads` | The `chain/read` kinds it may send |
 | `versions` | `build` (null for Gradle builds) and `engine` (`joust`, `julc` and others; null where unknown) |
 | `contracts` | Each contract's `name`, its `scriptHashes`, and `served: true` or an `unsupported` code (such as `"params"`) |
@@ -440,7 +447,7 @@ A failed call is a JSON-RPC error whose `data` has `kind`, `code`, `message`, `s
 | Kind | JSON-RPC code | Some codes |
 | --- | --- | --- |
 | `bad` | −32602 | `request`, `busy`, `network`, `nowDecreased`, `stageMismatch`, `tooLarge`, `readLimit`, `listingGone`, `conflict` |
-| `refusal` | −32001 | `require` (the contract's `Require.that`, with `.jsc` `sites`), `pending`, `prerequisite`, `cooldown` (with `retryAtSlot`), `expiredOnArrival` |
+| `refusal` | −32001 | `require` (the contract's `require` or `Require.that`, with `.jsc` `sites`), `pending`, `prerequisite`, `cooldown` (with `retryAtSlot`), `expiredOnArrival` |
 | `unsupported` | −32003 | `protocol`, `runtimeVersion`, `outsideProject`, `views`, `params`, `keyed`, `authorizedBy`, `unverifiable`, `read:<kind>` |
 | `internal` | −32603 (−32800 for `cancelled`) | `readFailed`, `inconsistentRead`, `unbalanced`, `evaluator`, `tooDeep`, `cancelled`, `deadline` |
 
@@ -466,6 +473,10 @@ kit's reference checker and agrees with it on every conformance vector. Its inpu
 vector: your request, anchors, resolved inputs and protocol parameters, plus the host's `result`. It returns
 `{ problems, sites, report }`; empty `problems` means the body may be shown for review and signed. The playground's
 page calls it before every signature.
+
+For a contract built with Aiken, the anchors you take from the snapshot include its description's `x-joust.onchain`
+(the backend and the script's hash). The checker refuses with `notVerifiable/onchain` a description whose
+`x-joust.onchain` is malformed, or whose hash is not the contract's policy: such anchors are not one build.
 
 ### Conformance
 

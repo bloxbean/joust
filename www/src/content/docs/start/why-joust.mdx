@@ -1,14 +1,15 @@
 ---
 title: Why JOUST
-description: The work a Cardano contract normally needs, what JOUST does instead, what it generates and checks for you, and where the project stands today.
+description: The work a Cardano contract normally needs, what JOUST does instead, what it generates and checks for you, who it is for, and where the project stands.
 ---
 
 import { Aside, Card, CardGrid, LinkCard, Tabs, TabItem } from '@astrojs/starlight/components';
 
-JOUST (State Contract Simplified, pronounced "jowst") lets you write a Cardano smart contract as a **state record plus pure
-static methods**, much as you would write an account-based contract. From that one class it generates the on-chain
-validator and a typed off-chain client. The same Java method runs in both places: on your machine to build the
-transaction, and on chain to check it.
+JOUST (State Contract Simplified, pronounced "jowst") lets you write a Cardano smart contract as **a state and the
+actions that change it**, much as you would write an account-based contract. You write it in `.jsc`, JOUST's small
+contract language, or in Java. From that one source JOUST generates the on-chain validator and a typed client for
+TypeScript or Java. The same rules run in both places: in your app, to build the transaction, and on chain, to check
+it.
 
 ## The problem: a contract is three programs
 
@@ -46,8 +47,42 @@ off chain, in another shape, and keep in sync by hand.
 
 ## The JOUST model: state plus actions
 
-In JOUST you describe the state and the transitions, and nothing else. This is the whole counter contract from
-[`examples/counter`](https://github.com/bloxbean/joust/blob/main/examples/counter/src/main/java/org/julclang/state/examples/counter/Counter.java):
+In JOUST you describe the state and the transitions, and nothing else. This is the whole counter that
+`npm create joust` writes for you: anyone can increment it, and only its owner can reset or close it.
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="js/create-joust/variants/jsc/contracts/app/Counter.jsc (comments left out)"
+jsc 1
+package app
+
+contract Counter(maxDatumBytes = 128) {
+  state { count: Int, owner: Key }
+
+  init() {
+    return { count: 0, owner: caller }
+  }
+
+  action increment(by: Int) {
+    require(by > 0, "increment must be positive")
+    return { ...state, count: count + by }
+  }
+
+  action reset() only owner {
+    return { ...state, count: 0 }
+  }
+
+  destroy close() only owner {
+    pay(owner, balance)
+  }
+
+  view count(): Int = count
+}
+```
+
+</TabItem>
+<TabItem label="Java">
 
 ```java title="examples/counter/.../Counter.java"
 @StateContract(maxDatumBytes = 128)
@@ -85,132 +120,114 @@ public class Counter {
 }
 ```
 
-No UTxOs, no datums, no redeemers, no thread tokens. The application code is just as plain:
+</TabItem>
+</Tabs>
 
-```java title="examples/counter/.../CounterApp.java"
+No UTxOs, no datums, no redeemers, no thread tokens. The code that calls it is just as plain:
+
+<Tabs syncKey="client">
+<TabItem label="JavaScript">
+
+```js title="js/create-joust/variants/node/index.js (abridged)"
+const counter = new Counter(rt.options('app.Counter'));   // the client joust build generated
+const { instance } = await counter.deploy(wallet, {});     // init: a new counter, owned by this wallet
+await instance.increment(wallet, { by: 5n });              // anyone may call it
+await instance.increment(wallet, { by: 0n })              // refused: increment must be positive; nothing is signed
+  .catch((e) => console.log('refused', e.message));
+await instance.close(wallet);                              // owner only; the deposit goes back to the owner
+```
+
+</TabItem>
+<TabItem label="Java">
+
+```java title="examples/counter/.../CounterApp.java (abridged)"
 CounterClient counter = CounterClient.deploy(runtime, alice);   // creates an instance; alice owns it
 counter.increment(bob, BigInteger.valueOf(5));                   // anyone can increment
 counter.reset(bob);                                              // RequireException: bob is not the owner, nothing submitted
 counter.close(alice);                                            // the 2.2 ADA deposit goes back to alice
 ```
 
+</TabItem>
+</Tabs>
+
 ## One method, run twice
 
-![One method, run twice: off chain on the JVM to build the transaction, on chain in the validator to enforce it](../../../assets/diagrams/same-method.svg)
+![One method, run twice: off chain to build the transaction, on chain in the validator to enforce it](../../../assets/diagrams/same-method.svg)
 
 The idea that makes this work is to compute off chain and re-check on chain with the same code:
 
 ```text
-on your machine:   next = Counter.increment(current, by)        -> build a transaction whose new datum is `next`
-on chain:          Counter.increment(datumIn, redeemer.by) == datumOut   (the validator re-runs the same method)
+in your app:   next = increment(current, by)                -> build a transaction whose new datum is `next`
+on chain:      increment(datumIn, redeemer.by) == datumOut   (the validator re-runs the same function)
 ```
 
-[JuLC](https://julc.dev) compiles a subset of Java to UPLC, Cardano's on-chain language, and its data types
-(records, `JulcList`, `JulcMap`) also run as plain Java. So the method you wrote is both the transaction builder's
-logic and the validator's logic. There is no second implementation to keep in sync.
+A `.jsc` contract is lowered to a Java contract, and [JuLC](https://julc.dev) compiles that to UPLC, Cardano's
+on-chain language. Off chain, JOUST's runtime runs the same functions: compiled to UPLC in Node and in pages, as the
+Java methods themselves on the JVM. So the rule your app checks before signing is the rule the validator enforces,
+and there is no second implementation to keep in sync. (With the Aiken backend, below, the validator re-runs an Aiken
+translation of the same functions, and JOUST's tests hold the two to the same verdicts.)
 
 Two practical consequences:
 
-- **Rules fail early and cheaply.** The generated client runs your method first. A failing `Require.that` throws a
-  `RequireException` with your message before anything is built or submitted, and costs nothing.
-- **You test the real thing.** The same method is unit-testable as plain Java, and the testkit evaluates the
-  validator as compiled, against the transactions the runtime builds.
+- **Rules fail early and cheaply.** The generated client runs your function first. A failing `require` refuses the
+  call with your message before anything is built or signed, and costs nothing.
+- **You test the real thing.** `npm test` makes your calls on an in-memory ledger, with no chain, and evaluates the
+  compiled validator on every transaction the runtime builds.
 
 ## What is generated and checked for you
 
-For each `@StateContract` class, the JOUST annotation processor generates:
+For each contract, the build generates:
 
-- **`<Name>Validator`:** a JuLC multi-validator (minting and spending in one script), compiled to UPLC.
-- **`<Name>Client`:** a typed client on [cardano-client-lib](https://github.com/bloxbean/cardano-client-lib), with
-  one method per action, destroy and view.
-- **A description** (`META-INF/joust/<package>.<Name>.json`): a CIP-57 schema plus JOUST metadata, from which
-  JavaScript clients are generated.
+- **The validator:** one script for minting and spending, compiled to UPLC.
+- **A typed client:** a JavaScript module with TypeScript types, for Node and pages, and a Java client on
+  [cardano-client-lib](https://github.com/bloxbean/cardano-client-lib) for the JVM. Each has one method per action,
+  destroy and view.
+- **A description** (`Counter.json`): a CIP-57 schema plus JOUST metadata, which a page uses to check each transaction
+  before a wallet signs it.
 
-The generated validator enforces these invariants ([Security model](/contracts/security-model/)), whatever your
-methods do:
+Whatever your functions do, the generated validator makes the checks in the table above: one thread token per
+instance, minted once from a seed; exactly one continuing output at the same address, whose inline datum is your
+function's result; the exact value, with no lovelace skimmed and no token dust; the caller's signature and the time
+bounds checked against the transaction; tagged payouts; a destroy that pays out everything and burns the token; and a
+state that can never outgrow its deposit. The [Security model](/contracts/security-model/) lists each check and the
+attack it stops.
 
-| ID | The validator enforces |
-|---|---|
-| I1 | One seed UTxO gives one instance: it is consumed, and exactly one thread token is minted, named by its hash |
-| I2 | The initial datum equals your `@Init` result, at the contract's address |
-| I3 | Exact value: no lovelace skimmed or added, no token dust; a destroy allocates everything |
-| I4 | Exactly one continuing output, at the same address, whose inline datum equals your method's result |
-| I5, I6 | The `Ctx` caller signed; `received`, `balance` and the validity bounds match the transaction |
-| I7 | Every payout is paid, tagged with this instance's input, so one output cannot satisfy two instances |
-| I8, I9 | A destroy burns the thread token; the burn redeemer can only burn |
-| I10 | UTxOs at the script address without a thread token can never be spent |
-| I11 | `@OnlyOwner`, `@SignedBy`, `@ValidAfter`, `@ValidBefore` hold against the current state |
-| I12 | State outputs sit at the script's own address, with no reference script attached |
-| I13 | The serialised state never exceeds `maxDatumBytes`, so no call can outgrow the deposit |
-| I14 | Actions never spend the min-ADA deposit |
+The **attack suite** mutates every accepted transaction in each way these checks forbid, and requires the validator
+to reject every mutation. The examples run all of it; `npm test` runs part of it on every call your test makes. See
+[Testing](/contracts/testing/).
 
-Each example runs the **attack suite** (`Attacks` in `julc-state-testkit`), which mutates every accepted
-transaction in each way these invariants forbid and checks that the validator rejects every mutation. See
-[Testing](/contracts/testing/) and the [Security model](/contracts/security-model/).
+{/* unreleased: the Aiken backend; script sizes measured with the JuLC on main */}
+<Aside type="note" title="In the next release">
+The Aiken backend and the script sizes on this page are from `main` and come with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have them yet.
+</Aside>
 
-The cost is measured, not guessed: the counter's validator is 5,631 bytes, and an `increment` costs 73.4M CPU and
-213k memory units on chain (from the budgets table in
-[`examples/README.md`](https://github.com/bloxbean/joust/blob/main/examples/README.md), measured by the harness
-tests).
+The cost is measured, not guessed: the Java example counter's validator (`examples/counter`) is 3,407 bytes (the
+`npm create joust` template's is 3,436, by the same measure), and an `increment` costs 69.5M CPU and 178k memory units, measured on Yaci DevKit with the compiler of the next release
+([the measurements](https://github.com/bloxbean/joust/blob/main/docs/research/julc-0.1.0-pre24-impact.md)). {/* joust-version-ok: 0.1.0-pre24-impact.md */}
 
-## Java first; .jsc and JavaScript too
+## Your choice of validator
 
-Java is JOUST's first-class language: you write the contract in Java (or in `.jsc`, a smaller syntax that lowers to
-the same Java) and call it from Java through a generated client on cardano-client-lib. JavaScript is supported too,
-experimentally: its toolchain and runtime run as WebAssembly built with GraalVM Web Image, itself experimental.
+By default JuLC compiles the validator. For a `.jsc` contract you can choose [Aiken](https://aiken-lang.org) instead
+(`npm create joust@latest my-app -- --onchain aiken`). JOUST then generates the validator as an Aiken project,
+compiles it with a pinned Aiken compiler and keeps the project for you to read and audit. The client, the description,
+the datum and redeemer encodings and the transactions stay the same; only the script and its hash change.
 
-<Tabs syncKey="lang">
-<TabItem label="Java">
-
-Write the contract in Java and build it with Gradle on JDK 25. The processor generates the validator and a Java
-client; the [Java runtime](/apps/java-runtime/) builds, submits and confirms transactions. Start with the
-[Java quick start](/start/quick-start-java/).
-
-</TabItem>
-<TabItem label=".jsc">
-
-```jsc
-jsc 1
-package app
-
-contract Counter(maxDatumBytes = 128) {
-  state { count: Int, owner: Key }
-
-  init() {
-    return { count: 0, owner: caller }
-  }
-
-  action increment(by: Int) {
-    require(by > 0, "increment must be positive")
-    return { ...state, count: count + by }
-  }
-}
-```
-
-`.jsc` reads like TypeScript, with immutable values, and is lowered to a Java `@StateContract`, then compiled exactly
-like hand-written Java. It is a preview. See [.jsc](/languages/jsc/).
-
-</TabItem>
-<TabItem label="JavaScript">
-
-**Experimental.** The npm path needs only Node: the toolchain compiles `.java` and `.jsc` contracts in Node (no JDK), and pages and
-Node apps call them through generated JavaScript clients, with a CIP-30 browser wallet signing. Start with the
-[npm quick start](/start/quick-start-npm/) and [JavaScript clients](/apps/javascript-clients/).
-
-</TabItem>
-</Tabs>
+Choose Aiken to read and audit the validator in Aiken, not to save bytes: with the compiler of the next release,
+JuLC's scripts are smaller on most of the contracts measured. The Aiken backend is a preview;
+[For Aiken developers](/start/for-aiken-developers/) explains it.
 
 ## Beyond one state UTxO
 
-![Six kinds of state: inline, MerkleMaps, owned objects, batched intents, native assets, keyed objects](../../../assets/diagrams/state-kinds.svg)
+![Six kinds of state: inline, BigMaps, owned objects, batched intents, native assets, keyed objects](../../../assets/diagrams/state-kinds.svg)
 
 A single state UTxO can be updated about once per block, and holds only what fits in one datum. JOUST makes the way
 state maps onto UTxOs an explicit choice, so you can pick the one your contract needs:
 
 <CardGrid>
-<Card title="MerkleMaps" icon="seti:db">
+<Card title="BigMaps" icon="seti:db">
 Unbounded maps (token balances, registries) in a 32-byte root, with proofs checked by a shared verifier.
-[MerkleMaps](/contracts/merklemaps/)
+[BigMaps](/contracts/merklemaps/)
 </Card>
 <Card title="Owned objects" icon="seti:folder">
 One UTxO per user object beside shared state, so users never contend with each other.
@@ -235,11 +252,17 @@ upgrades, and deposits between contracts. [How JOUST works](/start/how-it-works/
 
 ## Who it is for
 
-- **Java developers** who want to write Cardano contracts without learning a new language or the eUTxO plumbing.
-- **JavaScript and TypeScript developers** who want a typed client and a page that verifies every transaction before
-  the wallet signs it.
-- **Cardano developers** who want the safety invariants generated, attack-tested and the same every time, and the
-  business logic written once.
+- **Developers from any language** (TypeScript or JavaScript, Python, Rust, Go and others), often new to Cardano.
+  You write the contract in `.jsc`, call it from TypeScript or JavaScript, and need only Node 22: no JDK. Start with
+  the [Quick start](/start/quick-start/).
+- **Aiken developers**, who know eUTxO and want the plumbing generated (the transactions, the off-chain checks, the
+  typed client, a page that verifies every transaction before the wallet signs it) with the validator still in Aiken.
+  Start with [For Aiken developers](/start/for-aiken-developers/).
+- **Java developers**, who can write and call the same contracts in Java, with Gradle and cardano-client-lib. Start
+  with [JOUST for Java](/java/).
+
+`.jsc` is JOUST's default language, and a preview: a later JOUST may compile the same file to a different script hash,
+and an independent security review of how `.jsc` compiles to the validator is still to come.
 
 JOUST is not the right tool if you need to hand-tune every byte of a script, or if your design depends on a
 transaction shape that the state-machine model does not express. Generated checks cost bytes and budget, though
@@ -252,21 +275,23 @@ the examples stay far below the limits (see [Fees and script size](/contracts/fe
 JOUST is an experimental project created mainly for research and exploration of state-oriented smart contracts on
 Cardano. It is AI-generated, with human-assisted design, testing and verification. **Do not use it in production.**
 
-It is pre-release. Its releases are listed on the [releases page](https://github.com/bloxbean/joust/releases): the
-Maven modules are in the BloxBean release repository, `https://repo.bloxbean.org/maven/releases` (nothing is on Maven
-Central yet), and the npm packages (`@julclang/joust`, `@julclang/joust-runtime`, `@julclang/state-client`,
-`create-joust`) are on npmjs.org. Both quick starts walk through the setup.
+It is pre-release. Its releases are listed on the [releases page](https://github.com/bloxbean/joust/releases). The npm
+packages (`create-joust`, `@julclang/joust`, `@julclang/joust-runtime`, `@julclang/state-client`) are on npmjs.org.
+The Maven modules are in the BloxBean release repository, `https://repo.bloxbean.org/maven/releases`, and recent
+releases are on Maven Central too. The quick starts walk through the setup.
 
 </Aside>
 
 What works today: every example in [`examples/`](/reference/examples/) is generated, tested against the attack
 suite, and runs end to end on [Yaci DevKit](/apps/networks-and-providers/), a local Cardano network. The optimistic
-L2 (`examples/rollup`) is a working spike, not a product. APIs can still change before the first release; the
+L2 (`examples/rollup`) is a working spike, not a product. APIs can still change before the first stable release; the
 [Status and roadmap](/project/status-and-roadmap/) page tracks what is next.
 
 ## Next steps
 
-<LinkCard title="How JOUST works" description="The processor, the generated validator and client, and the runtime." href="/start/how-it-works/" />
-<LinkCard title="Quick start: Java & Gradle" description="Set up a project, build the counter, run it on DevKit." href="/start/quick-start-java/" />
-<LinkCard title="Quick start: npm & JavaScript" description="Create a project with npm and no JDK." href="/start/quick-start-npm/" />
+<CardGrid>
+<LinkCard title="Quick start" description="Create a .jsc project with npm, test it offline, then run it on DevKit." href="/start/quick-start/" />
 <LinkCard title="Your first contract" description="The counter, step by step." href="/start/first-contract/" />
+<LinkCard title="For Aiken developers" description="The same .jsc contract, with its validator generated in Aiken." href="/start/for-aiken-developers/" />
+<LinkCard title="JOUST for Java" description="Write and call contracts in Java with Gradle." href="/java/" />
+</CardGrid>

@@ -1,21 +1,30 @@
 ---
 title: Fees and script size
-description: What a JOUST call costs on Cardano (size fee, execution units, reference-script fee), measured script sizes and budgets, the 16 KB limit, and how to stay small.
+description: What a JOUST call costs on Cardano (size fee, execution units, reference-script fee), measured script sizes and budgets for JuLC and Aiken builds, the limits, and how to stay small.
 ---
 
 import { Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
 Every JOUST call is a Cardano transaction, and its fee is set by the ledger's rules, not by JOUST. But the generated
 validator's size and cost are a large part of that fee, and they decide what fits in one transaction. This page
-explains the fee, gives the measured numbers for the examples, and lists what you can do to keep a contract small.
+explains the fee, gives measured numbers for the examples under both on-chain backends, and lists what you can do to
+keep a contract small.
+
+{/* unreleased: the smaller JuLC scripts; the Aiken backend; joust scenario */}
+<Aside type="note" title="In the next release">
+The figures on this page were measured on `main`, with the JuLC compiler of the next JOUST release (its compact
+optimisation profile, about 19 % smaller scripts than before), and with the Aiken backend and `joust scenario`, which
+are on `main` too. The newest [release](https://github.com/bloxbean/joust/releases) has none of them yet: its scripts
+are larger and have other hashes.
+</Aside>
 
 ## What a call costs
 
-A Cardano transaction pays three things (mainnet parameters, as [ADR-0008](https://github.com/bloxbean/joust/blob/main/docs/adr/0008-option-h-fees-and-size.md) uses them):
+A Cardano transaction pays three things (mainnet parameters):
 
 | Part | Rule | What drives it in JOUST |
 |---|---|---|
-| **Size fee** | 155,381 lovelace plus 44 per byte of the transaction | inputs, outputs, the inline datum (your state), the redeemer (arguments, `Ctx`, events), collateral, witnesses |
+| **Size fee** | 155,381 lovelace plus 44 per byte of the transaction | inputs, outputs, the inline datum (your state), the redeemer (arguments, the transaction context, events), collateral, witnesses |
 | **Execution** | 0.0577 lovelace per memory unit and 0.0000721 per CPU step | the generated checks plus your method, for every script that runs |
 | **Reference scripts** | 15 lovelace per byte of every reference script the transaction reads (the first 25,600-byte tier; more costs more per byte) | the size of the compiled validator, and of any shared verifier the call uses |
 
@@ -23,60 +32,62 @@ A **reference script** is a script stored in a UTxO on chain (CIP-33). A transac
 script's bytes, but since Conway it pays for them by size. JOUST validators are always read by reference, so their
 size is a fixed charge on every call.
 
-What a call costs, from ADR-0008 (mainnet parameters, a transaction of about 1.2 KB):
+Some calls, as recorded on Yaci DevKit from the Java examples' flows (fee is the whole transaction's; CPU and memory
+are every script's in it):
 
-| Call | Size fee | Execution | Reference script | Total |
-|---|---|---|---|---|
-| counter increment | 0.208 | 0.018 | 0.084 | **0.310 ADA** |
-| market buy | about 0.25 | 0.106 | 0.170 + 0.011 | **about 0.54 ADA** |
+| Call | CPU | Memory | Fee |
+|---|---:|---:|---:|
+| Counter `increment` | 69.5 M | 178 k | 0.254 ADA |
+| Dex `addLiquidity` | 295.3 M | 850 k | 0.436 ADA |
+| Dex `swapAdaForToken` | 212.5 M | 605 k | 0.402 ADA |
+| Pool, a batch of 4 intents | 983.0 M | 2,712 k | 0.562 ADA |
+| Token `transfer` (a BigMap, with the map verifier) | 477.4 M | 1,556 k | 0.527 ADA |
 
-For a simple call the size fee is now the largest part; the reference-script fee is next.
+For a simple call the size fee is the largest part; the reference-script fee is next. Fees fall less than budgets
+when a script gets cheaper, because a fee also pays for the transaction's bytes.
 
 ## Reference scripts in JOUST
 
 JOUST publishes each contract's validator once, as a reference script at the contract's own address, and every
 transaction reads it from there:
 
+- on the npm path, `joust deploy` publishes it and records it in `build/joust/deployments.<network>.json`;
 - the Java runtime publishes it on the first `deploy` of a contract type (`StateContractHandle.ensureReferenceScript`),
-  and finds it on chain afterwards;
-- on the npm path, `joust deploy` publishes it and records it in `build/joust/deployments.<network>.json`.
+  and finds it on chain afterwards.
 
 The reference-script UTxO holds no thread token, so the validator never lets it be spent (junk UTxOs at a script
 address are never spendable). Its min-ADA deposit, about 4.3 lovelace per script byte plus a margin, stays locked
 with it for good.
 
-Shared scripts (the MerkleMap verifier, the output verifier) are published the same way, once per network, and are
-read only by calls that use them.
+Shared scripts (the BigMap verifier, the output verifier) are published the same way, once per network, and are read
+only by calls that use them.
 
-## Measured sizes and budgets
+## Measured sizes
 
-Exact bytes of each compiled script, and per-script execution budgets from the harness tests, after the ADR-0008
-optimisations. Compiled by JuLC for `plutus-v3-pv11` with the `pv11-safe` optimisation. For scale: a transaction may
-use at most 10,000M CPU steps and 14M memory units on mainnet (16.5M memory on DevKit).
+Script sizes in bytes, as the runtime measures them before it publishes a reference script (the double-wrapped CBOR),
+before any params are applied. For scale: a reference script may be at most 15,000 bytes, and a transaction may use
+at most 10,000 M CPU steps and 14 M memory units on mainnet (16.5 M memory on DevKit).
 
-These tables were measured with JuLC's `pv11-safe` profile, on an earlier build of these examples. JOUST now builds
-with JuLC's COMPACT profile (`pv11-compact-preview2`). In a separate comparison, across JOUST's 96 validators and 188
-script transactions recorded on DevKit, COMPACT made the scripts about 19 % smaller and the calls about 17 % cheaper in
-CPU and 23 % cheaper in memory; the figures in these tables are not those.
+| Example | Java (`examples/<name>`) | `.jsc` twin (`examples/dsl`) |
+|---|---:|---:|
+| Counter | 3,407 | 3,436 (the `npm create joust` template) |
+| Vault | 3,962 | 4,028 |
+| Escrow | 3,619 | 3,781 |
+| Pool | 6,426 | 6,500 |
+| Dex | 8,548 | 9,218 |
+| Market | 9,237 | 9,866 |
+| Token | 7,930 | 7,898 |
+| StakedVault | 8,440 | 8,555 |
+| Registry (keyed objects) | 10,289 | 10,382 |
 
-| Contract | Script size | Call | CPU | Mem |
-|---|---|---|---|---|
-| Counter | 5,631 B | increment | 73.4M | 213k |
-| | | close (spend + burn) | 94.1M + 17.6M | 317k + 64k |
-| Vault | 6,273 B | deposit | 99.4M | 303k |
-| | | withdraw | 140.6M | 445k |
-| Escrow | 5,688 B | release / refund (spend + burn) | 92.1M + 17.6M | 309k + 64k |
-| Crowdfund | 7,976 B | contribute | 132.8M | 385k |
-| | | refund, 27 backers (at capacity) | 286.6M | 559k |
-| Bank | 7,920 B | withdraw (owned, `@Shared` read) | 171.4M | 547k |
-| Pool | 9,586 B | batch of 10 donations (all scripts) | 4,629.8M | 13,976k |
-| Token | 11,718 B (+ MapVerifier 4,700 B) | transfer (spend + verifier) | 218.4M + 502.3M | 707k + 1,901k |
-| Dex | 12,008 B (+ OutputVerifier 703 B) | swapAdaForToken (spend + verifier) | 221.6M + 21.2M | 688k + 86k |
-| Market | 11,325 B | buy (spend + mint + verifier) | 345.7M + 24.0M + 35.3M | 1,127k + 100k + 145k |
-
-The full table, every call of every example, is in [`examples/README.md`](https://github.com/bloxbean/joust/blob/main/examples/README.md#script-sizes-and-budgets).
-Other measured sizes: Treasury 9.1 KB before its params are applied (ADR-0009), CounterV1 5.9 KB and CounterV2 6.9 KB
-(ADR-0011), Pot 8.6 KB and Stall 9.4 KB (ADR-0011 §7). Maps and native assets together reach about 14.3 KB.
+The Java column is from the repository's measurement of every validator after the compiler update
+([`docs/research/julc-0.1.0-pre24-impact.md`](https://github.com/bloxbean/joust/blob/main/docs/research/julc-0.1.0-pre24-impact.md)); {/* joust-version-ok: 0.1.0-pre24-impact.md */}
+the `.jsc` column is the same measure of the scripts `npx joust build` writes into `build/joust/contracts.json`.
+`npx joust build` itself prints a figure 6 bytes smaller for each contract (the compiler's size, without the two CBOR
+wrappers: 3,430 for the template's counter), so add 6 to compare its output with this table. A `.jsc` contract is within about 8 % of its Java twin, since both
+go through the same generator. The largest `.jsc` examples are about 10.9 KB, which leaves about
+4 KB under the limit. Sixteen keyed types in one contract now fit (13,464 bytes), and that case is created on DevKit
+in a test.
 
 Two observations from these numbers:
 
@@ -85,27 +96,56 @@ Two observations from these numbers:
 - **Size grows with features.** Each feature a contract uses (assets, maps, owned objects, moves) adds generated code
   to its one validator.
 
-## What ADR-0008 changed
+## JuLC and Aiken
 
-ADR-0008 cut the generated checks' cost by 30 to 60 % for plain contracts and the scripts by about 2.4 KB, with no
-source change and no change to what is checked. The main moves:
+A `.jsc` contract can also be built with the [Aiken backend](/languages/aiken-backend/): the same source, the same
+client and transactions, and a validator written in Aiken that an Aiken developer can read and audit. It is not a way
+to get smaller scripts. With the JuLC compiler of the next release, JuLC is smaller on most contracts:
 
-- the exact value check (I3) became a single Data equality against the canonical value, built directly, instead of
-  generic value arithmetic and comparison;
-- token lookups walk only one policy's map (`ledgerTokensOf`) instead of flattening whole values;
-- the mint checks and the unique-output search became one-pass loops;
+| Measured on | JuLC | Aiken |
+|---|---:|---:|
+| The 24 contracts of the first Aiken milestone, total bytes | 133,818 | 163,245 |
+| The same 24, contracts where the backend is smaller | 24 | 0 |
+| All 66 contracts both backends build, total bytes | 455,009 | 528,487 |
+| The same 66, contracts where the backend is smaller | 58 | 8 |
+
+On 57 measured calls of the 24 contracts, JuLC uses 0.81 times Aiken's CPU and 0.84 times its memory, and it is
+cheaper on 48 of them in both. The eight contracts that are smaller as Aiken are
+Armory, Bounds, Ledger, MapInbox, MapVotes, Points, Shelf and Token (all in `examples/dsl`). For example, with the
+npm build on `main`:
+
+| Contract | JuLC | Aiken |
+|---|---:|---:|
+| Token | 7,892 | 6,766 |
+| MapVotes | 9,024 | 7,290 |
+| Bounds | 6,473 | 5,049 |
+| Vault | 4,022 | 4,183 |
+| Escrow | 3,775 | 3,861 |
+
+So a contract can fit the 15,000-byte limit under one backend and not the other. An Aiken script over the limit is
+refused at build time with `JSC1400` (its size and the limit in the message), and no undeployable script is written;
+build that contract with JuLC. A traced build (for debugging) over the limit only warns.
+
+## How the generated checks are kept cheap
+
+The generated checks were tuned for cost with no source change and no change to what is checked:
+
+- the exact value check is a single data equality against the canonical value, built directly, instead of generic
+  value arithmetic and comparison;
+- token lookups walk only one policy's map instead of flattening whole values;
+- the mint checks and the unique-output search are one-pass loops;
 - asset-aware transitions share one settlement helper.
 
-Two ideas were measured and rejected: JuLC's `pv11-costed` profile gave byte-identical scripts, and stripping
-`Require` messages saved only 100 to 300 bytes per contract at the cost of every failure reason.
+Stripping `require` messages was measured and rejected: it saved only 100 to 300 bytes per contract at the cost of
+every failure reason.
 
 ## Limits
 
 | Limit | Value | Consequence |
 |---|---|---|
 | Transaction size | 16 KB (16,384 bytes) | everything in the transaction, reference scripts excluded, must fit |
-| Reference script the runtime publishes | 15,000 bytes | the runtime refuses an applied script larger than this |
-| Execution per transaction | 10,000M CPU, 14M memory (mainnet) | bounds batches (about 8 intents) and compositions |
+| Reference script the runtime publishes | 15,000 bytes | the runtime refuses an applied script larger than this; the Aiken build refuses one (`JSC1400`) |
+| Execution per transaction | 10,000 M CPU, 14 M memory (mainnet) | bounds batches (about 8 intents) and compositions |
 | State size | `maxDatumBytes` | see [State and lifecycle](/contracts/state-and-lifecycle/) |
 
 Composition adds up: a transaction that touches several contracts pays every reference script it reads and every
@@ -113,19 +153,22 @@ script it runs, within one transaction's limits.
 
 ## Keeping scripts small and calls cheap
 
-- **Skip `Ctx` where you don't need it.** A method without `Ctx` has no caller signature, no validity interval and a
-  smaller redeemer. Counter's `increment` has none.
-- **Use annotations for simple policies.** `@SignedBy` and `@ValidAfter` are one generated check each, and the client
-  checks them before building.
+- **Read the transaction context only where you need it.** In `.jsc`, a method that never reads `caller`, `received`,
+  `balance`, `validFrom` or `validTo` takes no context; in Java, leave out the `Ctx` parameter. Such a method has no
+  caller signature, no validity interval and a smaller redeemer. The counter's `increment` has none.
+- **Use modifiers for simple policies.** `only f`, `after f` and `before f` (`@SignedBy`, `@ValidAfter`,
+  `@ValidBefore`) are one generated check each, and the client checks them before building.
 - **Keep the state small.** The datum is paid for in every transaction that writes it (size fee), and it sets the
-  deposit. Store hashes or roots for large data ([MerkleMaps](/contracts/merklemaps/)).
-- **Keep `Require` messages short.** Each is in the script.
-- **Use only the features you need.** Native assets, MerkleMaps and owned objects each add generated code; a contract
-  that uses three owned types plus moves plus maps has exceeded 16 KB.
+  deposit. Store hashes or roots for large data ([BigMaps](/contracts/merklemaps/)).
+- **Keep `require` messages short.** Each is in the script.
+- **Use only the features you need.** Native assets, BigMaps and owned objects each add generated code; watch the
+  size `joust build` prints.
 - **Move heavy logic into a shared withdraw-zero script** when a contract nears the size limit. This helps with the
   16 KB transaction limit only: the transaction still reads that script, and pays for its bytes.
 - **Compose calls.** Several calls in one transaction share the fixed part of the size fee
   ([Reads and composition](/contracts/reads-and-composition/)).
+- **Measure.** `npx joust scenario test --profile` records each call's fee, sizes and budgets, and `--compare` shows
+  what a change did ([the CLI reference](/reference/joust-cli/#compare-transaction-costs)).
 
 ## Known issues
 
@@ -134,7 +177,7 @@ script it runs, within one transaction's limits.
 - **Script size** ([#34](https://github.com/bloxbean/joust/issues/34)). The reference-script fee is charged on every
   call, so every kilobyte removed saves 15,000 lovelace per transaction. The issue plans a size report per generated
   function, trimming unused generated helpers per contract, and possibly moving creation and closing out of the spend
-  script (an ADR-level change). Any change to the generated validators changes script hashes and addresses.
+  script. Any change to the generated validators changes script hashes and addresses.
 - **Fee estimate for wallet-prepared transactions** ([#33](https://github.com/bloxbean/joust/issues/33)).
   Transactions prepared for a CIP-30 wallet (pages, `joust dev`) are estimated with one more key witness than the
   wallet adds, so they overpay by the size of one witness (a few thousand lovelace). It never underpays. The fix is
@@ -144,15 +187,16 @@ script it runs, within one transaction's limits.
 
 ## Reference
 
-- [ADR-0008](https://github.com/bloxbean/joust/blob/main/docs/adr/0008-option-h-fees-and-size.md): the optimisations and the cost tables
-- [`examples/README.md`](https://github.com/bloxbean/joust/blob/main/examples/README.md): sizes and budgets of every example
+- [`docs/research/julc-0.1.0-pre24-impact.md`](https://github.com/bloxbean/joust/blob/main/docs/research/julc-0.1.0-pre24-impact.md): every validator's size and every recorded call's budget, before and after the compiler update, and the JuLC and Aiken comparison {/* joust-version-ok: 0.1.0-pre24-impact.md */}
+- [`examples/README.md`](https://github.com/bloxbean/joust/blob/main/examples/README.md): every example's calls
 - [`StateContractHandle.java`](https://github.com/bloxbean/joust/blob/main/julc-state-runtime/src/main/java/org/julclang/state/runtime/StateContractHandle.java): reference-script publishing and the 15,000-byte check
+- The design and its reasons: [Architecture decisions](/project/architecture-decisions/)
 
 ## Next steps
 
 <CardGrid>
+<LinkCard title="On-chain backends: JuLC and Aiken" href="/languages/aiken-backend/" description="Build a .jsc contract's validator with Aiken." />
 <LinkCard title="Security model" href="/contracts/security-model/" description="What the generated checks buy you." />
-<LinkCard title="Testing" href="/contracts/testing/" description="Measure budgets in the harness." />
+<LinkCard title="Testing" href="/contracts/testing/" description="Profile calls offline and measure budgets." />
 <LinkCard title="Reads and composition" href="/contracts/reads-and-composition/" description="Several calls in one transaction." />
-<LinkCard title="Deploy to preview" href="/tutorials/deploy-preview/" description="Publish reference scripts on a public testnet." />
 </CardGrid>

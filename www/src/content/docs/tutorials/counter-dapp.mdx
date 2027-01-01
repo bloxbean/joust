@@ -1,25 +1,38 @@
 ---
 title: A counter dApp in the browser
-description: Build the template's Counter dApp end to end, from the Java contract to a page that prepares, checks and signs its own transactions.
+description: Build the template's Counter dApp end to end, from the .jsc contract to a page that prepares, checks and signs its own transactions.
 ---
 
-import { Aside, Steps, LinkCard, CardGrid, FileTree } from '@astrojs/starlight/components';
-
-<Aside type="caution" title="Experimental">
-The npm path runs JOUST's toolchain and runtime as WebAssembly built with GraalVM Web Image, which is itself experimental. Java with Gradle and cardano-client-lib is the supported, first-class path: see [Quick start: Java](/start/quick-start-java/).
-</Aside>
+import { Aside, Steps, LinkCard, CardGrid, FileTree, Tabs, TabItem } from '@astrojs/starlight/components';
 
 In this tutorial you build the Counter dApp that `npm create joust` gives you, and read every file that makes it work.
 At the end you have a page, served on Yaci DevKit, that creates counters, increments them and closes them, with each
 transaction prepared in the page itself, checked by the page and signed by a wallet.
 
+<Aside type="caution" title="Experimental, pre-release">
+
+JOUST is experimental and pre-release: use it on DevKit and testnets, never to hold value. `.jsc` is a preview: the
+same file may compile to a different script hash in a later JOUST, and an independent security review of how `.jsc`
+compiles to the validator is pending.
+
+</Aside>
+
 You will learn:
 
-- how one Java method becomes both a validator and the code that builds the transaction;
+- how one contract call becomes both a check in the validator and the code that builds the transaction;
 - what the generated client (`Counter.js`, `Counter.d.ts`) contains;
 - how the page runs the runtime engine in a Web Worker and gets its network from `virtual:joust/network`;
 - how the page connects CIP-30 wallets, and shows each call for review before signing;
 - what the page verifier checks, and why a bad call never reaches the wallet.
+
+## Before you start
+
+- **Node 22 or newer.** No JDK.
+- **Yaci DevKit, installed** (`npm install -g @bloxbean/yaci-devkit`): the page runs on it. Start it in a terminal
+  of its own and leave it running; the dev server (`npm run dev`) runs in another.
+- A browser. A CIP-30 wallet is optional: the page also has a test wallet for DevKit.
+
+[Install JOUST](/start/install/) has the details for each.
 
 ## Set up
 
@@ -34,15 +47,14 @@ You will learn:
 2. Create the app and install it:
 
    ```sh
-   npm create joust@latest counter-dapp -- --template web --lang java
+   npm create joust@latest counter-dapp -- --template web
    cd counter-dapp
    npm install
    ```
 
-   `--template web` makes the page version of the app; `--lang java` writes the contract in Java, as this tutorial
-   reads it (the default is `.jsc`, with the same generated client). You need no JDK for Java here: `joust build`
-   compiles it in Node. If your project from the quick start is `.jsc`, everything below works the same, except the
-   contract file you edit in the last step.
+   `--template web` makes the page version of the app, with the contract in `.jsc`. You need only Node: no JDK.
+   With `--lang java` the template writes the same contract in Java instead (still built in Node, with no JDK); the
+   generated client and the page are the same.
 
 3. Start the dev server. It builds and deploys the contract first:
 
@@ -56,6 +68,43 @@ You will learn:
 </Steps>
 
 ## 1. The contract
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="contracts/app/Counter.jsc"
+contract Counter(maxDatumBytes = 128) {
+  // The state, stored as the inline datum of the state UTxO.
+  state { count: Int, owner: Key }
+
+  // The deployer becomes the owner; the count starts at 0.
+  init() {
+    return { count: 0, owner: caller }
+  }
+
+  // Anyone can increment by a positive amount (it never reads caller: no signature needed, cheaper).
+  action increment(by: Int) {
+    require(by > 0, "increment must be positive")
+    return { ...state, count: count + by }
+  }
+
+  // Only the owner can reset.
+  action reset() only owner {
+    return { ...state, count: 0 }
+  }
+
+  // Only the owner can close the counter; the deposit goes back to them.
+  destroy close() only owner {
+    pay(owner, balance)
+  }
+
+  // A read-only view (off-chain, no transaction).
+  view count(): Int = count
+}
+```
+
+</TabItem>
+<TabItem label="Java">
 
 ```java title="contracts/app/Counter.java"
 @StateContract(maxDatumBytes = 128)
@@ -99,19 +148,27 @@ public class Counter {
 }
 ```
 
+This is the `--lang java` version: `@Init`, `@Action`, `@OnlyOwner`, `@Destroy` and `@View` are the `.jsc` keywords'
+Java forms, and `Require.that` is `require`.
+
+</TabItem>
+</Tabs>
+
 Each counter lives in one UTxO at the contract's address. The UTxO holds a **thread token** that names the instance,
-and its **datum** (the data attached to the UTxO) is the `State` record. Calling an action spends that UTxO with a
+and its **datum** (the data attached to the UTxO) is the state. Calling an action spends that UTxO with a
 **redeemer** (the call and its arguments) and creates the next one. (These terms are in the
 [glossary](/reference/glossary/).)
 
-- `@Init` creates an instance; `ctx.caller()` is the key that signed the transaction, so the creator owns it.
-- `increment` takes no `Ctx`, so it needs no signature: anyone can call it. `Require.that` refuses a non-positive
+- `init` creates an instance; `caller` is the key that signed the transaction, so the creator owns it.
+- `increment` never reads `caller`, so it needs no signature: anyone can call it. `require` refuses a non-positive
   amount, on chain and off.
-- `@OnlyOwner` makes the validator require the `owner` field's key to sign.
-- `@Destroy` ends the instance: its thread token is burned and `close` says where its value goes.
+- `only owner` makes the validator require the `owner` field's key to sign.
+- `destroy` ends the instance: its thread token is burned, and `close` says where its value goes
+  (`pay(owner, balance)`).
+- A `view` reads the state off chain, with no transaction.
 
 The contract chapters cover all of this in depth: [State and lifecycle](/contracts/state-and-lifecycle/),
-[Authorization](/contracts/authorization/), [Require and errors](/contracts/require-and-errors/).
+[Authorisation](/contracts/authorization/), [Require and errors](/contracts/require-and-errors/).
 
 ## 2. What `joust build` writes
 
@@ -125,10 +182,19 @@ The contract chapters cover all of this in depth: [State and lifecycle](/contrac
   - Counter.js the client, with the description inlined
   - Counter.d.ts its types
   - contracts.json description, script and transition programs, for the runtime engine
+  - validators.json plain validators, such as governors (an empty list here)
   - joust.lock.json the toolchain version and each contract's script hash
   - deployments.devkit.json written by joust deploy
+  - generated/
+    - app/
+      - Counter.java the Java contract that `Counter.jsc` compiles to
+      - Counter.ir.json the contract's intermediate form
+      - Counter.jscmap.json maps the Java back to `.jsc` lines, for error positions
 
 </FileTree>
+
+`Counter.abi.json`, beside `Counter.jsc`, records how the state and the calls are encoded. Keep it with the contract:
+a build refuses a `.jsc` contract without one (`JSC0003`).
 
 The **description** is the contract's interface: its state, every call and its redeemer, its arguments' schemas, and
 the policies the validator enforces. Both the runtime engine and the page work from it. See the
@@ -138,7 +204,6 @@ The generated client wraps `JoustContract` from `@julclang/state-client`, with t
 
 ```js title="build/joust/Counter.js (abridged)"
 // GENERATED by joust-gen from app.Counter. Do not edit.
-// The description is pinned here: the page verifies every prepared transaction against it.
 import { JoustContract } from '@julclang/state-client';
 
 export const description = {"preamble":{"title":"app.Counter", /* ... */ }};
@@ -157,6 +222,7 @@ export class Counter {
 
 export class CounterInstance {
   constructor(i) { this.i = i; this.id = i.id; }
+  /** The state from the chain: { ref, state, lovelace }, or null once destroyed. */
   read() { return this.i.read(); }
   state() { return this.i.state(); }
   /** action Counter.increment. */
@@ -195,7 +261,7 @@ are lowercase hex. [TypeScript](/languages/typescript/) explains the mapping.
 
 ## 3. The engine in a worker
 
-The page prepares its own transactions. The runtime engine (Wasm, about 20 MB) runs in a module worker, which is two
+The page prepares its own transactions. The runtime engine (Wasm, about 25 MB) runs in a module worker, which is two
 lines:
 
 ```js title="page/engine.worker.js"
@@ -305,14 +371,25 @@ $('create').addEventListener('click', () => act('create', async () => {
   return r;
 }));
 
-// per counter, in renderCounters():
-const inst = counter.at(id);
-const r = await inst.read();                 // { ref, state: { count, owner }, lovelace } or null
-el('button', { onclick: () => act('increment(1)', () => inst.increment(app.api, { by: 1n })) }, '+1');
-el('button', { onclick: () => act('increment(0)', () => inst.increment(app.api, { by: 0n })) }, '+0');
-el('button', { disabled: !mine, onclick: () => act('reset', () => inst.reset(app.api)) }, 'Reset');
-el('button', { disabled: !mine, onclick: () => act('close', () => inst.close(app.api)) }, 'Close');
 ```
+
+And per counter, in `renderCounters()`:
+
+```js title="page/main.js"
+const inst = counter.at(id);
+const r = await inst.read().catch(() => null);
+// ...
+const mine = me.includes(r.state.owner);
+const busy = !app.api;
+// ...
+el('button', { disabled: busy, onclick: () => act('increment(1)', () => inst.increment(app.api, { by: 1n })) }, '+1'),
+el('button', { class: 'secondary', disabled: busy, title: 'the contract refuses it: increments must be positive',
+  onclick: () => act('increment(0)', () => inst.increment(app.api, { by: 0n })) }, '+0'),
+el('button', { class: 'secondary', disabled: busy || !mine, onclick: () => act('reset', () => inst.reset(app.api)) }, 'Reset'),
+el('button', { class: 'secondary', disabled: busy || !mine, onclick: () => act('close', () => inst.close(app.api)) }, 'Close'))));
+```
+
+`inst.read()` returns `{ ref, state: { count, owner }, lovelace }`, or `null` once the counter is closed.
 
 One call such as `inst.increment(app.api, { by: 1n })` does all of this:
 
@@ -409,18 +486,18 @@ shown. A refusal throws `VerificationError`, whose `problems` the page lists; th
 
 ## 8. The `+0` refusal
 
-Press **+0** on a counter. The activity log marks `increment(0)` as failed, with the contract's own message:
-`increment must be positive`.
+Press **+0** on a counter. The activity log marks `increment(0)` as failed, with the contract's own message and where
+it comes from: `increment must be positive [app/Counter.jsc:22:5 (a require in increment)]`.
 
 This refusal does not come from the page verifier. When the engine prepares the call, it runs `increment` itself,
-compiled from the same Java method, and `Require.that` fails with the contract's own message. No transaction is built,
+compiled from the same contract, and the `require` fails with the contract's own message. No transaction is built,
 so no wallet is asked. The validator would refuse the same call on chain for the same reason; JOUST finds it before
 anything is signed or paid.
 
 The Node test checks the same thing:
 
 ```js title="test/counter.test.js"
-await assert.rejects(instance.increment(wallet, { by: 0n }), /increment must be positive/);
+await assert.rejects(instance.increment(owner, { by: 0n }), /increment must be positive/);
 ```
 
 ## 9. Try it
@@ -434,17 +511,36 @@ With `npm run dev` running, open http://127.0.0.1:5178 and:
 3. Press **+1** twice. The count shows 2; each review shows the next state.
 4. Press **+0**: refused before signing.
 5. **Reset**, then **Close**. Close's review shows your wallet receiving the deposit back, net of the fee.
-6. Change `increment` in `Counter.java` (for example, also refuse amounts over 100) and save. The dev server
-   rebuilds and redeploys a new script; reload the page and the new rule holds. Counters made by the old script stay
-   with it.
+6. Change the `require` in `increment`, in `contracts/app/Counter.jsc`, and save:
+
+   ```jsc
+   require(by > 0 && by <= 100, "increment must be between 1 and 100")
+   ```
+
+   The dev server rebuilds and redeploys a new script. Reload the page and create a new counter: its **+0** is now
+   refused with `increment must be between 1 and 100`. Counters made by the old script stay with it, and keep its
+   rule.
 
 </Steps>
 
+## With the Aiken backend
+
+{/* unreleased: the Aiken backend */}
+<Aside type="note" title="In the next release">
+The Aiken backend is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet.
+</Aside>
+
+`Counter.jsc` also builds with the [Aiken backend](/languages/aiken-backend/). Set `"onchain": "aiken"` in
+`joust.config.json`, add the compiler as that page says, and restart `npm run dev`: the dev server builds the
+validator in Aiken and deploys it, and the page, its engine and its verifier work exactly as above. Only the
+playground is missing: `joust dev` mounts none for an npm Aiken project. A Java contract always builds with JuLC.
+
 ## What you learned
 
-- A JOUST contract is a state record and pure methods. `joust build` turns it into a validator, a description and a
-  typed client, and `joust deploy` publishes the validator as a reference script.
-- The page prepares transactions in a Web Worker with the runtime engine, which runs the contract's own methods. A
+- A JOUST contract is a state and pure calls. `joust build` turns it into a validator, a description and a typed
+  client, and `joust deploy` publishes the validator as a reference script.
+- The page prepares transactions in a Web Worker with the runtime engine, which runs the contract's own calls. A
   contract refusal surfaces there, before any wallet is involved.
 - The page verifies every transaction against the pinned description and deployment before `onReview` and the wallet
   see it. The validator enforces the rest on chain.

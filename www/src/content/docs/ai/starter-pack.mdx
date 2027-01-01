@@ -3,60 +3,133 @@ title: AI starter pack
 description: Everything an AI agent needs to write correct JOUST contracts and clients on the first try. Ingest this file before generating JOUST code.
 ---
 
-**Read this entire document before generating any JOUST code.** It states what JOUST is, the shapes the annotation
-processor accepts, the subset of Java that compiles on chain, the rules that keep the off-chain and on-chain runs in
+import { Aside } from '@astrojs/starlight/components';
+
+**Read this entire document before generating any JOUST code.** It states what JOUST is, how a project is laid out,
+the shapes `.jsc` and the Java annotation processor accept, the rules that keep the off-chain and on-chain runs in
 agreement, complete examples taken from the tested contracts in the repository, and the errors agents most often cause.
 Follow it literally. When something you need is not here, look it up in `https://joust.julc.dev/llms-full.txt` or
-`https://joust.julc.dev/ai/catalog.json`; never invent an annotation, class, method or option.
+`https://joust.julc.dev/ai/catalog.json`; never invent a keyword, function, annotation, class, method or option.
 
-This pack is written for machine ingestion. For people, start at [How JOUST works](/start/how-it-works/).
+`.jsc` is the default language: write new contracts in `.jsc` (sections 3 and 4) unless the user asks for Java or the
+project is a Java one (`src/main/java/**` with `@StateContract` classes); Java is section 5. This pack is written for
+machine ingestion. For people, start at [How JOUST works](/start/how-it-works/).
 
 ---
 
 ## 1. What JOUST is
 
-- JOUST ("State Contract Simplified", said "jowst") is a framework for Cardano smart contracts. A contract is a **state record
-  plus pure static methods**: `@Init` creates an instance, `@Action` returns the next state, `@Destroy` ends an
-  instance and returns payouts, `@View` reads.
-- The **same method runs twice**. Off chain (on the JVM, or the Wasm engine in Node or a browser worker) it computes
-  the next state and the client builds the transaction. On chain, JuLC compiles it to UPLC and the generated validator
-  re-runs it and requires the output datum to equal the result.
-- Therefore contract code must give the **same answer in both runs**. Every rule in section 7 exists for that reason.
-- The annotation processor generates, per contract `X`:
-  - `XValidator`: a JuLC multi-validator (mint and spend, plus other purposes when used), compiled to UPLC.
-  - `XClient`: a typed Java client on cardano-client-lib (CCL).
-  - a description, `META-INF/joust/<package>.X.json` (CIP-57 plus `x-joust`), from which typed JavaScript clients are
-    generated.
+- JOUST ("State Contract Simplified", said "jowst") is a framework for Cardano smart contracts. A contract is a **state
+  plus the actions that change it**: an `init` creates an instance, an `action` returns the next state, a `destroy`
+  ends the instance and pays out what it holds, a `view` reads.
+- Two languages, one model:
+  - **.jsc** (the default): a small contract language that reads like TypeScript, in `contracts/**/*.jsc` (npm) or
+    `src/main/jsc/**/*.jsc` (Gradle). It is a **preview**: a later JOUST may compile the same file to a different
+    script hash, and an independent security review of how `.jsc` compiles to the validator is pending. Use it on Yaci
+    DevKit and testnets.
+  - **Java**: a class annotated `@StateContract`, a state record plus pure static methods (`@Init`, `@Action`,
+    `@Destroy`, `@View`), in the JuLC subset of Java.
+- The **same rules run twice**. Off chain (JOUST's runtime engine, WebAssembly in Node or a browser worker, or the JVM)
+  they compute the next state and the client builds the transaction. On chain, the generated validator re-runs the
+  call and requires the output datum to equal the result. Therefore contract code must give the **same answer in both
+  runs**: every rule in sections 3.3 and 5.9 exists for that reason.
+- The validator is compiled by **JuLC** (the Java to UPLC compiler, julc.dev), the default backend. A `.jsc` contract
+  may instead use the **Aiken backend** (a preview): JOUST writes the validator as an Aiken project and compiles it with
+  the pinned Aiken compiler; the client, the description and the transactions do not change. Java contracts always
+  build with JuLC. See 2.3.
+
+{/* unreleased: Aiken backend, joust scenario, explore, visualize, abi diff --upgrade, test --coverage, verification, native defaults */}
+<Aside type="note" title="In the next release">
+The Aiken backend and the commands `joust scenario`, `joust explore`, `joust visualize`, `joust abi diff --upgrade`,
+`joust test --coverage` and `joust verify` are on `main` and come with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have them yet.
+</Aside>
+
 - The generated validator enforces, without your code: one-shot thread token per instance; exactly one continuing
-  output at the same address holding the token; inline datum equals the method's result; exact value (no token dust);
-  a verified `Ctx` (caller signed, received, balance, validity bounds); payouts tagged against double satisfaction; the
-  token burned on destroy; the datum within `maxDatumBytes`.
-- Two languages for contracts: **Java** (a `@StateContract` class) and **.jsc** (a contract language that reads like
-  TypeScript, lowered to a Java `@StateContract` at build time; `.jsc` is a language preview). Clients: Java (`XClient`) or JavaScript (`X.js`, plus `X.d.ts`).
-- Built on JuLC (Java to UPLC compiler, julc.dev) and cardano-client-lib (CCL). Plutus V3. A JOUST release brings the
-  JuLC and CCL versions it was built with (`gradle/libs.versions.toml` at its tag).
+  output at the same address holding the token; inline datum equals the call's result; exact value (no token dust);
+  a verified caller, payment and validity window; payouts tagged against double satisfaction; the token burned on
+  destroy; the datum within `maxDatumBytes`.
+- What a build writes, per contract `X`:
+  - npm (`joust build`, into `build/joust/`): `X.plutus` (the validator), `X.js` and `X.d.ts` (a typed JavaScript
+    client), `X.json` (the description: CIP-57 plus `x-joust`), and `contracts.json` for all of them.
+  - Gradle: `XValidator` (a JuLC multi-validator), `XClient` (a typed Java client on cardano-client-lib, CCL) and the
+    description `META-INF/joust/<package>.X.json`.
 - Status: experimental, pre-release, not for production. Never guess a version: take the newest release whose tag
   starts with `v` on https://github.com/bloxbean/joust/releases (not the "Development snapshot" entry), or run
-  `npm view @julclang/joust version`. JOUST's Maven modules, its Gradle plugin `org.julclang.joust` and the
-  JuLC they need are in `https://repo.bloxbean.org/maven/releases` (recent JOUST releases, and JuLC's, are on Maven
-  Central too); `joust new` writes a build that uses it. The npm packages (`@julclang/joust`, `@julclang/joust-runtime`, `@julclang/state-client`, `create-joust`)
-  are on npmjs.org (`npm create joust@latest`).
+  `npm view @julclang/joust version`. The npm packages (`create-joust`, `@julclang/joust`, `@julclang/joust-runtime`,
+  `@julclang/state-client`, and `@julclang/joust-aiken` for the Aiken backend) are on npmjs.org. JOUST's Maven modules,
+  its Gradle plugin `org.julclang.joust` and the JuLC they need are in `https://repo.bloxbean.org/maven/releases`
+  (recent JOUST releases, and JuLC's, are on Maven Central too). A JOUST release brings the JuLC and CCL versions it was
+  built with (`gradle/libs.versions.toml` at its tag).
 
-## 2. Project structures
+## 2. Projects and commands
 
-### 2.1 Gradle (JDK 25)
+### 2.1 npm (Node 22+, no JDK): the default
+
+`npm create joust@latest my-app` writes, by default (`--template node --lang jsc --onchain julc`):
+
+```text
+my-app/
+├── contracts/app/Counter.jsc     # the contract (--lang java: Counter.java), any package; Counter.abi.json beside it
+├── index.js                      # a Node script: deploys a counter on DevKit and calls it via build/joust/Counter.js
+├── joust.config.json             # contracts dir, out dir, default network, networks ("onchain": "aiken" for Aiken)
+├── package.json                  # scripts: start (build + deploy + node index.js), build, deploy, test
+├── scenarios/counter.json        # a Playground scenario, replayed offline by joust scenario test
+└── test/
+    ├── counter.test.js           # npm test: offline, on an in-memory ledger (no chain, no DevKit)
+    └── devkit/counter.test.js    # the same calls on Yaci DevKit (node --test 'test/devkit/*.test.js')
+```
+
+Options (after `--`): `--template node|web` (`web`: a page in `page/` with `index.html`, `main.js` and
+`engine.worker.js`, plus `vite.config.js` and the scripts `dev`, `build:page` and `serve`, with `:preview` variants),
+`--lang jsc|java`, `--onchain julc|aiken` (`aiken` needs `--lang jsc`).
+
+```json title="joust.config.json"
+{
+  "contracts": "contracts",
+  "out": "build/joust",
+  "network": "devkit",
+  "networks": {
+    "devkit": { "chain": "http://localhost:8080/api/v1", "admin": "http://localhost:10000", "networkId": 0 }
+  }
+}
+```
+
+Commands (the project's own `@julclang/joust`: `npx joust <command>`, or the npm scripts):
+
+| Command | What it does |
+|---|---|
+| `npm test` (`joust test`) | builds, then runs `test/*.test.js` with Node's test runner **offline**: `offline()` from `@julclang/joust/test` is an in-memory ledger that evaluates the validators and runs part of the attack suite on every script transaction. `--coverage`, `--min-coverage <percent>` |
+| `joust build` | compiles `contracts/` (`.jsc` and `.java`) into `build/joust/`; `--accept-abi` accepts a new or changed ABI manifest, `--traces` keeps traces |
+| `joust fmt [--check]` | formats the `.jsc` files in place (`--check` only lists the unformatted ones) |
+| `joust abi diff <Contract> [--upgrade]` | the committed ABI manifest against the one the build computes now |
+| `joust deploy [--network n]` | publishes the reference scripts; writes `build/joust/deployments.<network>.json` |
+| `joust dev` | builds, deploys, rebuilds on save, serves the page with the chain API at `/chain` |
+| `joust serve` | serves a built page (`vite build`) with the chain API proxied |
+| `joust playground [--mode offline\|devkit]` | a browser playground for every contract: identities, forms, an offline ledger or DevKit |
+| `joust scenario test [dir]` | replays Playground scenarios (`scenarios/*.json`) offline as regression tests |
+| `joust visualize <Contract> --output f.html`, `joust explore <Contract> --output f.html` | an offline lifecycle diagram; a browser of deployments |
+
+Networks `devkit` and `preview` are built in; preview reads the Blockfrost project id from
+`BLOCKFROST_PREVIEW_PROJECT_ID` and the deployer from `JOUST_MNEMONIC`. Local network: `npm i -g @bloxbean/yaci-devkit`,
+then `yaci-devkit up --enable-yaci-store` (Yaci Store API on `:8080`, admin API on `:10000`). Only the on-chain steps
+(`npm start`, `joust deploy`, `joust dev`, the DevKit tests) need it.
+
+### 2.2 Gradle (JDK 25)
 
 ```text
 my-app/
 ├── build.gradle
 └── src/
-    ├── main/java/com/example/Counter.java     # the contract: the only file you write per contract
-    ├── main/jsc/com/example/Pledges.jsc       # optional .jsc contracts (generateJsc), with Pledges.abi.json
+    ├── main/jsc/com/example/Pledges.jsc       # .jsc contracts (the generateJsc task), with Pledges.abi.json
+    ├── main/java/com/example/Counter.java     # Java contracts: the only file you write per contract
     └── test/java/com/example/CounterTest.java # JVM tests + StateHarness tests
 ```
 
-`joust new my-app` (the native `joust`: `brew install bloxbean/tap/joust`) writes such a project; its `build.gradle`
-applies the Gradle plugin `org.julclang.joust`, which adds the dependencies below at matching versions. By hand:
+The native `joust` (`brew install bloxbean/tap/joust`, or a release archive; macOS arm64, Linux x86_64 and arm64)
+writes such a project: `joust new my-app -l java`, or `joust new my-app -l jsc` for a `.jsc` contract on Gradle
+(`-t node` and `-t web` write npm projects instead). Its `build.gradle` applies the Gradle plugin
+`org.julclang.joust`, which adds the dependencies below at matching versions. By hand:
 
 ```groovy title="build.gradle"
 repositories {
@@ -86,47 +159,458 @@ Build outputs for `com.example.Counter`:
 - `build/classes/java/main/META-INF/plutus/CounterValidator.plutus.json` (the compiled script);
 - `build/classes/java/main/META-INF/joust/com.example.Counter.json` (the description).
 
-Processor options (`options.compilerArgs += [...]`): `-Ajulc.blueprint=false` is required for contracts with `@Votes`
-or `@Propose` handlers.
+`.jsc` on Gradle: `generateJsc` lowers `src/main/jsc/**` to Java before `compileJava`; `acceptJscAbi` accepts a new or
+changed ABI manifest. Processor options (`options.compilerArgs += [...]`): `-Ajulc.blueprint=false` is required for
+contracts with `@Votes` or `@Propose` handlers.
 
-### 2.2 npm (Node 22+, no JDK)
+From the next release `joust new my-app` defaults to `.jsc` on Gradle too.
+Use `joust new my-app --onchain aiken` to create a Gradle project with the Aiken backend.
 
-`npm create joust@latest my-app` produces, by default (`--template node --lang jsc`):
+### 2.3 The Aiken backend (`.jsc` only, a preview, in the next release)
 
-```text
-my-app/
-├── contracts/app/Counter.jsc    # contracts: .jsc or .java, any package (--lang java: Counter.java); + Counter.abi.json
-├── index.js                     # a Node script: deploys a counter on DevKit and calls it via build/joust/Counter.js
-├── joust.config.json            # contracts dir, out dir, default network, networks
-├── package.json                 # scripts: start (build + deploy + node index.js), build, deploy, test
-└── test/counter.test.js         # node --test, against Yaci DevKit
-```
+- Turn it on per project: `npm create joust@latest my-app -- --onchain aiken`, or `"onchain": "aiken"` in
+  `joust.config.json`; on Gradle `joust { onchain = 'aiken' }` or `-Pjoust.onchain=aiken`.
+- It needs the Aiken compiler at exactly the pinned version: `@aiken-lang/aiken` as a dev dependency (create-joust adds
+  it, with `@julclang/joust-aiken`; do not install with `--ignore-scripts`, its install script fetches the binary), or
+  `aiken` on PATH. A missing or wrong compiler is `JSC1401`.
+- The generated Aiken project is kept for audit in `.joust/aiken/` (npm); `joust build` prints its path.
+- Nothing else changes: the same `.jsc`, client, description and transactions; npm and Gradle build the same script.
+- Limits: a construct the backend does not support yet, or an Aiken script over the 15,000-byte reference-script limit,
+  is `JSC1400` (build with JuLC instead). The npm playground refuses an Aiken project (the Gradle playground runs it); pages and `joust dev` serve it. Java contracts always
+  build with JuLC. Script sizes differ by contract: do not assume Aiken is smaller.
 
-`-- --template web` replaces `index.js` with a page: `page/index.html, main.js, engine.worker.js` (the engine runs in a
-Web Worker) and `vite.config.js`, with the scripts `dev`, `build:page` and `serve` (and `:preview` variants).
+### 2.4 Source verification (preview in the next release)
 
-```json title="joust.config.json"
-{
-  "contracts": "contracts",
-  "out": "build/joust",
-  "network": "devkit",
-  "networks": {
-    "devkit": { "chain": "http://localhost:8080/api/v1", "admin": "http://localhost:10000", "networkId": 0 }
+[Source verification](/apps/verification/) requires JDK 25 and Z3. For npm projects add
+`@julclang/joust-proof` at the exact version of `@julclang/joust` and run `npx joust verify`.
+In Gradle run `./gradlew joustVerify`. Check the report for assumptions, excluded routes and counterexamples.
+`MODEL-VALID` applies to the source model. Compiled validator proofs are unavailable.
+
+## 3. .jsc contracts (the default language)
+
+### 3.1 The shape: the template's Counter
+
+```jsc title="js/create-joust/variants/jsc/contracts/app/Counter.jsc (its header comment left out)"
+jsc 1
+package app
+
+contract Counter(maxDatumBytes = 128) {
+  // The state, stored as the inline datum of the state UTxO.
+  state { count: Int, owner: Key }
+
+  // The deployer becomes the owner; the count starts at 0.
+  init() {
+    return { count: 0, owner: caller }
   }
+
+  // Anyone can increment by a positive amount (it never reads caller: no signature needed, cheaper).
+  action increment(by: Int) {
+    require(by > 0, "increment must be positive")
+    return { ...state, count: count + by }
+  }
+
+  // Only the owner can reset.
+  action reset() only owner {
+    return { ...state, count: 0 }
+  }
+
+  // Only the owner can close the counter; the deposit goes back to them.
+  destroy close() only owner {
+    pay(owner, balance)
+  }
+
+  // A read-only view (off-chain, no transaction).
+  view count(): Int = count
 }
 ```
 
-Commands: `npx joust build` (contracts to `build/joust/`: per contract `<Name>.json` description, `<Name>.plutus`,
-`<Name>.js` typed client, `<Name>.d.ts`; plus `contracts.json`), `npx joust deploy [--network n]` (publishes the
-reference scripts, writes `build/joust/deployments.<network>.json`), `npx joust dev` (build, deploy, serve the page,
-rebuild on save), `npx joust serve`. Networks `devkit` and `preview` are built in; preview reads the Blockfrost project
-id from `BLOCKFROST_PREVIEW_PROJECT_ID` and the deployer from `JOUST_MNEMONIC`.
+- A file: the header `jsc 1` (optional; no other version exists), `package a.b.c`, any `import`s, `type`s, `enum`s and
+  `fn`s, then **exactly one** `contract Name(options) { ... }`.
+- Inside the contract: **exactly one** `state { ... }`, **exactly one** `init`, any number of `action`s, `view`s and
+  `destroy`s, plus optional `params { ... }`, `event`s, `invariant`s and owned types.
+- `init(args) [payable] { return { ...every field } }` returns the first state. An `action` returns the next state,
+  usually `{ ...state, field: newValue }`. A `destroy` returns nothing and must pay out at least once
+  (`pay(owner, balance)`). A `view name(args): T = expr` reads the state off chain (no transaction).
+- Inside a method a bare field name (`count`) reads the **input** state; `state` is the whole input state; arguments are
+  in scope by name. Nothing is ever mutated.
+- The contract's package and name form its key: `app.Counter` (the key clients use, `rt.options('app.Counter')`).
+- `<Contract>.abi.json` beside the `.jsc` file records how the state and the calls are encoded. It must be committed: a
+  missing one is `JSC0003`, a changed one `JSC0002`, until you accept it (`joust build --accept-abi`; Gradle
+  `acceptJscAbi`) and commit it. A changed encoding strands deployed instances.
 
-Local network: `yaci-devkit up --enable-yaci-store` (Yaci Store API on `:8080`, admin API on `:10000`).
+### 3.2 The language in brief
 
-## 3. The contract model
+Full reference: [.jsc reference](/languages/jsc-reference/); functions: [.jsc standard library](/languages/jsc-std/).
 
-### 3.1 Class shape
+| Element | Syntax |
+|---|---|
+| Options | `contract Name(maxDatumBytes = 192)`: `minAda`, `maxDatumBytes` (default 512), `maxValidityMs` (default 3600000), `assetSlots`, and the flag `stakeSelf` |
+| Types | `Int` (unbounded), `Bool`, `Bytes`, `Key` (28-byte key hash), `Hash` (28-byte script hash or policy id), `List<T>`, `Option<T>`, `Map<K, V>` (inline, canonical key order), `BigMap<K, Int \| Bytes>` (a Merkle map: a state field only), `Value`, `Address`, `Credential`, `type R = { a: Int }`, `enum E { A, B { x: Int } }` |
+| Proof declarations (next release) | `verify invariant name` selects an executable invariant. `verify invariant name = expr` and `verify action increment { ensures grows = next.count > old.count }` are proof-only |
+| Members | `state { owner: Key, goal: Int }`, `params { ... }`, `init(...)`, `action name(...) mods { ... }`, `destroy name(...) mods { ... }`, `view name(...): T = expr`, `fn name(...): T = expr`, `event Paid { to: Key, amount: Int }`, `invariant name = expr` |
+| Owned objects | `owned Account { owner: Key, saved: Int }`, `owned init Account.open(bank: shared) payable { ... }`, `owned action Account.m(...) mods { ... }`, `owned destroy Account.close() only owner { ... }`; keyed: `owned T keyed by f { ... }` |
+| Modifiers | `payable`, `only <field>`, `after <field>`, `before <field>`, `open`, `batched`, `batched only`, `quorum <keys> <threshold>`, `authorized <credential>`, `receives [T]`, `admits T`, `retire`, `migrates to <field>` |
+| Statements | `const x = e`, `require(cond, "message")`, `pay(to, amount)`, `send(to, value[, datum])`, `mint(name, n)`, `burn(name, n)`, `accept(value)`, `emit(event)`, `deposit(instance, value, memo)`, `if c { } else { }`, `match e { P => ... }`, `for (const x of xs) { }` |
+| Expressions | `c ? a : b`, `if`/`match` as values, `o ?? d`, `{ ...state, f: e }`, `Type { f }`, `[a, ...xs]`, `xs.fold(0, (acc, x) => acc + x)`, `xs.map(x => ...)`, `m.get(k)`, `m[k]` on a `BigMap<K, Int>` (0 when absent) |
+| Built-ins | `caller`, `received`, `balance`, `validFrom`, `validTo`, `funds`, `params.f` (not in views or `fn`s, except `params` in views) |
+| Prelude | `min`, `max`, `abs`, `utf8("...")`, `asKey(b)`, `asHash(b)`, `range(a, b)`, `Some(x)`, `None`, `after(t)`, `before(t)` |
+| Imports | `import { blake2b_224 } from "std/crypto"`; modules `std/crypto`, `std/bytes`, `std/math`, `std/bits`, `std/list`, `std/value`, `std/address`, `std/certs`, `std/time` |
+| Literals | `42`, `1_000`, `5 ada` (5,000,000 lovelace), `#deadbeef` (bytes), `true`, `false`, `"text"` (messages and `utf8` only) |
+| Comments | `// ...`, `/* ... */` |
+
+What the built-ins mean:
+
+| Built-in | Meaning |
+|---|---|
+| `caller` | the caller's key hash. A method that reads it requires the transaction to be signed by that key; one that never reads it (and has no `only`) needs no signature, so anyone can call it and it is cheaper |
+| `received` | the lovelace this call adds; zero unless the method is `payable` |
+| `balance` | in an action: the instance's lovelace before the call, minus the min-ADA deposit; in a destroy: everything the UTxO holds, the deposit included |
+| `validFrom`, `validTo` | the transaction's validity window (POSIX ms); time values, see 3.3 |
+| `funds` | native assets: `funds.received`, `funds.held`, `funds.policy` (the contract's policy id), `funds.self` |
+
+### 3.3 .jsc rules (MUST)
+
+1. **Values are immutable.** No `let`, `var`, reassignment, `+=` or `++` (`JSC0128`, `JSC0130`, `JSC0135`). Bind with
+   `const`, build new records with `{ ...state, f: e }`. Every `const` must be used (`JSC0215`).
+2. **Rules are `require(cond, "message")`**, with a string literal message (`JSC0131`). It is what the client reports.
+3. **Exactly one `init`** (`JSC0401`), returning every state field (`JSC0410`). An `init` cannot pay (`JSC0404`) and
+   takes only `payable` as a modifier (`JSC0405`).
+4. **Write a `destroy`** (or, with owned objects, an owned destroy): otherwise every instance's min-ADA deposit is locked
+   forever. A destroy must pay out at least once (`JSC0409`): `pay(owner, balance)`.
+5. **An action that can pay out, send, mint, burn or deposit must say who may call it**: `only <Key field>`, or `open`
+   for anyone (`JSC0408`). Bound every amount by what the contract holds (`require(amount <= balance, ...)` or a tracked
+   total).
+6. **Modifiers name state fields, never parameters** (`JSC0310`): `only owner` needs a `Key` field `owner`
+   (`JSC0311`); `after f` and `before f` an `Int` field.
+7. **Equality is by value**: `==` and `!=` on every comparable type (bytes, records, lists, options, enums, maps).
+   `===` is refused (`JSC0133`). A `BigMap` is not comparable.
+8. **Time:** compare times only with `after(t)` and `before(t)`, at the top of a `require` (alone or under `&&`/`||`),
+   or with the `after f` / `before f` modifiers; both hold for the whole validity window. A value computed from
+   `validFrom`/`validTo` never decides a branch or makes an operation fail (`JSC0502`, `JSC0506`).
+9. **Built-in names are not field names** (`JSC0208`): no state field called `balance`, `caller`, `received`,
+   `state`, ... (`examples/dsl`'s Bank calls its account field `saved`).
+10. **BigMap rules:** a `BigMap` is a state field only, with `Int` or `Bytes` values. Change it only as its own field:
+    `{ ...state, balances: balances.set(k, v) }` (`set(k, 0)` removes an `Int` entry; `delete(k)` removes). Never bind
+    it to a `const` (`JSC0813`), pass it to a `fn`, put it in a list or option, or compare it. `BigMap.empty()` only in
+    an `init`; `m.isEmpty` only in a destroy. A method reads its own write through the chain:
+    `balances.set(caller, left)[to]`.
+11. **Inline `Map`s** stay canonical by themselves: use `set`, `delete`, `get` (an `Option`), `has`.
+12. **`batched` actions** cannot use `only`, `after` or `before` (`JSC0417`): check `caller` and time in the body; a
+    paying one says `open` (`JSC0420`). Not with `BigMap` state (`JSC0419`) or native assets (`JSC0424`). The batcher
+    picks the order and time: take bounds (a minimum out, a maximum price) as arguments and check them.
+13. **Payable methods with native assets:** a `payable` method that reads `funds`, sends, mints or burns must state what
+    it takes in with `accept(v)`, `accept(Value.none())` for nothing (`JSC0423`).
+14. **Owned objects:** each owned type needs an owned init (`JSC1208`) and an escape hatch, an owned destroy without
+    `shared`, `before` or `after` (`JSC1209`). A contract with owned types has no instance `destroy` (`JSC1210`) and no
+    `BigMap` state (`JSC1211`).
+15. **Effects only in actions and destroys** (`JSC0413`): no `pay`, `send`, `mint`, `burn`, `accept` or `emit` in a
+    `fn`, a view, a lambda or a value block. Lambdas are only direct arguments of list and map methods.
+16. **Size:** set `maxDatumBytes` to the largest state you allow; a state that grows past it fails (off chain first).
+    Keep scripts well under the 16 KB transaction limit.
+17. **What `.jsc` cannot do (write Java instead):** plain validators that are not state contracts (a governor script),
+    a guardrail that reads a proposed parameter change (`JSC1320`), and the combinations refused with `JSC1305`,
+    `JSC1217`, `JSC0741` and `JSC0746` ([.jsc guide](/languages/jsc/#what-still-needs-java)).
+
+### 3.4 .jsc examples
+
+All are real files from `examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/`, tested against their Java
+twins. Each starts with `jsc 1` and `package org.julclang.state.examples.dsl`.
+
+Vault: payable, a time lock, payouts.
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Vault.jsc (body)"
+contract Vault(maxDatumBytes = 128) {
+  state { owner: Key, unlockAt: Int, total: Int }
+
+  // Opens a vault, optionally with a first deposit; the deployer owns it.
+  init(unlockAt: Int) payable {
+    require(before(unlockAt), "unlockAt must be in the future")
+    return { owner: caller, unlockAt, total: received }
+  }
+
+  // Anyone can add funds.
+  action deposit() payable {
+    require(received > 0, "deposit must be positive")
+    return { ...state, total: total + received }
+  }
+
+  // The owner takes funds out once the vault is unlocked.
+  action withdraw(amount: Int) only owner after unlockAt {
+    require(amount > 0, "amount must be positive")
+    require(amount <= total, "insufficient funds")
+    pay(owner, amount)
+    return { ...state, total: total - amount }
+  }
+
+  // The owner closes an unlocked vault and takes everything, deposit included.
+  destroy close() only owner after unlockAt {
+    pay(owner, balance)
+  }
+
+  view total(): Int = total
+  view unlockAt(): Int = unlockAt
+}
+```
+
+Token: unbounded balances in a `BigMap`.
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Token.jsc (body)"
+contract Token(maxDatumBytes = 160) {
+  state { admin: Key, supply: Int, balances: BigMap<Key, Int> }
+
+  init() {
+    return { admin: caller, supply: 0, balances: BigMap.empty() }
+  }
+
+  // The admin creates new tokens for a holder.
+  action mint(to: Key, amount: Int) only admin {
+    require(amount > 0, "amount must be positive")
+    return { ...state, supply: supply + amount, balances: balances.set(to, balances[to] + amount) }
+  }
+
+  // A holder sends tokens; an emptied balance is removed from the map (set(k, 0) removes). The recipient's balance is
+  // read through the debit, so a self-transfer keeps the balance.
+  action transfer(to: Key, amount: Int) {
+    require(amount > 0, "amount must be positive")
+    const left = balances[caller] - amount
+    require(left >= 0, "insufficient balance")
+    return { ...state, balances: balances.set(caller, left).set(to, balances.set(caller, left)[to] + amount) }
+  }
+
+  // A holder destroys some of their tokens.
+  action burn(amount: Int) {
+    const left = balances[caller] - amount
+    require(amount > 0 && left >= 0, "cannot burn that much")
+    return { ...state, supply: supply - amount, balances: balances.set(caller, left) }
+  }
+
+  // The admin closes the token once everything has been burned.
+  destroy close() only admin {
+    require(supply == 0 && balances.isEmpty, "tokens are still in circulation")
+    pay(admin, balance)
+  }
+
+  view balanceOf(holder: Key): Int = balances[holder]
+  view supply(): Int = supply
+}
+```
+
+The map lives off chain (a Merkle Patricia Forestry trie); the datum holds its 32-byte root. Each call proves only the
+keys it reads and writes, and a shared withdraw-zero verifier script checks the proofs. The runtime supplies the
+proofs; your code only reads and writes the field.
+
+Bank: owned objects beside shared state.
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Bank.jsc (body)"
+contract Bank(maxDatumBytes = 160) {
+  state { admin: Key, paused: Bool, withdrawLimit: Int }
+
+  owned Account { owner: Key, saved: Int }
+
+  init(withdrawLimit: Int) {
+    return { admin: caller, paused: false, withdrawLimit }
+  }
+
+  action setPaused(pause: Bool) only admin {
+    return { ...state, paused: pause }
+  }
+
+  action setLimit(limit: Int) only admin {
+    require(limit > 0, "limit must be positive")
+    return { ...state, withdrawLimit: limit }
+  }
+
+  // Opens an account for the caller, with a first deposit.
+  owned init Account.open(bank: shared) payable {
+    require(!bank.paused, "the bank is paused")
+    return { owner: caller, saved: received }
+  }
+
+  owned action Account.deposit() payable only owner {
+    require(received > 0, "deposit must be positive")
+    return { ...state, saved: saved + received }
+  }
+
+  // Takes money out, within the bank's limit, unless the bank is paused.
+  owned action Account.withdraw(bank: shared, amount: Int) only owner {
+    require(!bank.paused, "the bank is paused")
+    require(amount > 0 && amount <= bank.withdrawLimit, "amount outside the withdrawal limit")
+    require(amount <= saved, "insufficient balance")
+    pay(owner, amount)
+    return { ...state, saved: saved - amount }
+  }
+
+  // The owner closes the account and takes everything (works even when the bank is paused).
+  owned destroy Account.close() only owner {
+    pay(owner, balance)
+  }
+
+  view paused(): Bool = paused
+}
+```
+
+An owned method's bare names and `only` read the object; `bank: shared` is the instance state, read by reference input,
+so accounts never contend. More: most Java examples have a `.jsc` twin in `examples/dsl` (Dex, Treasury, Escrow,
+Crowdfund, Pool, Oracle and others).
+
+### 3.5 .jsc anti-patterns
+
+Each BAD line is refused with the code shown; each GOOD one compiles.
+
+```jsc
+// BAD: reassignment (JSC0128 for let, JSC0130 for n = ...)
+let n = saved
+// GOOD
+const n = saved + 1
+
+// BAD: === (JSC0133)
+require(caller === owner, "not the owner")
+// GOOD (or simply the modifier only owner)
+require(caller == owner, "not the owner")
+
+// BAD: pays with no audience (JSC0408)
+action take(amount: Int) {
+  pay(caller, amount)
+  return { ...state }
+}
+// GOOD: authorised and bounded
+action take(amount: Int) only owner {
+  require(amount > 0 && amount <= balance, "bad amount")
+  pay(owner, amount)
+  return { ...state }
+}
+
+// BAD: a time value decides (JSC0502)
+require(validFrom >= deadline, "too early")
+// GOOD: holds for the whole window
+require(after(deadline), "too early")
+
+// BAD: a built-in name as a state field (JSC0208)
+state { owner: Key, balance: Int }
+// GOOD
+state { owner: Key, saved: Int }
+
+// BAD: a BigMap bound to a const (JSC0813)
+const b = balances
+// GOOD: changed only as its own field
+return { ...state, balances: balances.set(to, balances[to] + amount) }
+
+// BAD: a destroy that pays nothing (JSC0409)
+destroy close() only owner { require(true, "ok") }
+// GOOD
+destroy close() only owner { pay(owner, balance) }
+```
+
+### 3.6 .jsc errors
+
+Diagnostics print `file.jsc:line:col: error[JSCnnnn]: message` on both build paths. Every code is in the
+[diagnostics catalogue](https://github.com/bloxbean/joust/blob/main/docs/reference/jsc-2-diagnostics.md).
+
+| Code | Message (shortened) | Fix |
+|---|---|---|
+| `JSC0003` | no ABI manifest ... beside this file | `joust build --accept-abi` (Gradle `acceptJscAbi`), review it, commit it |
+| `JSC0002` | the ABI manifest ... differs from the committed one | an encoding changed: if intended (nothing deployed to keep), accept and commit; otherwise undo the change |
+| `JSC0128`, `JSC0130`, `JSC0135` | values are immutable in .jsc | `const`, and `{ ...state, f: e }` |
+| `JSC0133` | write ==: .jsc equality is always by value | `==` |
+| `JSC0208` | '...' is a built-in name, so it cannot be a state field | rename the field |
+| `JSC0215` | '...' is never used | use it, or remove it (checks are `require`) |
+| `JSC0401` | the contract needs an init(...) | add exactly one `init` |
+| `JSC0408` | ... can pay out, send, mint, burn or deposit, so it must say who may call it | `only <field>` or `open` |
+| `JSC0409` | a destroy ends the instance, so it must pay out what it holds | `pay(owner, balance)` |
+| `JSC0413` | pay(...) ... is allowed only in an action or destroy | move the effect into the method |
+| `JSC0502` | a time value cannot decide here | `require(after(t), ...)` / `before(t)` |
+| `JSC0813` | a BigMap cannot be bound to a const | change it only as its state field |
+| `JSC1400` | ... is not supported by the Aiken backend yet / over the 15000-byte reference-script limit | build with JuLC (`"onchain": "julc"`, the default) |
+| `JSC1401` | the Aiken compiler is missing, not configured, or not the pinned version | `npm i -D` the pinned `@aiken-lang/aiken` (create-joust adds it), or the pinned `aiken` on PATH |
+| A call rejected with your `require` message | the rule failed off chain | expected: the call is invalid; nothing was signed or submitted |
+
+## 4. Calling and testing from JavaScript
+
+### 4.1 Offline (`npm test`)
+
+```js title="js/create-joust/template/test/counter.test.js (excerpt)"
+import { offline } from '@julclang/joust/test';
+import { Counter } from '../build/joust/Counter.js';
+
+const contracts = JSON.parse(readFileSync(new URL('../build/joust/contracts.json', import.meta.url), 'utf8'));
+
+test('a counter: create, increment, refuse, reset, close (offline)', { timeout: 300_000 }, async () => {
+  const net = await offline({ contracts });
+  const owner = await net.wallet(100);
+  const counter = new Counter(await net.options('app.Counter', owner));
+  const { instance } = await counter.deploy(owner, {});
+  await instance.increment(owner, { by: 5n });
+  await instance.increment(owner, { by: 2n });
+  assert.equal((await instance.state()).count, 7n);
+  await assert.rejects(instance.increment(owner, { by: 0n }), /increment must be positive/);
+  // Only the owner can reset or close it.
+  const stranger = await net.wallet(10);
+  await assert.rejects(instance.reset(stranger));
+  await instance.reset(owner);
+  assert.equal((await instance.state()).count, 0n);
+  await assert.rejects(instance.close(stranger));
+  await instance.close(owner);
+  assert.equal(await instance.state(), null);
+  // Every mutation of the offline attack suite (a subset of the JVM testkit's: a replaced datum, skimmed or added value,
+  // a redirected state output, a dropped signer, ...) was refused by the validators.
+  assert.ok(net.ledger.attacks().length > 0);
+  assert.deepEqual(net.ledger.acceptedAttacks(), []);
+});
+```
+
+`offline({ contracts })` is an in-memory ledger: `net.wallet(ada)` makes a funded wallet, `net.options(key, wallet)`
+the client options. No DevKit and no JDK. Write one offline test per action and per rule, with a refused case for each
+`require` and each modifier.
+
+### 4.2 On Yaci DevKit
+
+```js title="js/create-joust/template/test/devkit/counter.test.js (excerpt)"
+import { generateMnemonic } from '@scure/bip39';
+import { wordlist } from '@scure/bip39/wordlists/english';
+import { joustRuntime, devWallet, devkitTopUp } from '@julclang/joust-runtime';
+import { Counter } from '../../build/joust/Counter.js';
+
+const read = (f) => JSON.parse(readFileSync(new URL(f, import.meta.url), 'utf8'));
+const contracts = read('../../build/joust/contracts.json');
+const deployed = read('../../build/joust/deployments.devkit.json');
+const config = read('../../joust.config.json');
+
+test('a counter: create, increment, refuse, close', { timeout: 300_000 }, async () => {
+  const rt = joustRuntime({ chainUrl: deployed.chain, contracts, clock: deployed.clock, networkId: deployed.networkId,
+    deployments: deployed.contracts, ttlMs: 20_000 });
+  // A fresh DevKit wallet with 100 ADA from the faucet.
+  const wallet = devWallet({ chain: rt.chain, mnemonic: generateMnemonic(wordlist, 256) });
+  await devkitTopUp(wallet.address, 100, config.networks.devkit.admin, { chain: rt.chain });
+  for (let i = 0; i < 30 && !(await rt.chain.utxosAt(wallet.address)).length; i++) await new Promise((r) => setTimeout(r, 1000));
+
+  const counter = new Counter(rt.options('app.Counter'));
+  const { instance } = await counter.deploy(wallet, {});
+  await instance.increment(wallet, { by: 5n });
+  await instance.increment(wallet, { by: 2n });
+  assert.equal((await instance.state()).count, 7n);
+  await assert.rejects(instance.increment(wallet, { by: 0n }), /increment must be positive/);
+  await instance.close(wallet);
+  assert.equal(await instance.state(), null);
+```
+
+Generated client shape (`build/joust/X.js`, typed by `X.d.ts`): `new X(options)`; `x.deploy(wallet, args)` returns
+`{ instance, ... }`; `x.at(id)`; `instance.<action>(wallet, args)` with arguments by name (`Int` is a `BigInt`:
+`5n`); payable calls take a third argument `{ lovelace: 5_000_000n }`; `instance.state()` (`null` once destroyed),
+`instance.read()`. Owned objects: `instance.<ownedInit>(wallet, args, pay)` returns `{ object }`;
+`instance.<type>(objectId)`; `instance.objects()`. Bytes and key hashes are lowercase hex strings. In a page, the
+options come from `engineWorker(...)` (`@julclang/joust-runtime/page`) and a CIP-30 wallet, and every transaction is
+verified against the description before the wallet signs (`VerificationError` otherwise).
+
+## 5. Java contracts
+
+Write Java when the user asks for it, when the project is a Java one, or for what `.jsc` cannot express (3.3, rule 17).
+The model is the same as in `.jsc`; the Java names differ: `@Init` (`init`), `@Action` (`action`), `@Destroy`
+(`destroy`), `@View` (`view`), `Ctx` (the built-ins `caller`, `received`, `balance`, `validFrom`, `validTo`), `Funds`
+(`funds`), `Require.that` (`require`), `@SignedBy`/`@OnlyOwner` (`only`), `@ValidAfter`/`@ValidBefore`
+(`after`/`before`), `MerkleMap` (`BigMap`).
+
+
+### 5.1 Class shape
 
 ```java
 @StateContract(maxDatumBytes = 128)          // a public top-level class
@@ -147,7 +631,7 @@ public class Counter {
 - Plain `static` helper methods without an annotation are allowed (they are compiled on chain too).
 - The state record is the return type of `@Init`. Its name is free (`State`, `Pool`, ...).
 
-### 3.2 Parameter order (enforced)
+### 5.2 Parameter order (enforced)
 
 | Method | Parameters, in this order |
 |---|---|
@@ -166,7 +650,7 @@ public class Counter {
   and `instance`.
 - `MerkleMap`/`MapEntry` are never parameters (only state components).
 
-### 3.3 Return shapes (enforced)
+### 5.3 Return shapes (enforced)
 
 | Kind | Returns |
 |---|---|
@@ -180,7 +664,7 @@ public class Counter {
 - A `@Payable` method that takes `Funds` must return a record with `accepted`: exactly the native assets it takes in.
   `accepted` without `@Payable` and `Funds` is an error.
 
-### 3.4 `Ctx` and `Funds`
+### 5.4 `Ctx` and `Funds`
 
 ```java
 public record Ctx(byte[] caller, BigInteger received, BigInteger balance, BigInteger validFrom, BigInteger validTo) {}
@@ -201,7 +685,7 @@ public record Funds(byte[] policy, byte[] self, Value received, Value held, Julc
 
 A method without `Ctx` needs no signature and is cheaper (anyone can call it).
 
-### 3.5 `@StateContract` elements
+### 5.5 `@StateContract` elements
 
 | Element | Type | Default | Meaning |
 |---|---|---|---|
@@ -211,13 +695,16 @@ A method without `Ctx` needs no signature and is cheaper (anyone can call it).
 | `assetSlots` | `int` | `-1` | native assets a UTxO may hold (0 to 64), for the min-ADA computation |
 | `stakeSelf` | `boolean` | `false` | stake state UTxOs to the contract's own script; needs `@Withdraw` and `@Certify` handlers |
 
-## 4. Annotations (all of them)
+### 5.6 Annotations (all of them)
 
 All in `org.julclang.state.api`.
 
 | Annotation | Target | Elements | Meaning |
 |---|---|---|---|
-| `@StateContract` | class | see 3.5 | marks the contract |
+| `@StateContract` | class | see 5.5 | marks the contract |
+| `@VerifyInvariant` | method | | also check an existing `@Invariant` with Z3 (next release) |
+| `@ProofInvariant` | method | | proof-only predicate over one state (next release) |
+| `@Ensures` | method | `String action` | proof-only postcondition over the old state, ordered arguments and new state (next release) |
 | `@Init` | method | | creates an instance (exactly one per contract) |
 | `@Action` | method | | a state transition |
 | `@Destroy` | method | | ends the instance, burns its token, pays everything out |
@@ -247,7 +734,7 @@ All in `org.julclang.state.api`.
 they are errors on `@Init`: check `ctx.caller()` and use `Require.that` in the body instead. Full reference:
 [Annotations](/reference/annotations/).
 
-## 5. State API (signatures)
+### 5.7 State API (signatures)
 
 ```java
 // Rules
@@ -272,7 +759,7 @@ SortedMaps.put(JulcMap<byte[], BigInteger> m, byte[] k, BigInteger v); SortedMap
 MerkleMaps.empty(); MerkleMaps.isEmpty(MerkleMap m); MerkleMaps.contains(m, byte[] key)
 MerkleMaps.get(m, byte[] key, byte[] otherwise); MerkleMaps.getInt(m, byte[] key, BigInteger otherwise)
 MerkleMaps.put(m, byte[] key, byte[] value); MerkleMaps.putInt(m, byte[] key, BigInteger value); MerkleMaps.remove(m, byte[] key)
-// Deposits into another contract's instance (ADR-0011 D3)
+// Deposits into another contract's instance
 record ForeignInstance(byte[] policy, byte[] instance)
 Deposits.none(); Deposits.of(ForeignInstance target, Value value, PlutusData memo); Deposits.add(...); Deposits.lovelace(JulcList<DepositClaim> d)
 ```
@@ -281,12 +768,12 @@ Imports: `org.julclang.state.api.*` (one class per import), `org.julclang.core.t
 `org.julclang.ledger.Value`, `Address`, `Credential`, `PubKeyHash`, `OutputDatum`, `org.julclang.stdlib.lib.ByteStringLib`,
 `CryptoLib`. Full reference: [State API](/reference/state-api/).
 
-## 6. Canonical examples
+### 5.8 Java examples
 
-All Java examples are real files from `examples/` in the repository, tested on the JVM, by the harness with the attack
-suite, and on Yaci DevKit.
+All are real files from `examples/` in the repository, tested on the JVM, by the harness with the attack suite, and on
+Yaci DevKit.
 
-### 6.1 Counter: actions, owner, destroy, view
+#### Counter: actions, owner, destroy, view
 
 ```java title="examples/counter/src/main/java/org/julclang/state/examples/counter/Counter.java"
 package org.julclang.state.examples.counter;
@@ -341,7 +828,7 @@ public class Counter {
 }
 ```
 
-### 6.2 Vault: payable, time lock, payouts in a Result record
+#### Vault: payable, time lock, payouts in a Result record
 
 ```java title="examples/vault/src/main/java/org/julclang/state/examples/vault/Vault.java (body)"
 @StateContract(maxDatumBytes = 128)
@@ -389,7 +876,7 @@ public class Vault {
 }
 ```
 
-### 6.3 Token: unbounded balances in a MerkleMap
+#### Token: unbounded balances in a MerkleMap
 
 ```java title="examples/token/src/main/java/org/julclang/state/examples/token/Token.java (body)"
 @StateContract(maxDatumBytes = 160)
@@ -444,7 +931,7 @@ The map lives off chain (a Merkle Patricia Forestry trie); the datum holds its 3
 keys it reads and writes, and a shared withdraw-zero verifier script checks the proofs. The runtime supplies the
 proofs; your code only calls `MerkleMaps` helpers.
 
-### 6.4 Bank: owned objects beside shared state
+#### Bank: owned objects beside shared state
 
 ```java title="examples/bank/src/main/java/org/julclang/state/examples/bank/Bank.java (body)"
 @StateContract(maxDatumBytes = 160)
@@ -500,7 +987,7 @@ escape hatch: an owner can always close their object). A contract with owned obj
 `@Destroy`. In an owned method `@SignedBy`/`@OnlyOwner` name fields of the owned record; without one, anyone can call it
 on anyone's object (the processor warns). The `@Shared` state is read by reference input, so owned objects never contend.
 
-### 6.5 Native assets: Funds, accepted, sends, mint (Dex)
+#### Native assets: Funds, accepted, sends, mint (Dex)
 
 ```java title="examples/dex/src/main/java/org/julclang/state/examples/dex/Dex.java (excerpt)"
 @StateContract(maxDatumBytes = 256, assetSlots = 2)
@@ -519,7 +1006,7 @@ public class Dex {
                 Assets.none(), Assets.none());
     }
 
-    /** The enterprise address of a key: never the caller's fee-paying base address (ADR-0007 D6). */
+    /** The enterprise address of a key: never the caller's fee-paying base address */
     static Address wallet(byte[] key) {
         return new Address(new Credential.PubKeyCredential(new PubKeyHash(key)), Optional.empty());
     }
@@ -529,7 +1016,7 @@ public class Dex {
 Mint your own tokens under `funds.policy()`: positive quantities in `mint` mint, negative burn
 (`Assets.subtract(Assets.none(), tokens)`). `accepted` lists exactly the native assets the call takes in.
 
-### 6.6 Params, quorum, events, invariant (Treasury)
+#### Params, quorum, events, invariant (Treasury)
 
 ```java title="examples/treasury/src/main/java/org/julclang/state/examples/treasury/Treasury.java (excerpt)"
 @StateContract(maxDatumBytes = 640)
@@ -574,135 +1061,9 @@ public class Treasury {
 }
 ```
 
-### 6.7 A .jsc contract (Pledges)
+### 5.9 Java rules (MUST)
 
-```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Pledges.jsc"
-jsc 1
-package org.julclang.state.examples.dsl
-
-import { blake2b_224 } from "std/crypto"
-import { slice, length } from "std/bytes"
-
-// A crowdfund in .jsc (ADR-0018 M0): records, lists, folds, Option, std bindings, time, pays in loops and branches.
-type Share = { to: Key, bps: Int }
-
-fn total(shares: List<Share>): Int = shares.fold(0, (acc, s) => acc + s.bps)
-
-// Direct self-recursion (D7): the number of digits of n.
-fn digits(n: Int): Int = n < 10 ? 1 : 1 + digits(n / 10)
-
-contract Pledges(maxDatumBytes = 1024) {
-  state {
-    owner: Key,
-    goal: Int,
-    deadline: Int,
-    raised: Int,
-    shares: List<Share>,
-    tag: Bytes,
-    lastBacker: Option<Key>
-  }
-
-  init(goal: Int, deadline: Int, shares: List<Share>, label: Bytes) {
-    require(goal > 0, "the goal must be positive")
-    require(shares.all(s => s.bps > 0), "every share must be positive")
-    require(total(shares) == 10_000, "shares must total 100%")
-    require(length(label) <= 64, "label too long")
-    return { owner: caller, goal, deadline, raised: 0, shares, tag: slice(blake2b_224(label), 0, 8), lastBacker: None }
-  }
-
-  action pledge() payable {
-    require(received >= 1 ada, "pledge at least 1 ADA")
-    require(before(deadline), "pledging closed")
-    return { ...state, raised: raised + received, lastBacker: Some(caller) }
-  }
-
-  // Anyone who holds a share can read their basis points.
-  view shareOf(who: Key): Int = (shares.find(s => s.to == who) ?? Share { to: who, bps: 0 }).bps
-
-  view isShareholder(who: Key): Bool = shares.map(s => s.to).contains(who)
-
-  view digitsRaised(): Int = digits(raised)
-
-  // The owner may move one share to a new key (records compared by value, keys checked at the boundary).
-  action reassign(from: Share, to: Key) only owner {
-    require(shares.contains(from), "no such share")
-    const moved = shares.map(s => s == from ? Share { to, bps: s.bps } : s)
-    return { ...state, shares: moved }
-  }
-
-  // The owner may set or clear the recorded backer: an Option in the redeemer (checked: a present key is 28 bytes).
-  action setBacker(who: Option<Key>) only owner {
-    return { ...state, lastBacker: who }
-  }
-
-  // Goal reached after the deadline: pay every share, the rounding remainder to the owner.
-  destroy distribute() only owner {
-    require(after(deadline) || raised == 0, "too early")
-    if raised >= goal {
-      for (const s of shares) {
-        pay(s.to, balance * s.bps / 10_000)
-      }
-      pay(owner, balance - shares.fold(0, (acc, s) => acc + balance * s.bps / 10_000))
-    } else {
-      pay(owner, balance)
-    }
-  }
-}
-```
-
-### 6.8 Calling a contract from JavaScript (Node, DevKit)
-
-```js title="js/create-joust/template/test/counter.test.js (excerpt)"
-import { joustRuntime, devWallet, devkitTopUp } from '@julclang/joust-runtime';
-import { Counter } from '../build/joust/Counter.js';   // generated by `joust build`
-
-const rt = joustRuntime({ chainUrl: deployed.chain, contracts, clock: deployed.clock, networkId: deployed.networkId,
-  deployments: deployed.contracts, ttlMs: 20_000 });
-const wallet = devWallet({ chain: rt.chain, mnemonic: generateMnemonic(wordlist, 256) });
-await devkitTopUp(wallet.address, 100, config.networks.devkit.admin, { chain: rt.chain });
-
-const counter = new Counter(rt.options('app.Counter'));      // key: <package>.<Contract>
-const { instance } = await counter.deploy(wallet, {});        // runs @Init
-await instance.increment(wallet, { by: 5n });                 // args by name; Int is a BigInt
-assert.equal((await instance.state()).count, 5n);
-await assert.rejects(instance.increment(wallet, { by: 0n }), /increment must be positive/);
-await instance.close(wallet);                                 // @Destroy
-assert.equal(await instance.state(), null);                   // destroyed
-```
-
-Generated JS client shape: `new X(options)`; `x.deploy(wallet, args)` returns `{ instance, ... }`; `x.at(id)`;
-`instance.<action>(wallet, args)`; payable calls take a third argument `{ lovelace: 5_000_000n }`; `instance.state()`,
-`instance.read()`. Owned objects: `instance.<ownedInit>(wallet, args, pay)` returns `{ object }`;
-`instance.<type>(objectId)`; `instance.objects()`. Bytes and key hashes are lowercase hex strings. In a page, the
-options come from `engineWorker(...)` and a CIP-30 wallet, and every transaction is verified before the wallet signs
-(`VerificationError` otherwise).
-
-### 6.9 Calling and testing from Java
-
-```java title="examples/counter (CounterApp.java and CounterTest.java, excerpts)"
-CounterClient counter = CounterClient.deploy(runtime, alice);       // runs Counter.init on the JVM, then submits
-counter.increment(bob, BigInteger.valueOf(5));
-try {
-    counter.reset(bob);   // not the owner: rejected on the JVM, nothing is submitted
-} catch (RequireException e) { ... }
-var closed = counter.close(alice);                                   // closed.txHash(), closed.payouts()
-
-// Tests: the compiled validator, against runtime-shaped transactions, plus the attack suite
-final StateHarness<Counter.State> h = StateHarness.of(CounterClient.SPEC);
-var live = h.live(new Counter.State(BigInteger.valueOf(3), ALICE), BigInteger.ZERO);
-var next = Counter.increment(live.state(), BigInteger.TEN);
-var tx = h.act(live, new CounterValidator.Increment(BigInteger.TEN), next, null, null);
-h.assertAccepted(tx);
-Attacks.assertAllRejected(h, tx);
-h.assertRejected(h.act(live, new CounterValidator.Increment(BigInteger.TEN), new Counter.State(BigInteger.valueOf(999), ALICE), null, null), "wrong next state");
-```
-
-A payable creation takes the lovelace last: `VaultClient.deploy(runtime, alice, unlockAt, tenAda)`,
-`vault.deposit(bob, fiveAda)`.
-
-## 7. Rules (MUST)
-
-### 7.1 The JuLC subset (contract code compiles to UPLC)
+#### The JuLC subset (contract code compiles to UPLC)
 
 1. Integers are `BigInteger`. Never `int`, `long`, `short`, `byte`, `double`, `float`, `Integer`, `Long`, and never
    `intValue()`/`longValue()`: the processor's lint rejects them ("fixed-width numbers diverge between the JVM and
@@ -718,7 +1079,7 @@ A payable creation takes the lovelace last: `VaultClient.deploy(runtime, alice, 
    `JulcMap<byte[], BigInteger> none = JulcMap.empty();`.
 8. `byte[]` is a bytestring; `boolean` and `String` (messages) are fine.
 
-### 7.2 JOUST rules
+#### JOUST rules
 
 1. **Never compare `byte[]` with `==` or `.equals`.** On chain they compare bytes, on the JVM references: the two runs
    disagree. Use `ByteStringLib.equals(a, b)` (`org.julclang.stdlib.lib.ByteStringLib`).
@@ -756,7 +1117,7 @@ A payable creation takes the lovelace last: `VaultClient.deploy(runtime, alice, 
     (or `seed`/`instance` in `@Init`); rename when the processor says so.
 16. **Contracts with `@Votes` or `@Propose`** need `-Ajulc.blueprint=false`.
 
-## 8. Anti-patterns
+### 5.10 Java anti-patterns
 
 ```java
 // BAD: fixed-width numbers (rejected by the lint)
@@ -813,34 +1174,30 @@ Require.that(Clock.after(ctx, s.deadline()), "too early");
 @Init public static State init(Ctx ctx) { return new State(BigInteger.ZERO, ctx.caller()); }
 ```
 
-## 9. .jsc in brief
+### 5.11 Calling and testing from Java
 
-`.jsc` (a preview, ADR-0018) is lowered to a Java `@StateContract` before compilation (the Gradle plugin's
-`generateJsc` task, or `joust build` for `.jsc` files in `contracts/`). Full reference:
-[.jsc reference](/languages/jsc-reference/); functions: [.jsc standard library](/languages/jsc-std/).
+```java title="examples/counter (CounterApp.java and CounterTest.java, excerpts)"
+CounterClient counter = CounterClient.deploy(runtime, alice);       // runs Counter.init on the JVM, then submits
+counter.increment(bob, BigInteger.valueOf(5));
+try {
+    counter.reset(bob);   // not the owner: rejected on the JVM, nothing is submitted
+} catch (RequireException e) { ... }
+var closed = counter.close(alice);                                   // closed.txHash(), closed.payouts()
 
-| Element | Syntax |
-|---|---|
-| Header | `jsc 1` (optional), `package a.b.c`, `import { f } from "std/bytes"`, then `type`s, `enum`s, `fn`s and one `contract Name(maxDatumBytes = 192) { ... }`; options `minAda`, `maxDatumBytes`, `maxValidityMs` |
-| State | `state { owner: Key, goal: Int }`; types `Int`, `Bool`, `Bytes`, `Key`, `Hash`, `List<T>`, `Option<T>`, `Map<K, V>` (inline, canonical), `BigMap<K, Int \| Bytes>` (a MerkleMap), records, enums |
-| Methods | `init(args) [payable] { return { ...all fields } }`, `action name(args) mods { return { ...state, f: e } }`, `destroy name(args) mods { pay(to, amount) }`, `view name(args): T = expr` |
-| Modifiers | `payable`, `only <field>`, `after <field>`, `before <field>`, `open`, `batched`, `batched only` (an action; never with `only`/`after`/`before`; a paying one says `open`; not with `BigMap` state) |
-| Statements | `const x = e`, `require(cond, "message")`, `pay(to, amount)`, `if c { } else { }`, `match e { P => … }`, `for (const x of xs) { }` |
-| Expressions | `c ? a : b`, `if`/`match` as values, `o ?? d`, `{ ...state, f: e }`, `Type { f }`, `[a, ...xs]`, `xs.fold(0, (acc, x) => acc + x)`, `m[k]` on a `BigMap<K, Int>` |
-| Context | `caller`, `received`, `balance`, `validFrom`, `validTo` (not in views or `fn`s) |
-| Prelude | `min`, `max`, `abs`, `utf8("…")`, `asKey(b)`, `asHash(b)`, `range(a, b)`, `Some(x)`, `None`, `after(t)`, `before(t)` |
-| Literals | `42`, `1_000`, `5 ada` (times 1,000,000), `#deadbeef` (bytes), `true`, `false`, `"text"` (messages and `utf8` only) |
-| Comments | `// ...`, `/* ... */` |
+// Tests: the compiled validator, against runtime-shaped transactions, plus the attack suite
+final StateHarness<Counter.State> h = StateHarness.of(CounterClient.SPEC);
+var live = h.live(new Counter.State(BigInteger.valueOf(3), ALICE), BigInteger.ZERO);
+var next = Counter.increment(live.state(), BigInteger.TEN);
+var tx = h.act(live, new CounterValidator.Increment(BigInteger.TEN), next, null, null);
+h.assertAccepted(tx);
+Attacks.assertAllRejected(h, tx);
+h.assertRejected(h.act(live, new CounterValidator.Increment(BigInteger.TEN), new Counter.State(BigInteger.valueOf(999), ALICE), null, null), "wrong next state");
+```
 
-- Values are immutable: no `let`, `var`, `=`, `+=` or `++` (each is an error naming the fix). A block's value is its
-  last expression.
-- An action that can pay needs `only <key field>`, or `open` to say anyone may call it.
-- `after(t)` and `before(t)` only at the top of a `require` (alone, or under `&&`/`||`). A value computed from
-  `validFrom`/`validTo` never decides a branch and never makes an operation fail.
-- `<Contract>.abi.json` is committed beside the `.jsc` file; a missing or changed one fails the build (`JSC0003`,
-  `JSC0002`) until accepted (`joust build --accept-abi`, Gradle `acceptJscAbi`).
+A payable creation takes the lovelace last: `VaultClient.deploy(runtime, alice, unlockAt, tenAda)`,
+`vault.deposit(bob, fiveAda)`.
 
-## 10. Error to fix
+### 5.12 Java errors
 
 | Message (or symptom) | Cause | Fix |
 |---|---|---|
@@ -859,7 +1216,7 @@ Require.that(Clock.after(ctx, s.deadline()), "too early");
 | `a MerkleMap or MapEntry can only be a component of the state record` | map passed as an argument | Keep maps in the state |
 | `MerkleMap.root() in a @StateContract` | internals read | Use `MerkleMaps` helpers |
 | `@Batched cannot use @SignedBy, @OnlyOwner, @ValidAfter or @ValidBefore` | batched action with auth or time annotations | Check `ctx.caller()` and `Clock` in the body |
-| `@Batched actions and MerkleMap state cannot be combined yet` | batching plus maps | Choose one (ADR-0004 D1) |
+| `@Batched actions and MerkleMap state cannot be combined yet` | batching plus maps | Choose one |
 | `@StateContract(minAda = N) is below the M lovelace a state UTxO with a K-byte datum needs` | `minAda` too low | Remove `minAda` (computed) or raise it |
 | `owned objects of type X need an escape hatch: an @OwnedDestroy on X without @Shared` | no unconditional close | Add an `@OwnedDestroy` that does not take `@Shared` |
 | `a contract with @Owned objects cannot @Destroy its instance` | instance destroy plus owned objects | Remove the instance `@Destroy` |
@@ -873,8 +1230,22 @@ Require.that(Clock.after(ctx, s.deadline()), "too early");
 
 More: [Troubleshooting](/reference/troubleshooting/).
 
-## 11. Checklist before submitting code
+## 6. Checklist before submitting code
 
+For `.jsc`:
+1. Is every value bound once with `const` (no `let`, no reassignment), and is every `const` used?
+2. Is every rule a `require(cond, "literal message")`?
+3. Is there exactly one `init`, returning every state field, and a `destroy` (or an owned escape hatch) that pays out?
+4. Does every method that can pay, send, mint, burn or deposit say `only <field>` or `open`, and is every amount
+   bounded by what the contract holds?
+5. Are times compared only with `after`/`before` (in a `require`, or as modifiers)?
+6. Is no state field named after a built-in (`balance`, `caller`, `received`, ...)?
+7. Is every `BigMap` changed only as its own state field?
+8. Is `<Contract>.abi.json` accepted and committed beside the `.jsc` file?
+9. Does every keyword, `std` function and modifier you used appear in section 3 (or in the
+   [.jsc reference](/languages/jsc-reference/))?
+
+For Java:
 1. Is every number `BigInteger`, compared with `compareTo`/`signum`?
 2. Is every `byte[]` comparison `ByteStringLib.equals`?
 3. Is every rule a `Require.that(cond, "literal message")`, with no `throw`, `null` or `try`?
@@ -886,9 +1257,12 @@ More: [Troubleshooting](/reference/troubleshooting/).
    `deposits`, `mint`, `accepted`, `events`?
 8. Is every payout authorised and bounded by what the contract holds?
 9. Are inline state maps updated only through `SortedMaps`, and MerkleMaps only through `MerkleMaps`?
-10. Is `maxDatumBytes` large enough for the largest state the rules allow?
-11. Does every annotation, class and method you used appear in sections 4 and 5 (or in `/ai/catalog.json`)?
-12. Did you write JVM tests for each method and each rule, and, with `julc-state-testkit`, harness tests with
-    `Attacks.assertAllRejected`? Did you run `./gradlew build` (or `npx joust build && npm test`)?
+10. Does every annotation, class and method you used appear in sections 5.6 and 5.7 (or in `/ai/catalog.json`)?
+
+For both:
+1. Is `maxDatumBytes` large enough for the largest state the rules allow?
+2. Did you write a test for each method and each rule, with a refused case per rule? (`.jsc` and npm: offline tests run
+   by `npm test`; Java: JVM tests and, with `julc-state-testkit`, harness tests with `Attacks.assertAllRejected`.)
+3. Did you run the build and the tests: `npm test` (it builds first), or `./gradlew build`?
 
 If any answer is no, fix the code before you present it.

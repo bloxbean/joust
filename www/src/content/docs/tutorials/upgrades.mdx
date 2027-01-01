@@ -1,20 +1,24 @@
 ---
 title: Upgrading a contract
-description: Migrate a live CounterV1 instance, with its count and funds, into CounterV2 in one composed transaction on Yaci DevKit.
+description: Migrate a live CounterV1 instance, with its count and funds, into CounterV2 in one composed transaction.
 ---
 
-import { Aside, Steps, LinkCard, CardGrid } from '@astrojs/starlight/components';
+import { Tabs, TabItem, Aside, Steps, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
 A deployed script cannot change. To ship a new version you deploy a new contract and move each live instance into
-it. In this tutorial you run [`examples/upgrade`](https://github.com/bloxbean/joust/tree/main/examples/upgrade): a
-`CounterV1` instance, with a count and some funds, migrates into `CounterV2`, which adds a step size. Both
-validators check the move in one transaction, so the funds can only go where both sides agree.
+it. In this tutorial a `CounterV1` instance, with a count and some funds, migrates into `CounterV2`, which adds a step
+size. Both validators check the move in one transaction, so the funds can only go where both sides agree. The
+contracts are
+[`CounterV1.jsc`](https://github.com/bloxbean/joust/blob/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/CounterV1.jsc)
+and
+[`CounterV2.jsc`](https://github.com/bloxbean/joust/blob/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/CounterV2.jsc);
+their Java twins are in [`examples/upgrade`](https://github.com/bloxbean/joust/tree/main/examples/upgrade).
 
 <Aside type="caution" title="Experimental, pre-release">
 
-JOUST is experimental and pre-release (not for production). The Java path needs JDK 25; JOUST's releases are in the
-BloxBean release repository (see the [Java quick start](/start/quick-start-java/)). For the DevKit run,
-start Yaci DevKit with `yaci-devkit up --enable-yaci-store`.
+JOUST is experimental and pre-release: use it on DevKit and testnets, never to hold value. `.jsc` is a preview: the
+same file may compile to a different script hash in a later JOUST, and an independent security review of how `.jsc`
+compiles to the validator is pending.
 
 </Aside>
 
@@ -23,6 +27,31 @@ start Yaci DevKit with `yaci-devkit up --enable-yaci-store`.
 <Steps>
 
 1. **Version 1 names its successor.** `CounterV1` holds an admin, a successor policy (empty at first) and a count:
+
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/CounterV1.jsc"
+   contract CounterV1 {
+     state { admin: Key, successor: Bytes, count: Int }
+
+     init() payable {
+       return { admin: caller, successor: #, count: 0 }
+     }
+
+     action increment() {
+       return { ...state, count: count + 1 }
+     }
+
+     action setSuccessor(newSuccessor: Bytes) only admin {
+       return { ...state, successor: newSuccessor }
+     }
+   ```
+
+   `#` is the empty byte string.
+
+   </TabItem>
+   <TabItem label="Java">
 
    ```java title="examples/upgrade/src/main/java/org/julclang/state/examples/upgrade/CounterV1.java"
    @StateContract
@@ -46,14 +75,32 @@ start Yaci DevKit with `yaci-devkit up --enable-yaci-store`.
        }
    ```
 
+   </TabItem>
+   </Tabs>
+
    Only the admin can set `successor`. If you are writing a v1 today and may want to upgrade later, this is the hook
-   to add: a field for the successor's policy id, and an admin-only setter.
+   to add: a field for the successor's policy id, and an admin-only setter. The `.jsc` compiler warns about this
+   setter (`JSC9014`): the admin can change the successor at any time before the migration, after users relied on
+   it. To fix it once, require the field unset in the setter (`require(successor == #, "the successor is set once")`)
+   and check the new value is a 28-byte policy id.
 
    **What this taught:** an upgradeable contract plans for it; the admin is trusted to name the successor.
 
 2. **Version 1 migrates out.**
 
-   ```java
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/CounterV1.jsc"
+     // Ends v1 by migrating: nothing is paid out, everything moves to the successor's new instance.
+     destroy upgrade() only admin migrates to successor { }
+   }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="examples/upgrade/src/main/java/org/julclang/state/examples/upgrade/CounterV1.java"
        /** Ends v1 by migrating: nothing is paid out, everything moves to the successor's new instance. */
        @Destroy @SignedBy("admin") @MigrateTo("successor")
        public static JulcList<Payout> upgrade(State s, Ctx ctx) {
@@ -62,13 +109,56 @@ start Yaci DevKit with `yaci-devkit up --enable-yaci-store`.
    }
    ```
 
-   `@MigrateTo("successor")` turns this destroy into a migration. Instead of paying `ctx.balance()` out, its
-   validator requires that the policy in `successor` mints a token named `blake2b_256(this state UTxO)`, that one
-   output at that policy's script address holds it, and that this output holds at least everything the instance held.
+   </TabItem>
+   </Tabs>
+
+   `migrates to successor` (Java: `@MigrateTo("successor")`) turns this destroy into a migration. Instead of paying
+   the balance out, its validator requires that the policy in `successor` mints a token named
+   `blake2b_256(this state UTxO)`, that one output at that policy's script address holds it, and that this output
+   holds at least everything the instance held.
 
    **What this taught:** the old side lets its funds go only into the successor it names.
 
-3. **Version 2 adopts.** `CounterV2` pins v1 in its `@Params` and adopts its state:
+3. **Version 2 adopts.** `CounterV2` pins v1 in its params and adopts its state:
+
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/CounterV2.jsc"
+   import contract { CounterV1 } from "./CounterV1.jsc"
+   ```
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/CounterV2.jsc"
+   contract CounterV2 {
+     params { previous: Hash }
+     state { admin: Key, count: Int, step: Int }
+
+     init() {
+       return { admin: caller, count: 0, step: 1 }
+     }
+
+     init migrate from params.previous(old: CounterV1.State) {
+       return { admin: old.admin, count: old.count, step: 1 }
+     }
+
+     action increment() {
+       return { ...state, count: count + step }
+     }
+
+     action setStep(newStep: Int) only admin {
+       return { ...state, step: newStep }
+     }
+
+     destroy close() only admin {
+       pay(admin, balance)
+     }
+   }
+   ```
+
+   `import contract { CounterV1 }` gives v2 the type of v1's state, `CounterV1.State`.
+
+   </TabItem>
+   <TabItem label="Java">
 
    ```java title="examples/upgrade/src/main/java/org/julclang/state/examples/upgrade/CounterV2.java"
    @StateContract
@@ -106,10 +196,15 @@ start Yaci DevKit with `yaci-devkit up --enable-yaci-store`.
    }
    ```
 
-   `adopt` takes the params and **v1's state record**, and maps it to v2's: the admin and count carry over, the new
-   `step` starts at 1. Its validator checks that the seed is a genuine v1 state UTxO (v1's 32-byte token at v1's
-   address, with a datum shaped like `CounterV1.State`), that v1's token is burned in the same transaction, and that
-   the new instance holds exactly v1's lovelace.
+   In Java the adoption is a `@Migrate(from = "params.previous")` method, here named `adopt`.
+
+   </TabItem>
+   </Tabs>
+
+   The adoption, `init migrate` (named `migrate` in `.jsc`, `adopt` in Java), takes **v1's state** and maps it to
+   v2's: the admin and count carry over, the new `step` starts at 1. Its validator checks that the seed is a genuine
+   v1 state UTxO (v1's 32-byte token at v1's address, with a datum shaped like v1's state), that v1's token is burned
+   in the same transaction, and that the new instance holds exactly v1's lovelace.
 
    Why does v2 pin v1 in params while v1 names v2 in its state? If both used params, each script hash would depend on
    the other's: a cycle. So one side must use a state field.
@@ -120,6 +215,76 @@ start Yaci DevKit with `yaci-devkit up --enable-yaci-store`.
 </Steps>
 
 ## Run the migration
+
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+In a project from the [Quick start](/start/quick-start/) (no DevKit needed), copy both contracts and their ABI
+manifests into `contracts/app/`, as in the [vault tutorial](/tutorials/vault/#run-it). `CounterV2.jsc` imports
+`./CounterV1.jsc`, so both go in the same folder:
+
+```sh
+V=$(npx joust version | cut -d' ' -f2)
+B=https://raw.githubusercontent.com/bloxbean/joust/v$V/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
+for f in CounterV1.jsc CounterV1.abi.json CounterV2.jsc CounterV2.abi.json; do curl -fsS -o contracts/app/$f $B/$f; done
+```
+
+`V` is your project's JOUST version, so the files come from that release's tag and match your toolchain.
+
+`npx joust build` prints the `JSC9014` warning about `setSuccessor` described above. Save this test as
+`test/upgrade.test.js`, then run `npx joust test`:
+
+```js title="test/upgrade.test.js"
+// CounterV1 -> CounterV2, offline: v1's upgrade and v2's migrate run in one transaction (a composition).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { offline } from '@julclang/joust/test';
+import { CounterV1 } from '../build/joust/CounterV1.js';
+import { CounterV2 } from '../build/joust/CounterV2.js';
+
+const contracts = JSON.parse(readFileSync(new URL('../build/joust/contracts.json', import.meta.url), 'utf8'));
+const ADA = 1_000_000n;
+
+test('v1 migrates into v2, keeping its count and funds', { timeout: 300_000 }, async () => {
+  const net = await offline({ contracts });
+  const admin = await net.wallet(100);
+  const v1 = new CounterV1(await net.options('org.julclang.state.examples.dsl.CounterV1', admin));
+  // v2's params pin v1's policy: only v1 instances can migrate into it.
+  const v2 = new CounterV2(await net.options('org.julclang.state.examples.dsl.CounterV2', admin, { previous: v1.contract.deployment.policy }));
+
+  const { instance: old } = await v1.deploy(admin, {}, { lovelace: 10n * ADA });
+  await old.increment(admin);
+  await old.increment(admin);
+  await old.setSuccessor(admin, { newSuccessor: v2.contract.deployment.policy });
+  const funds = (await old.read()).lovelace;
+
+  const steps = [
+    { contract: v1.contract, method: 'upgrade', instance: old.id },
+    { contract: v2.contract, method: 'migrate', instance: old.id },
+  ];
+  await assert.rejects(net.runtime.compose(admin, [steps[1]]));                   // a migrate alone is refused
+  const r = await net.runtime.compose(admin, steps);
+  assert.equal(await old.state(), null, 'v1 ended');
+  const adopted = v2.at(r.report.calls[1].created);
+  assert.equal((await adopted.state()).count, 2n);
+  assert.equal((await adopted.read()).lovelace, funds, 'the funds moved');
+  await adopted.increment(admin);
+  assert.equal((await adopted.state()).count, 3n);
+  assert.deepEqual(net.ledger.acceptedAttacks(), []);
+});
+```
+
+- v2's deployment applies its params (`previous`: v1's policy), so its policy id is known before any v2 instance
+  exists, and v1's admin can name it.
+- The two steps go to `runtime.compose(wallet, steps)`, which builds **one** transaction from them; on its own,
+  neither half is valid, and a `migrate` alone is refused. The migrate step names the v1 instance it adopts.
+- `r.report.calls[1].created` is the new v2 instance's id.
+
+</TabItem>
+<TabItem label="Gradle">
+
+From a clone of the JOUST repository, with JDK 25 and Yaci DevKit (`yaci-devkit up --enable-yaci-store`):
 
 <Steps>
 
@@ -133,12 +298,10 @@ start Yaci DevKit with `yaci-devkit up --enable-yaci-store`.
    v1.increment(admin);
    BigInteger lovelace = v1.lovelace();
 
-   // v2's params pin v1's policy; v1's admin names v2's policy.
    var cfg = new CounterV2.Config(HexUtil.decodeHexString(v1.instance().contract().policyId()));
    String v2Policy = CounterV2Client.policyIdFor(cfg);
    v1.setSuccessor(admin, HexUtil.decodeHexString(v2Policy));
 
-   // One transaction: v1's migrating destroy and v2's adoption.
    var adopted = new CounterV2Client[1];
    String tx = Compose.of(runtime, admin)
            .add(() -> v1.upgrade(admin))
@@ -154,8 +317,8 @@ start Yaci DevKit with `yaci-devkit up --enable-yaci-store`.
    ```
 
    `CounterV2Client.policyIdFor(cfg)` computes v2's policy id from its params before anything is deployed, so v1's
-   admin can name it. `Compose` captures the two client calls and builds **one** transaction from them; on its own,
-   neither half is valid. `adopt` refuses to run outside a `Compose`.
+   admin can name it. `Compose` captures the two client calls and builds **one** transaction from them. `adopt`
+   refuses to run outside a `Compose`.
 
 2. **Run it.**
 
@@ -177,26 +340,42 @@ start Yaci DevKit with `yaci-devkit up --enable-yaci-store`.
 
 </Steps>
 
+</TabItem>
+</Tabs>
+
 <Aside type="note" title="A new id">
 
-The migrated instance has a new id: `blake2b_256` of v1's state UTxO reference. Keep `adopted[0].instanceId()`. The
-old instance is gone: `v1.state()` throws `InstanceNotFoundException`.
+The migrated instance has a new id: `blake2b_256` of v1's state UTxO reference. Keep it (`r.report.calls[1].created`
+in JavaScript, `adopted[0].instanceId()` in Java). The old instance is gone: its state reads as `null` in
+JavaScript, and `v1.state()` throws `InstanceNotFoundException` in Java.
 
 </Aside>
 
+## With the Aiken backend
+
+{/* unreleased: the Aiken backend */}
+<Aside type="note" title="In the next release">
+The Aiken backend is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet.
+</Aside>
+
+`CounterV1.jsc` and `CounterV2.jsc` also build with the [Aiken backend](/languages/aiken-backend/)
+(`"onchain": "aiken"` in `joust.config.json`), and the migration test above passes unchanged with it. The Java twins
+always build with JuLC.
+
 ## What you learned
 
-- A migration is a handshake: `@MigrateTo` on the old side's `@Destroy`, `@Migrate` on the new side's creation.
-- The old side names the successor in an admin-set state field; the new side pins the predecessor in `@Params`.
-- Both halves must be in one transaction, built with `Compose`.
-- State moves through a plain Java function from the old record to the new one; funds move exactly.
-- Not yet supported for contracts with MerkleMaps, owned objects or native assets.
+- A migration is a handshake: `migrates to` on the old side's destroy, `init migrate from` on the new side.
+- The old side names the successor in an admin-set state field; the new side pins the predecessor in its params.
+- Both halves must be in one transaction, built as a composition.
+- State moves through a plain function from the old state to the new one; funds move exactly.
+- Not yet supported for contracts with BigMaps, owned objects or native assets.
 
 ## Next steps
 
 <CardGrid>
 <LinkCard title="Upgrades and migration" href="/contracts/upgrades/" description="Every rule and check, in reference form." />
-<LinkCard title="Oracle and composition" href="/tutorials/oracle-composition/" description="More with Compose and @Reads." />
-<LinkCard title="Params, invariants and events" href="/contracts/params-invariants-events/" description="@Params and policy pinning." />
+<LinkCard title="Oracle and composition" href="/tutorials/oracle-composition/" description="More compositions and reads." />
+<LinkCard title="Params, invariants and events" href="/contracts/params-invariants-events/" description="Params and policy pinning." />
 <LinkCard title="Deploy to preview" href="/tutorials/deploy-preview/" description="Run on a public testnet." />
 </CardGrid>

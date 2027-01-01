@@ -3,18 +3,26 @@ title: "DEX: native assets and LP tokens"
 description: Run a constant-product AMM that holds a token reserve, mints and burns LP tokens and swaps with slippage bounds; then a look at an NFT marketplace.
 ---
 
-import { Steps, Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
+import { Tabs, TabItem, Steps, Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
-In this tutorial you run `examples/dex`: a constant-product automated market maker (AMM) for one ADA/token pair. The
-pool holds both reserves in its UTxO, mints LP (liquidity provider) tokens under the contract's own policy, and swaps
-both ways with a 0.3% fee and a minimum-output bound. Every piece of
-[native assets, mints and sends](/contracts/assets-mints-sends/) appears: `Funds`, `accepted`, `mint` and `Send`. At
-the end you look at `examples/market`, an NFT marketplace whose listings are owned objects holding their NFT.
+In this tutorial you run a constant-product automated market maker (AMM) for one ADA/token pair. The pool holds both
+reserves in its UTxO, mints LP (liquidity provider) tokens under the contract's own policy (the script that decides
+which tokens it may mint), and swaps both ways with a 0.3% fee and a minimum-output bound. Every piece of
+[native assets, mints and sends](/contracts/assets-mints-sends/) appears: the funds the UTxO holds, `accept`, `mint`,
+`burn` and `send`. At the end you look at a marketplace whose listings are owned objects holding their NFT. The
+contracts are
+[`Dex.jsc`](https://github.com/bloxbean/joust/blob/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Dex.jsc)
+and
+[`Market.jsc`](https://github.com/bloxbean/joust/blob/main/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Market.jsc);
+their Java twins are [`examples/dex`](https://github.com/bloxbean/joust/tree/main/examples/dex) and
+[`examples/market`](https://github.com/bloxbean/joust/tree/main/examples/market).
 
 <Aside type="caution" title="Experimental, pre-release">
-JOUST is experimental and pre-release (not for production). The tutorial runs in a JOUST checkout with JDK 25; for your own project, start
-from `joust new` ([Quick start: Java & Gradle](/start/quick-start-java/)).
-You also need Yaci DevKit: `yaci-devkit up --enable-yaci-store`.
+
+JOUST is experimental and pre-release: use it on DevKit and testnets, never to hold value. `.jsc` is a preview: the
+same file may compile to a different script hash in a later JOUST, and an independent security review of how `.jsc`
+compiles to the validator is pending.
+
 </Aside>
 
 ## The contract
@@ -22,6 +30,17 @@ You also need Yaci DevKit: `yaci-devkit up --enable-yaci-store`.
 <Steps>
 
 1. **The state and the reserves.**
+
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Dex.jsc"
+   contract Dex(maxDatumBytes = 256, assetSlots = 2) {
+     state { admin: Key, tokenPolicy: Hash, tokenName: Bytes, lpName: Bytes, lpSupply: Int }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
 
    ```java title="examples/dex/src/main/java/org/julclang/state/examples/dex/Dex.java"
    @StateContract(maxDatumBytes = 256, assetSlots = 2)
@@ -33,8 +52,14 @@ You also need Yaci DevKit: `yaci-devkit up --enable-yaci-store`.
        public record Closed(JulcList<Payout> payouts, JulcList<Send> sends) {}
    ```
 
-   The state does not store the reserves. They are what the UTxO holds: `ctx.balance()` is the lovelace above the
-   deposit, and `funds.held()` the native assets (without the thread token). State and funds cannot drift apart.
+   In Java a call's effects on value come back in a result record (`payouts`, `sends`, `mint`, `accepted`), which
+   JOUST recognises by its component names. In `.jsc` the body calls `pay`, `send`, `mint`, `burn` and `accept`.
+
+   </TabItem>
+   </Tabs>
+
+   The state does not store the reserves. They are what the UTxO holds: `balance` is the lovelace above the deposit,
+   and `funds.held` the native assets (without the thread token). State and funds cannot drift apart.
    `assetSlots = 2` sizes the deposit for the two assets the UTxO may hold.
 
    *What this taught:* let the value be the source of truth for amounts; keep only what the value cannot say in the
@@ -42,7 +67,23 @@ You also need Yaci DevKit: `yaci-devkit up --enable-yaci-store`.
 
 2. **Opening a pool.**
 
-   ```java
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Dex.jsc"
+     // Opens an empty pool for (tokenPolicy, tokenName); its LP token is named after the pool id.
+     init(tokenPolicy: Hash, tokenName: Bytes) {
+       return { admin: caller, tokenPolicy, tokenName, lpName: blake2b_224(funds.self), lpSupply: 0 }
+     }
+   ```
+
+   `blake2b_224` comes from `import { blake2b_224 } from "std/crypto"` at the top of the file. A `Hash` argument is
+   checked to be 28 bytes by the generated code.
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="examples/dex/src/main/java/org/julclang/state/examples/dex/Dex.java"
    /** Opens an empty pool for {@code (tokenPolicy, tokenName)}; its LP token is named after the pool id. */
    @Init
    public static Pool open(byte[] tokenPolicy, byte[] tokenName, Ctx ctx, Funds funds) {
@@ -51,12 +92,36 @@ You also need Yaci DevKit: `yaci-devkit up --enable-yaci-store`.
    }
    ```
 
-   `funds.self()` is the new instance's id. Naming the LP token `blake2b_224(self)` (28 bytes: a user-kind name, not
-   a reserved one) gives each pool its own LP token, so one pool's LP tokens can never redeem another's reserves.
+   </TabItem>
+   </Tabs>
+
+   `funds.self` is the new instance's id. Naming the LP token `blake2b_224(self)` (28 bytes: a user-kind name, not a
+   reserved one) gives each pool its own LP token, so one pool's LP tokens can never redeem another's reserves. (The
+   `.jsc` creation is `init`; the Java one is `open`.)
 
 3. **Adding liquidity: accept, mint, send.**
 
-   ```java
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Dex.jsc"
+     // Adds the received lovelace and tokenIn tokens; mints LP tokens to the caller.
+     action addLiquidity(tokenIn: Int) payable open {
+       require(received > 0 && tokenIn > 0, "add both ADA and tokens")
+       const reserveToken = funds.held.of(tokenPolicy, tokenName)
+       const minted = lpSupply == 0 ? received : min(received * lpSupply / balance, tokenIn * lpSupply / reserveToken)
+       require(minted > 0, "deposit too small")
+       mint(lpName, minted)
+       send(wallet(caller), Value.asset(funds.policy, lpName, minted))
+       accept(Value.asset(tokenPolicy, tokenName, tokenIn))
+       return { ...state, lpSupply: lpSupply + minted }
+     }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="examples/dex/src/main/java/org/julclang/state/examples/dex/Dex.java"
    @Action @Payable
    public static Moved addLiquidity(Pool p, BigInteger tokenIn, Ctx ctx, Funds funds) {
        BigInteger adaIn = ctx.received();
@@ -73,14 +138,53 @@ You also need Yaci DevKit: `yaci-devkit up --enable-yaci-store`.
    }
    ```
 
-   The result says exactly what happens to value: `accepted` is the `tokenIn` tokens the provider puts in (the
-   validator requires it to equal what was offered, so nobody can slip junk tokens in), `mint` is the new LP tokens,
-   and `sends` delivers them to the provider's enterprise address. The validator checks the state output's value is
+   </TabItem>
+   </Tabs>
+
+   The call says exactly what happens to value. `accept(...)` is the `tokenIn` tokens the provider puts in (the
+   validator requires it to equal what was offered, so nobody can slip junk tokens in), `mint(lpName, minted)` is the
+   new LP tokens under the contract's own policy (`funds.policy`), and `send(wallet(caller), ...)` delivers them to the
+   provider's key, at its enterprise address (a key-only address). The validator checks the state output's value is
    exactly the input plus the ADA and tokens received, plus the mint, minus the send.
 
 4. **Swaps with slippage bounds.**
 
-   ```java
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Dex.jsc"
+     // The output of a swap of amount into reserves (reserveIn, reserveOut), after the 0.3% fee.
+     fn amountOut(amount: Int, reserveIn: Int, reserveOut: Int): Int {
+       const withFee = amount * 997
+       reserveOut * withFee / (reserveIn * 1000 + withFee)
+     }
+   ```
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Dex.jsc"
+     // Swaps the received lovelace for at least minOut tokens.
+     action swapAdaForToken(minOut: Int) payable open {
+       const out = amountOut(received, balance, funds.held.of(tokenPolicy, tokenName))
+       require(out > 0 && out >= minOut, "slippage: output below minOut")
+       send(wallet(caller), Value.asset(tokenPolicy, tokenName, out))
+       accept(Value.none())
+       return state
+     }
+
+     // Swaps tokenIn tokens for at least minOut lovelace.
+     action swapTokenForAda(tokenIn: Int, minOut: Int) payable open {
+       require(received == 0, "pay tokens, not ADA")
+       const out = amountOut(tokenIn, funds.held.of(tokenPolicy, tokenName), balance)
+       require(out > 0 && out >= minOut, "slippage: output below minOut")
+       pay(caller, out)
+       accept(Value.asset(tokenPolicy, tokenName, tokenIn))
+       return state
+     }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
+
+   ```java title="examples/dex/src/main/java/org/julclang/state/examples/dex/Dex.java"
    /** Swaps {@code ctx.received()} lovelace for at least {@code minOut} tokens. */
    @Action @Payable
    public static Moved swapAdaForToken(Pool p, BigInteger minOut, Ctx ctx, Funds funds) {
@@ -98,20 +202,137 @@ You also need Yaci DevKit: `yaci-devkit up --enable-yaci-store`.
    }
    ```
 
-   `amountOut` is plain static Java: the off-chain client calls it to quote a swap, and the validator runs the same
-   code. The swap state is unchanged (the reserves are the value), and `minOut` protects the trader if another swap
-   lands first. `swapTokenForAda` is the mirror image: it accepts tokens and pays ADA with a `Payout`.
+   In Java, `amountOut` is plain static Java, so a Java client can call `Dex.amountOut(...)` to quote a swap.
+   `swapTokenForAda` is the mirror image: it accepts tokens and pays ADA with a `Payout`.
 
-5. **Removing liquidity: burn.** `removeLiquidity` accepts the LP tokens (`accepted = lpTokens`) and burns them
+   </TabItem>
+   </Tabs>
+
+   `amountOut` is a helper function: the same code runs off chain, when a call is prepared, and in the validator. The
+   swap's state is unchanged (the reserves are the value), and `minOut` protects the trader if another swap lands
+   first.
+
+5. **Removing liquidity and closing: burn.**
+
+   <Tabs syncKey="contract">
+   <TabItem label=".jsc">
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Dex.jsc"
+     // Burns lp LP tokens (offered by the caller); pays the provider its share of both reserves.
+     action removeLiquidity(lp: Int) payable open {
+       require(lp > 0 && lp <= lpSupply, "bad LP amount")
+       const adaOut = balance * lp / lpSupply
+       const tokenOut = funds.held.of(tokenPolicy, tokenName) * lp / lpSupply
+       burn(lpName, lp)
+       accept(Value.asset(funds.policy, lpName, lp))
+       pay(caller, adaOut)
+       send(wallet(caller), Value.asset(tokenPolicy, tokenName, tokenOut))
+       return { ...state, lpSupply: lpSupply - lp }
+     }
+   ```
+
+   ```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Dex.jsc"
+     // Closes an empty pool: the admin gets the deposit and any dust.
+     destroy close() only admin {
+       require(lpSupply == 0, "liquidity is still in the pool")
+       pay(admin, balance)
+       if !isEmpty(funds.held) {
+         send(wallet(admin), funds.held)
+       }
+     }
+   ```
+
+   </TabItem>
+   <TabItem label="Java">
+
+   `removeLiquidity` accepts the LP tokens (`accepted = lpTokens`) and burns them
    (`mint = Assets.subtract(Assets.none(), lpTokens)`), paying out the provider's share of both reserves. `close`
-   requires `lpSupply` zero and sends any leftover token dust to the admin.
+   requires `lpSupply` zero and sends any leftover token dust to the admin. See
+   [`Dex.java`](https://github.com/bloxbean/joust/blob/main/examples/dex/src/main/java/org/julclang/state/examples/dex/Dex.java).
 
-   *What this taught:* minting is a negative or positive `Value` in the result; the policy only lets the transition
-   that declared it mint, exactly that much.
+   </TabItem>
+   </Tabs>
+
+   *What this taught:* minting and burning are part of a call's declared effects; the policy lets only the call that
+   declared a mint mint, and exactly that much.
 
 </Steps>
 
 ## Run it
+
+<Tabs syncKey="build">
+<TabItem label="npm">
+
+In a project from the [Quick start](/start/quick-start/) (no DevKit needed), copy the contract and its ABI manifest
+into `contracts/app/`, as in the [vault tutorial](/tutorials/vault/#run-it):
+
+```sh
+V=$(npx joust version | cut -d' ' -f2)
+B=https://raw.githubusercontent.com/bloxbean/joust/v$V/examples/dsl/src/main/jsc/org/julclang/state/examples/dsl
+curl -fsS -o contracts/app/Dex.jsc $B/Dex.jsc
+curl -fsS -o contracts/app/Dex.abi.json $B/Dex.abi.json
+```
+
+`V` is your project's JOUST version, so the files come from that release's tag and match your toolchain.
+
+Save this test as `test/dex.test.js`, then run `npx joust test`:
+
+```js title="test/dex.test.js"
+// Dex, offline: liquidity minted as LP tokens, swaps both ways, the LP tokens burned, the empty pool closed.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { offline } from '@julclang/joust/test';
+import { devkitSweep } from '@julclang/joust-runtime';
+import { Dex } from '../build/joust/Dex.js';
+
+const contracts = JSON.parse(readFileSync(new URL('../build/joust/contracts.json', import.meta.url), 'utf8'));
+const ADA = 1_000_000n;
+const policy = 'c0'.repeat(28);                                                     // a token from nowhere (the ledger's faucet)
+const name = Buffer.from('HOSKY').toString('hex');
+
+test('a dex: add liquidity, swap both ways, remove liquidity, close', { timeout: 300_000 }, async () => {
+  const net = await offline({ contracts });
+  const [admin, lp, trader] = [await net.wallet(100), await net.wallet(500), await net.wallet(100)];
+  net.ledger.fund(lp.address, 5n * ADA, [{ unit: policy + name, quantity: 1_000_000n }]);
+  const dex = new Dex(await net.options('org.julclang.state.examples.dsl.Dex', admin));
+  const { instance: d } = await dex.deploy(admin, { tokenPolicy: policy, tokenName: name });
+
+  await d.addLiquidity(lp, { tokenIn: 100_000n }, { lovelace: 100n * ADA, assets: [[policy, [[name, 100_000n]]]] });
+  const { lpName, lpSupply } = await d.state();
+  assert.equal(lpSupply, 100n * ADA);
+
+  // ADA -> token, with slippage protection: the contract's amountOut, with its 0.3% fee.
+  const amountOut = (i, rIn, rOut) => (i * 997n * rOut) / (rIn * 1000n + i * 997n);
+  const expected = amountOut(10n * ADA, 100n * ADA, 100_000n);
+  await assert.rejects(d.swapAdaForToken(trader, { minOut: expected + 1n }, { lovelace: 10n * ADA }), /slippage/);
+  await d.swapAdaForToken(trader, { minOut: expected }, { lovelace: 10n * ADA });
+  // The contract sends to the caller's key (its enterprise address): move the tokens to the wallet's base address.
+  await devkitSweep(net.runtime.chain, trader);
+  await d.swapTokenForAda(trader, { tokenIn: expected / 2n, minOut: 1n }, { lovelace: 0n, assets: [[policy, [[name, expected / 2n]]]] });
+
+  // The provider returns every LP token: they are burned and both reserves are paid out.
+  await devkitSweep(net.runtime.chain, lp);
+  await d.removeLiquidity(lp, { lp: lpSupply }, { lovelace: 0n, assets: [[dex.contract.deployment.policy, [[lpName, lpSupply]]]] });
+  assert.equal((await d.state()).lpSupply, 0n);
+  await d.close(admin);
+  assert.equal(await d.state(), null);
+  assert.deepEqual(net.ledger.acceptedAttacks(), []);
+});
+```
+
+- `net.ledger.fund(address, lovelace, assets)` gives the provider tokens from nowhere, as a faucet would.
+- A payment with assets is `{ lovelace, assets: [[policy, [[name, quantity]]]] }`, all hex and `bigint`.
+- The first deposit mints its lovelace in LP tokens: 100,000,000. Asking for one token more than the quote is
+  refused with the contract's message, before anything is signed.
+- `send(wallet(caller), ...)` delivers to the caller's enterprise address, which the wallet does not spend from by
+  default. `devkitSweep(chain, wallet)` moves what landed there into the wallet's base address, so the trader can sell
+  the tokens back and the provider can return the LP tokens.
+
+</TabItem>
+<TabItem label="Gradle">
+
+From a clone of the JOUST repository, with JDK 25 and Yaci DevKit (`yaci-devkit up --enable-yaci-store`):
 
 <Steps>
 
@@ -148,46 +369,60 @@ You also need Yaci DevKit: `yaci-devkit up --enable-yaci-store`.
    dex.swapAdaForToken(trader, expect, ADA.multiply(BigInteger.TEN), Assets.none());
    ```
 
-   The test mints a token on DevKit, opens a pool, and adds 100 ADA and 100,000 HOSKY: the provider receives 100,000,000
-   LP tokens (the first deposit mints its lovelace). A 10 ADA swap quotes 9,066 HOSKY; asking for one more is refused
-   on the JVM before anything is submitted; asking for the quote succeeds. The trader then sells half back, the
-   provider removes all liquidity (every LP token burned), and the admin closes the empty pool.
+   The test mints a token on DevKit, opens a pool, and adds 100 ADA and 100,000 HOSKY: the provider receives
+   100,000,000 LP tokens (the first deposit mints its lovelace). A 10 ADA swap quotes 9,066 HOSKY; asking for one more
+   is refused on the JVM before anything is submitted; asking for the quote succeeds. The trader then sells half back,
+   the provider removes all liquidity (every LP token burned), and the admin closes the empty pool.
 
    In the Java client an asset-aware method takes its arguments, then the lovelace paid, then the native assets
    offered (`funds.received`).
 
    *What this taught:* the quote and the check are one function; the bound is what makes a swap safe to sign.
 
-3. **From JavaScript.** The npm runtime runs the same flow in Node:
-
-   ```js title="js/joust-runtime/test/examples.test.js (Dex)"
-   const { policy } = await devkitMint(CSL, rt.chain, lp, 'HOSKY', 1_000_000n);
-   const name = Buffer.from('HOSKY').toString('hex');
-   const dex = await contract('Dex', admin);
-   const d = dex.at((await dex.deploy(admin, { tokenPolicy: policy, tokenName: name })).instance);
-   await d.call(lp, 'addLiquidity', { tokenIn: 100_000n }, { lovelace: 100n * ADA, assets: [[policy, [[name, 100_000n]]]] });
-   const pool = await d.state();
-   const lpUnit = dex.deployment.policy + pool.lpName;
-
-   // ADA -> token, with slippage protection: amountOut(in, reserveIn, reserveOut) with the 0.3% fee.
-   const amountOut = (i, rIn, rOut) => (i * 997n * rOut) / (rIn * 1000n + i * 997n);
-   const expect = amountOut(10n * ADA, 100n * ADA, 100_000n);
-   await assert.rejects(d.call(trader, 'swapAdaForToken', { minOut: expect + 1n }, { lovelace: 10n * ADA }));
-   await d.call(trader, 'swapAdaForToken', { minOut: expect }, { lovelace: 10n * ADA });
-
-   // The provider takes its liquidity out: LP burned.
-   const all = (await d.state()).lpSupply;
-   await d.call(lp, 'removeLiquidity', { lp: all }, { lovelace: 0n, assets: [[dex.deployment.policy, [[pool.lpName, all]]]] });
-   ```
-
-   A payment with assets is `{ lovelace, assets: [[policy, [[name, quantity]]]] }`, all hex and `bigint`.
-
 </Steps>
+
+</TabItem>
+</Tabs>
 
 ## A look at the marketplace
 
-`examples/market` combines assets with [owned objects](/contracts/owned-objects/). Each listing is an owned object
-that holds the NFT it sells, so listings never contend:
+The marketplace combines assets with [owned objects](/contracts/owned-objects/). Each listing is an owned object that
+holds the NFT it sells, so listings never contend. Here is a purchase:
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Market.jsc"
+contract Market(maxDatumBytes = 384, assetSlots = 1) {
+  // The market: its admin and fee, and where royalties go (examples/market's Config).
+  state { admin: Key, feeBps: Int, royaltyVault: Address, royaltyBps: Int, paused: Bool }
+
+  owned Listing { seller: Key, nftPolicy: Hash, nftName: Bytes, price: Int }
+
+  // The royalty output's datum: which NFT sold, and for how much.
+  type Royalty = { nftPolicy: Hash, nftName: Bytes, price: Int }
+```
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Market.jsc"
+  // Buys a listing: pays exactly its price, receives the NFT.
+  owned destroy Listing.buy(market: shared) payable open {
+    require(!market.paused, "the market is paused")
+    require(received == price, "pay exactly the price")
+    require(caller != seller, "the seller cannot buy their own listing")
+    const fee = price * market.feeBps / 10_000
+    const royalty = price * market.royaltyBps / 10_000
+    // The seller gets the price less fee and royalty, plus the listing's deposit (balance).
+    pay(seller, price - fee - royalty + balance)
+    // A zero fee pays nothing (pay skips a zero amount), as examples/market's fee.signum() > 0 does.
+    pay(market.admin, fee)
+    send(wallet(caller), funds.held)
+    if royalty > 0 { send(market.royaltyVault, Value.lovelace(royalty), Royalty { nftPolicy, nftName, price }) }
+    accept(Value.none())
+  }
+```
+
+</TabItem>
+<TabItem label="Java">
 
 ```java title="examples/market/src/main/java/org/julclang/state/examples/market/Market.java"
 @StateContract(maxDatumBytes = 384, assetSlots = 1)
@@ -219,16 +454,29 @@ public class Market {
 }
 ```
 
-- `offer` is a `@Payable` `@OwnedInit` that accepts exactly one NFT (`accepted`): a junk token alongside is refused
-  (`offer_withAJunkTokenAlongside_rejected`).
-- `buy` is a `@Payable` owned destroy: the buyer pays the price, the seller is paid with a payout, the NFT goes to the
-  buyer with a send, and the royalty goes to a script address with an inline `Royalty` datum. A royalty output that
-  is really a spent script's continuing output is refused (`royaltyClaimedByASpentVaultContinuation_rejected`).
-- `cancel` reads no market state, so the seller can always take the NFT back, even from a paused market.
-- `relist` moves a listing, NFT included, into another market, which admits it with `@Admits enlist`.
+</TabItem>
+</Tabs>
 
-Run it with `./gradlew :examples:market:test`. On DevKit the seller receives 92.5% of a 100 ADA price plus the
+- `offer` is a payable owned creation that accepts exactly one NFT: a junk token alongside is refused.
+- `buy` is a payable owned destroy: the buyer pays the price, the seller is paid with a payout, the NFT goes to the
+  buyer with a send, and the royalty goes to a script address with an inline `Royalty` datum.
+- `cancel` reads no market state, so the seller can always take the NFT back, even from a paused market.
+- `relist` moves a listing, NFT included, into another market, which admits it with `enlist` (`admits Listing`).
+
+The Java twin's tests run it: `./gradlew :examples:market:test` (`offer_withAJunkTokenAlongside_rejected`,
+`royaltyClaimedByASpentVaultContinuation_rejected`). On DevKit the seller receives 92.5% of a 100 ADA price plus the
 listing's deposit, the buyer gets the NFT, and 5% goes to the royalty script.
+
+## With the Aiken backend
+
+{/* unreleased: the Aiken backend */}
+<Aside type="note" title="In the next release">
+The Aiken backend is on `main` and comes with the next JOUST release; the newest
+[release](https://github.com/bloxbean/joust/releases) does not have it yet.
+</Aside>
+
+`Dex.jsc` and `Market.jsc` also build with the [Aiken backend](/languages/aiken-backend/) (`"onchain": "aiken"` in
+`joust.config.json`), and the Dex test above passes unchanged with it. The Java twins always build with JuLC.
 
 ## What you built
 

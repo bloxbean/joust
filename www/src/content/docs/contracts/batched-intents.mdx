@@ -1,30 +1,83 @@
 ---
 title: Batched intents
-description: Let many users write one hot shared state without contention. @Batched actions run as intents that a permissionless batcher applies together.
+description: Let many users write one hot shared state without contention. Batched actions run as intents that a permissionless batcher applies together.
 ---
 
 import { Tabs, TabItem, Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
 
 Some state is hot and shared: a donation total, a ticket price that rises with each sale, an AMM's reserves. Every
-call spends the instance's one UTxO, so when many users call at once, all but one fail and retry. Owned objects do not
-help, because the total itself is shared.
+call spends the instance's one UTxO (the unspent transaction output that holds the state), so when many users call at
+once, all but one fail and retry. Owned objects do not help, because the total itself is shared.
 
-`@Batched` solves this the way Cardano DEXes do. A user locks an *intent* (a request, with its payment) in a UTxO of
-their own, which contends with nobody. Anyone can then run a *batcher* that applies many intents to the instance in
-one transaction. The action's code is the same method you would call directly (ADR-0004).
+A batched action solves this the way Cardano DEXes do. A user locks an *intent* (a request, with its payment) in a
+UTxO of their own, which contends with nobody. Anyone can then run a *batcher* that applies many intents to the
+instance in one transaction. The action's code is the same code you would call directly.
 
 ## When to use it
 
 | Situation | Use |
 |---|---|
-| Many users change one shared value at the same time | `@Batched` (this page) |
+| Many users change one shared value at the same time | A batched action (this page) |
 | Each user changes only their own state | [Owned objects](/contracts/owned-objects/): no batcher, one transaction per call |
 | Each key may exist at most once (names, ballots) | [Keyed objects](/contracts/keyed-objects/) |
-| Few writers (an admin, a publisher) | A plain `@Action` |
+| Few writers (an admin, a publisher) | A plain action |
 
 The cost is latency: every operation takes two transactions (lock, then batch), and something must run the batcher.
 
 ## Declaring batched actions
+
+The `Pool` example takes donations and sells tickets whose price rises with every sale. Both run as intents:
+
+<Tabs syncKey="contract">
+<TabItem label=".jsc">
+
+```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Pool.jsc"
+contract Pool(maxDatumBytes = 192) {
+  state { admin: Key, donated: Int, sold: Int, price: Int, step: Int }
+
+  init(price: Int, step: Int) {
+    require(price > 0 && step >= 0, "bad pricing")
+    return { admin: caller, donated: 0, sold: 0, price, step }
+  }
+
+  action donate() payable batched {
+    require(received >= 1 ada, "donate at least 1 ADA")
+    return { ...state, donated: donated + received }
+  }
+
+  // Buys one ticket at the current price, if it is at most maxPrice; the change goes back to the buyer (a pay of 0 is
+  // skipped, so an exact payment pays nothing back).
+  action buy(maxPrice: Int) payable batched only open {
+    require(price <= maxPrice, "price above the buyer's bound")
+    require(received >= price, "pays less than the price")
+    pay(caller, received - price)
+    return { ...state, sold: sold + 1, price: price + step }
+  }
+
+  action withdraw(amount: Int) only admin {
+    require(amount > 0 && amount <= balance, "bad amount")
+    pay(admin, amount)
+    return state
+  }
+
+  destroy close() only admin {
+    pay(admin, balance)
+  }
+
+  view nextPrice(): Int = price
+}
+```
+
+- `batched` lets the action run as an intent **and** as a direct call.
+- `batched only` drops the direct call. Nobody can then spend the instance with that action directly, which would
+  invalidate the batches being built against it. Use it for actions users race on.
+- A batched action that pays says `open` (`JSC0420`): an intent authorises its action until its deadline, against
+  whatever state the batch finds, so you state that anyone may trigger it.
+- A batched action cannot also have `only`, `after` or `before` (`JSC0417`): the batcher, not the user, signs the
+  batch and sets its window. Check the caller or the time in the body.
+
+</TabItem>
+<TabItem label="Java">
 
 ```java title="examples/pool/src/main/java/org/julclang/state/examples/pool/Pool.java"
 @StateContract(maxDatumBytes = 192)
@@ -63,70 +116,52 @@ public class Pool {
 ```
 
 - `@Batched` lets the action run as an intent **and** as a direct call.
-- `@Batched(only = true)` drops the direct call. Nobody can then spend the instance with that action directly, which
-  would invalidate the batches being built against it. Use it for actions users race on.
-
-In `.jsc` the modifier is `batched` (and `batched only` for intent-only). In `.jsc` a batched action that pays
-says `open` ([the rules](/languages/jsc-reference/#modifiers)):
-
-<Tabs syncKey="lang">
-<TabItem label="Java">
-
-```java
-@Action
-@Batched
-@Payable
-public static State donate(State s, Ctx ctx) {
-    Require.that(ctx.received().compareTo(BigInteger.valueOf(1_000_000)) >= 0, "donate at least 1 ADA");
-    return new State(s.admin(), s.donated().add(ctx.received()), s.sold(), s.price(), s.step());
-}
-```
-
-</TabItem>
-<TabItem label=".jsc">
-
-```jsc title="examples/dsl/src/main/jsc/org/julclang/state/examples/dsl/Pool.jsc"
-action donate() payable batched {
-  require(received >= 1 ada, "donate at least 1 ADA")
-  return { ...state, donated: donated + received }
-}
-```
-
-</TabItem>
-<TabItem label="JavaScript">
-
-```js title="js/joust-runtime/test/examples.test.js (Pool)"
-const p = pool.at((await pool.deploy(admin, { price: 10n * ADA, step: ADA })).instance);
-const d0 = (await p.intent(u0, 'donate', {}, { lovelace: 5n * ADA })).intent;
-await p.intent(u2, 'buy', { maxPrice: 20n * ADA }, { lovelace: 20n * ADA });
-```
-
-In a generated client, a batched action's method (`instance.donate(wallet, {}, pay)`) locks an intent.
+- `@Batched(only = true)` drops the direct call. Use it for actions users race on.
+- A batched action needs a `Ctx` parameter, and cannot use `@SignedBy`, `@OnlyOwner`, `@ValidAfter` or
+  `@ValidBefore`: the batcher, not the user, signs the batch and sets its window. Authorise with `ctx.caller()` in the
+  body, and check time with [`Clock`](/contracts/time/).
 
 </TabItem>
 </Tabs>
 
-### What `Ctx` means inside a batch
+### What the built-ins mean inside a batch
 
-A batched action needs a `Ctx` parameter. In a batch:
-
-| Field | Value |
-|---|---|
-| `ctx.caller()` | The intent's owner, who signed when creating it |
-| `ctx.received()` | The lovelace the intent carries for the action |
-| `ctx.balance()` | The contract's balance at that point of the fold |
-| `ctx.validFrom()`, `ctx.validTo()` | The batch transaction's bounds |
-
-Because the batcher, not the user, signs the batch, a batched action cannot use `@SignedBy`, `@OnlyOwner`,
-`@ValidAfter` or `@ValidBefore`. Authorise with `ctx.caller()` in the body, and check time with
-[`Clock`](/contracts/time/).
+| `.jsc` | Java | Value in a batch |
+|---|---|---|
+| `caller` | `ctx.caller()` | The intent's owner, who signed when creating it |
+| `received` | `ctx.received()` | The lovelace the intent carries for the action |
+| `balance` | `ctx.balance()` | The contract's balance at that point of the batch |
+| `validFrom`, `validTo` | `ctx.validFrom()`, `ctx.validTo()` | The batch transaction's bounds |
 
 ## The flow
 
-<Tabs syncKey="lang">
+Users lock intents, an owner may cancel theirs, and anyone batches the rest:
+
+<Tabs syncKey="client">
+<TabItem label="JavaScript">
+
+```js title="js/joust-runtime/test/examples.test.js (Pool, adapted)"
+const p = pool.at((await pool.deploy(admin, { price: 10n * ADA, step: ADA })).instance);
+const d0 = (await p.intent(u0, 'donate', {}, { lovelace: 5n * ADA })).intent;
+const d1 = (await p.intent(u1, 'donate', {}, { lovelace: 6n * ADA })).intent;
+await p.intent(u2, 'buy', { maxPrice: 20n * ADA }, { lovelace: 20n * ADA });
+await p.intent(u3, 'buy', { maxPrice: 20n * ADA }, { lovelace: 20n * ADA });
+assert.equal((await p.pendingIntents()).length, 4);
+await p.cancelIntent(u1, d1);                   // only its owner withdraws it
+const b = await p.batch(batcher);               // up to 8 intents; pays only the fee
+console.log(b.applied, b.skipped);
+```
+
+`intent(wallet, name, args, pay, { deadline })` takes the deadline in milliseconds (default: 30 minutes from now).
+
+In a generated client, a `batched` action's method locks an intent: `instance.donate(wallet, {}, pay)`. An intent-only
+action (`batched only`) has no typed method yet, and neither have `cancelIntent`, `batch` and `pendingIntents`: call
+them on `pool.contract.at(id)`, as above.
+
+</TabItem>
 <TabItem label="Java">
 
-```java title="examples/pool/src/test/java/org/julclang/state/examples/pool/PoolDevnetTest.java"
+```java title="examples/pool/src/test/java/org/julclang/state/examples/pool/PoolDevnetTest.java (adapted)"
 var pool = PoolClient.deploy(runtime, admin, ada(10), ada(1));
 Instant later = Instant.now().plus(Duration.ofMinutes(30));
 
@@ -141,23 +176,8 @@ var result = pool.batch(batcher, 8);            // anyone can batch
 System.out.println(result.applied().size() + " applied, skipped " + result.skipped());
 ```
 
-`pool.pendingIntents()` lists what is waiting; `pool.intent(id)` reconnects to one. An `IntentHandle` has
+The test locks six intents concurrently; this adaptation shows three of them, one after another. `pool.pendingIntents()` lists what is waiting; `pool.intent(id)` reconnects to one. An `IntentHandle` has
 `isPending()`, `data()` and `cancel(owner)`.
-
-</TabItem>
-<TabItem label="JavaScript">
-
-```js title="js/joust-runtime/test/examples.test.js (Pool)"
-const d1 = (await p.intent(u1, 'donate', {}, { lovelace: 6n * ADA })).intent;
-await p.intent(u3, 'buy', { maxPrice: 20n * ADA }, { lovelace: 20n * ADA });
-assert.equal((await p.pendingIntents()).length, 4);
-await p.cancelIntent(u1, d1);                   // only its owner withdraws it
-const b = await p.batch(batcher);               // up to 8 intents; pays only the fee
-console.log(b.applied, b.skipped);
-```
-
-`intent(wallet, name, args, pay, { deadline })` takes the deadline in milliseconds (default: 30 minutes from now).
-With a generated client, these methods are on `pool.contract.at(id)`.
 
 </TabItem>
 </Tabs>
@@ -181,12 +201,13 @@ The batcher's transaction spends the instance with a `Batch(validFrom, validTo)`
 `InBatch`. The validator walks the transaction's inputs in ledger order (by transaction id, then index) and, for every
 intent of this instance:
 
-1. builds `Ctx(owner, received, balance, validFrom, validTo)`;
-2. runs your method on the current state, on chain;
+1. sets the caller, `received` and `balance` for this intent, and the batch's window;
+2. runs your action on the current state, on chain;
 3. updates the balance (`+ received − payouts`), which must never go negative;
 4. requires `validTo ≤ deadline`;
 5. requires the intent spent with `InBatch` and its token burned;
-6. requires the **refund** (`L − received`) at exactly the intent's refund address, tagged `IntentRefund(ref)`;
+6. requires the **refund** (`L − received`, where `L` is what the intent holds) at exactly the intent's refund address,
+   tagged `IntentRefund(ref)`;
 7. requires each **payout** tagged with that intent's own input, so two steps can never share one output.
 
 At least one intent must be applied. The continuing output holds the final state and exactly the final balance plus
@@ -203,34 +224,37 @@ the deposit, with all the usual single-UTxO checks.
 Batching is permissionless: any account can run `batch`. The runtime's batcher:
 1. scans the contract's address for `0x49` tokens of this instance;
 2. opens a validity window first, then drops intents whose deadline falls before its end;
-3. folds the intents on the JVM with the validator's exact rules, skipping (and reporting) any whose action throws or
+3. folds the intents off chain with the validator's exact rules, skipping (and reporting) any whose action fails or
    that would make the balance negative;
 4. builds the transaction (refunds and payouts topped up to the ledger minimum), checks it after balancing, submits;
 5. if the transaction cannot be built, for example because it is over budget, retries with half as many intents.
 
 The batcher pays the fee and signs nothing on the owners' behalf. There is no batcher fee yet.
 
-| Invariant | Meaning (ADR-0004 D4) |
-|---|---|
-| I22 | An intent token is minted only with its owner's signature, under a 32-byte instance id, with `received ≥ 0` (0 unless payable) and at least `received + 2 ADA` |
-| I23 | An intent is consumed only by its owner's cancel or by a batch of its own instance |
-| I24 | A batch applies, in ledger order, every intent of its instance among the inputs; refunds go to the exact refund address, payouts are tagged per intent, the balance never goes negative |
-| I25 | Every applied intent's token is burned, and the instance continues exactly |
+### What the validator guarantees
+
+- An intent token is minted only with its owner's signature, under a 32-byte instance id, with `received ≥ 0` (0
+  unless the action is payable) and at least `received + 2 ADA` locked.
+- An intent is consumed only by its owner's cancel or by a batch of its own instance.
+- A batch applies, in ledger order, every intent of its instance among the inputs. Refunds go to the exact refund
+  address, payouts are tagged per intent, and the balance never goes negative.
+- Every applied intent's token is burned, and the instance continues exactly.
 
 ## Limits
 
-- **About 8 intents per batch.** The cost grows a little faster than linearly, and memory runs out first:
-
-  | Batch | CPU | Memory |
-  |---|---|---|
-  | 1 intent (all scripts) | 0.46 B | 1.6 M |
-  | 5 | 1.9 B | 6.2 M |
-  | 10 | 5.0 B | 15.5 M |
-
-  With a 14 to 16.5 M memory limit per transaction, about 8 donations fit (`Batcher.DEFAULT_MAX = 8`). The JS
-  `batch` also defaults to 8.
-- **Not combined yet** (compile errors): MerkleMap state; native assets (`Funds`, sends, mint); `@Params` or `@Reads`
-  in the batched action; `@Quorum`, `@AuthorizedBy` or events; `@Invariant`.
+- **About 8 intents per batch.** The cost grows a little faster than linearly with the number of intents, and memory
+  runs out first. On the Java `pool` example's DevKit flow, measured with the JuLC compiler of the next release, a
+  batch of four intents uses 983 M CPU steps and 2.7 M memory units, for a fee of 0.562 ADA. With a 14 to 16.5 M
+  memory limit per transaction, about 8 donations fit (`Batcher.DEFAULT_MAX = 8`). The JavaScript `batch` also
+  defaults to 8.
+- **Not combined yet** (build errors, in `.jsc` and Java alike):
+  - BigMap (MerkleMap) state (`JSC0419`);
+  - native assets: `funds`, sends, mints (`JSC0424`);
+  - keyed types in the same contract;
+  - in the batched action itself: params (`JSC0437`) or reads (`JSC0443`), `quorum` or `authorized` (`JSC0417`), events
+    (`JSC0425`), `receives` and `admits`;
+  - invariants (`JSC0436`), and a quorum over state fields anywhere in the contract (`JSC0440`), because the states
+    a batch passes through are not checked. A quorum over params may be combined with batched actions.
 - **Two transactions per operation.**
 
 ## Ordering, MEV and standing authorisations
@@ -242,18 +266,19 @@ a bound as an argument and check it: `buy(maxPrice)` refuses if the price has ri
 </Aside>
 
 - An intent authorises its action until its deadline, against any future state. Keep deadlines short, and gate
-  anything admin-like on more than `ctx.caller()`.
+  anything admin-like on more than the caller.
 - Anyone can deploy another instance of the same contract. Clients pin the instance id, and intents name it.
 
 ## Reference
 
+- [.jsc reference: modifiers](/languages/jsc-reference/#modifiers)
 - [Annotations: `@Batched`](/reference/annotations/), [Java runtime API](/reference/java-runtime-api/)
-- ADR-0004: [Architecture decisions](/project/architecture-decisions/)
+- The design and its reasons: [Architecture decisions](/project/architecture-decisions/)
 
 ## Next steps
 
 <CardGrid>
   <LinkCard title="Tutorial: pool with batched intents" href="/tutorials/pool-batched-intents/" description="Lock intents, cancel one, batch the rest on DevKit." />
   <LinkCard title="Owned objects" href="/contracts/owned-objects/" description="Contention-free per-user state." />
-  <LinkCard title="Time" href="/contracts/time/" description="Clock checks, which batched actions use instead of @ValidAfter." />
+  <LinkCard title="Time" href="/contracts/time/" description="Time checks inside a batched action's body." />
 </CardGrid>
