@@ -1333,21 +1333,177 @@ final class AikenEmitter {
         return out;
     }
 
-    /** The params fields {@code node} (an IR record, list or block, walked by its components) reads. */
-    private static void paramsFields(Object node, Set<String> into) {
-        if (node instanceof Ir.ParamsRef r) {
-            into.add(r.field());
-        } else if (node instanceof List<?> l) {
-            for (Object x : l) paramsFields(x, into);
-        } else if (node instanceof Record rec && !(node instanceof Syntax.Pos)) {
-            for (var c : rec.getClass().getRecordComponents()) {
-                if (c.getType().isPrimitive() || c.getType() == String.class || Ty.class.isAssignableFrom(c.getType())) continue;
-                try {
-                    paramsFields(c.getAccessor().invoke(rec), into);
-                } catch (ReflectiveOperationException e) {
-                    throw new IllegalStateException(e);
-                }
+    /**
+     * The params fields {@code b} (a method's body, or a block in it; null for none) reads: every {@link Ir.ParamsRef}
+     * in it, through every statement, sub-expression and nested block. An explicit walk over the IR's sealed types, never
+     * reflection: the Node-only Aiken engine (a GraalVM Web Image) has no record metadata for the IR, so a reflective walk
+     * fails there on every contract with params (JSC0005, #286). A new node kind does not compile here until it is walked
+     * (the switches are exhaustive, E6); a new expression-, block- or list-bearing component of an existing node compiles,
+     * and {@code AikenParamsFieldsTest} fails until it is walked (a params field read only there would lose its entry decode).
+     */
+    static void paramsFields(Ir.Block b, Set<String> into) {
+        if (b == null) return;
+        for (Ir.Stmt s : b.stmts()) paramsFields(s, into);
+        paramsFields(b.result(), into);
+    }
+
+    private static void paramsFields(Ir.Stmt s, Set<String> into) {
+        switch (s) {
+            case Ir.Let l -> paramsFields(l.value(), into);
+            case Ir.Require r -> paramsFields(r.cond(), into);
+            case Ir.Pay p -> {
+                paramsFields(p.to(), into);
+                paramsFields(p.amount(), into);
             }
+            case Ir.Send x -> {
+                paramsFields(x.to(), into);
+                paramsFields(x.value(), into);
+                paramsFields(x.datum(), into);
+            }
+            case Ir.Deposit d -> {
+                paramsFields(d.target(), into);
+                paramsFields(d.value(), into);
+                paramsFields(d.memo(), into);
+            }
+            case Ir.Mint m -> {
+                paramsFields(m.name(), into);
+                paramsFields(m.qty(), into);
+            }
+            case Ir.Accept a -> paramsFields(a.value(), into);
+            case Ir.Emit e -> paramsFields(e.event(), into);
+            case Ir.If i -> {
+                paramsBranches(i.branches(), into);
+                paramsFields(i.otherwise(), into);
+            }
+            case Ir.For f -> {
+                paramsFields(f.list(), into);
+                paramsFields(f.body(), into);
+            }
+            case Ir.MatchStmt m -> {
+                paramsFields(m.scrutinee(), into);
+                for (Ir.Arm a : m.arms()) paramsFields(a.body(), into);
+            }
+        }
+    }
+
+    private static void paramsBranches(List<Ir.Branch> branches, Set<String> into) {
+        for (Ir.Branch br : branches) {
+            paramsFields(br.cond(), into);
+            paramsFields(br.then(), into);
+        }
+    }
+
+    private static void paramsFields(List<Ir.Expr> es, Set<String> into) {
+        for (Ir.Expr e : es) paramsFields(e, into);
+    }
+
+    private static void paramsFields(Ir.Expr e, Set<String> into) {
+        if (e == null) return;
+        switch (e) {
+            case Ir.ParamsRef r -> into.add(r.field());
+            case Ir.Lit x -> { }
+            case Ir.LocalRef x -> { }
+            case Ir.StateRef x -> { }
+            case Ir.StateField x -> { }
+            case Ir.CtxRef x -> { }
+            case Ir.NoneLit x -> { }
+            case Ir.MapEmpty x -> { }
+            case Ir.BigEmpty x -> { }
+            case Ir.FundsRef x -> { }
+            case Ir.SomeOf x -> paramsFields(x.value(), into);
+            case Ir.GetField x -> paramsFields(x.target(), into);
+            case Ir.New x -> paramsFields(x.values(), into);
+            case Ir.Variant x -> paramsFields(x.values(), into);
+            case Ir.CallFn x -> paramsFields(x.args(), into);
+            case Ir.CallStd x -> paramsFields(x.args(), into);
+            case Ir.CallJava x -> paramsFields(x.args(), into);
+            case Ir.Prelude x -> paramsFields(x.args(), into);
+            case Ir.LedgerOp x -> paramsFields(x.args(), into);
+            case Ir.TimePred x -> paramsFields(x.threshold(), into);
+            case Ir.ListLit x -> {
+                paramsFields(x.items(), into);
+                paramsFields(x.rest(), into);
+            }
+            case Ir.Neg x -> paramsFields(x.operand(), into);
+            case Ir.Not x -> paramsFields(x.operand(), into);
+            case Ir.Arith x -> {
+                paramsFields(x.left(), into);
+                paramsFields(x.right(), into);
+            }
+            case Ir.Compare x -> {
+                paramsFields(x.left(), into);
+                paramsFields(x.right(), into);
+            }
+            case Ir.Equals x -> {
+                paramsFields(x.left(), into);
+                paramsFields(x.right(), into);
+            }
+            case Ir.Logic x -> {
+                paramsFields(x.left(), into);
+                paramsFields(x.right(), into);
+            }
+            case Ir.Concat x -> {
+                paramsFields(x.left(), into);
+                paramsFields(x.right(), into);
+            }
+            case Ir.Cond x -> {
+                paramsFields(x.cond(), into);
+                paramsFields(x.then(), into);
+                paramsFields(x.otherwise(), into);
+            }
+            case Ir.Coalesce x -> {
+                paramsFields(x.option(), into);
+                paramsFields(x.dflt(), into);
+            }
+            case Ir.BlockValue x -> paramsFields(x.block(), into);
+            case Ir.IfValue x -> {
+                paramsBranches(x.branches(), into);
+                paramsFields(x.otherwise(), into);
+            }
+            case Ir.ListProp x -> paramsFields(x.list(), into);
+            case Ir.Contains x -> {
+                paramsFields(x.list(), into);
+                paramsFields(x.value(), into);
+            }
+            case Ir.Hof x -> {
+                paramsFields(x.list(), into);
+                paramsFields(x.body(), into);
+            }
+            case Ir.Fold x -> {
+                paramsFields(x.list(), into);
+                paramsFields(x.init(), into);
+                paramsFields(x.body(), into);
+            }
+            case Ir.Match x -> {
+                paramsFields(x.scrutinee(), into);
+                for (Ir.Arm a : x.arms()) paramsFields(a.body(), into);
+            }
+            case Ir.MapOp x -> {
+                paramsFields(x.map(), into);
+                paramsFields(x.args(), into);
+            }
+            case Ir.BigOp x -> {
+                paramsFields(x.map(), into);
+                paramsFields(x.args(), into);
+            }
+            case Ir.MapHof x -> {
+                paramsFields(x.map(), into);
+                paramsFields(x.body(), into);
+            }
+            case Ir.MapFold x -> {
+                paramsFields(x.map(), into);
+                paramsFields(x.init(), into);
+                paramsFields(x.body(), into);
+            }
+            case Ir.Range x -> {
+                paramsFields(x.from(), into);
+                paramsFields(x.to(), into);
+            }
+            case Ir.ListArg x -> {
+                paramsFields(x.list(), into);
+                paramsFields(x.arg(), into);
+            }
+            case Ir.DepositField x -> paramsFields(x.target(), into);
         }
     }
 

@@ -911,7 +911,7 @@ jobs:
   engines:
     if: ${{ !inputs.fuzz_minutes }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 75   # the Aiken engine's image and its Node test too
+    timeout-minutes: 90   # the Aiken engine's image and its Node test too (#286: every Aiken module through the engine, ~5 more minutes; 70m48s seen before)
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

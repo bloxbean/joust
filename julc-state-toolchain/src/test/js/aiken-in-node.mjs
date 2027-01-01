@@ -5,16 +5,33 @@
 // refusal of joust.onchain=aiken is build-in-node.mjs (issue #250 V400).
 // #254 C140: the transition programs are the JuLC build's (the image's own joust.build on the same files), and the runtime
 // engine initialises a contract from what phase two attached.
+// Each `--module <label> <synced .jsc dir> <classes dir> <contracts>` (after the contracts; at least one) then builds a whole
+// Aiken module of the Gradle path through the engine, every .jsc file it syncs (exactly <contracts> contracts), as
+// AikenToolchainParityTest and its M3/M4 twins do on the JVM: the module's hand-off files and build records (the same set,
+// byte for byte), each returned script, hash and size (the hand-off's), descriptions, pins and transition programs must be
+// Gradle's. Every feature the JVM Aiken path builds then runs in the engine too (params,
+// reads, owned and keyed objects, purposes, batched intents, maps, libraries), not only the M1 contracts above.
 // Usage: node aiken-in-node.mjs <aiken engine dir> <runtime engine dir> <aiken binary> <dsl .jsc dir> <probe .jsc dir>
-//   <dsl-aiken classes dir> <contract>...
+//   <dsl-aiken classes dir> <contract>... --module <label> <synced .jsc dir> <classes dir> <contracts> [--module ...]...
 
-import { mkdtempSync, readFileSync, readdirSync, rmSync, existsSync, realpathSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, existsSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { loadImage } from '../../../../js/joust-runtime/src/load.js';
 import { compileProject, fromBase64, toBase64 } from '../../../../js/joust/src/aiken.js';
 
-const [engineDir, runtimeDir, binary, dslJsc, probeJsc, classes, ...contracts] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const firstModule = argv.indexOf('--module');
+const [engineDir, runtimeDir, binary, dslJsc, probeJsc, classes, ...contracts] = firstModule < 0 ? argv : argv.slice(0, firstModule);
+const modules = [];
+// #286 F4: the modules are required (without them only the M1 list above would run, and pass).
+if (firstModule < 0) throw new Error('usage: at least one --module <label> <synced .jsc dir> <classes dir> <contracts>');
+for (let i = firstModule; i < argv.length; i += 5) {
+  if (argv[i] !== '--module' || i + 4 >= argv.length || !/^[1-9][0-9]*$/.test(argv[i + 4])) {
+    throw new Error(`usage: --module <label> <synced .jsc dir> <classes dir> <contracts> (at ${argv.slice(i)})`);
+  }
+  modules.push({ label: argv[i + 1], synced: argv[i + 2], classes: argv[i + 3], count: Number(argv[i + 4]) });
+}
 const PKG = 'org/julclang/state/examples/dsl';
 const started = Date.now();
 const engine = await loadImage(resolve(engineDir, 'joust-toolchain-aiken.js'));
@@ -234,5 +251,116 @@ for (const [label, over, code, fragment] of cases) {
   refused('a discarded handle', attach(o, run), 'JSC1404', 'no phase one is waiting');
 }
 
+// Each whole module, through the engine (AikenToolchainParityTest.compare's checks, on the npm path).
+const filesUnder = (root, dir = root, out = []) => {
+  for (const name of readdirSync(dir).sort()) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) filesUnder(root, p, out);
+    else out.push(p.slice(root.length + 1).split(/[\\/]/).join('/'));
+  }
+  return out;
+};
+const isLibrary = (text) => /^jsc 1\s+library\s/.test(text);
+let moduleContracts = 0;
+for (const { label, synced, classes: gradle, count } of modules) {
+  t = Date.now();
+  // The .jsc files only: the npm build checks the ABI manifests itself (abiGate), and phase one refuses them.
+  const all = {};
+  for (const name of readdirSync(synced).filter((n) => n.endsWith('.jsc')).sort()) {
+    all[`${PKG}/${name}`] = readFileSync(join(synced, name), 'utf8');
+  }
+  const expected = Object.values(all).filter((text) => !isLibrary(text)).length;
+  if (expected !== count) {
+    fail(`${label}: ${expected} .jsc contracts in ${synced}, ${count} expected`);
+    continue;
+  }
+  const o = phaseOne(all);
+  if (!o.result.ok || !o.handle) {
+    const errors = o.result.diagnostics.filter((d) => d.severity === 'error');
+    fail(`${label}: phase one: ${JSON.stringify(errors, (k, v) => (typeof v === 'bigint' ? String(v) : v)).slice(0, 2000)}`);
+    if (o.handle) engine.joust.aikenDiscard({ handle: o.handle });
+    continue;
+  }
+  const r = await compileProject({ projectFiles: fromBase64(o.projectFiles), binary, traceLevel: o.traceLevel, parent });
+  const a = attach(o, r);
+  if (!a.result.ok) {
+    const errors = a.result.diagnostics.filter((d) => d.severity === 'error');
+    fail(`${label}: attach: ${JSON.stringify(errors, (k, v) => (typeof v === 'bigint' ? String(v) : v)).slice(0, 2000)}`);
+    continue;
+  }
+  const before = failures;
+  if (a.result.contracts.length !== expected) fail(`${label}: ${a.result.contracts.length} contracts built, ${expected} .jsc contracts`);
+  // #286 review F9: the returned contracts are Gradle's, by name, duplicates kept (npm consumes this array, not the resources).
+  const returnedNames = a.result.contracts.map((c) => `${c.packageName}.${c.name}`).sort();
+  const gradleNames = readdirSync(join(gradle, 'META-INF', 'joust', 'onchain')).filter((n) => n.endsWith('.json')).map((n) => n.slice(0, -5)).sort();
+  if (JSON.stringify(returnedNames) !== JSON.stringify(gradleNames)) {
+    fail(`${label}: the returned contracts ${JSON.stringify(returnedNames)} are not Gradle's ${JSON.stringify(gradleNames)}`);
+  }
+  // The hand-off files and build records: the same set as Gradle's, byte for byte.
+  const written = filesUnder(gradle).filter((p) => p.startsWith('META-INF/plutus/') || p.startsWith('META-INF/joust/onchain/'));
+  const handed = Object.keys(a.resources).sort();
+  if (JSON.stringify(written) !== JSON.stringify(handed)) {
+    fail(`${label}: the hand-off files and build records differ from Gradle's: only Gradle's ${written.filter((p) => !handed.includes(p))},`
+      + ` only the engine's ${handed.filter((p) => !written.includes(p))}`);
+  }
+  for (const p of handed) {
+    const f = join(gradle, ...p.split('/'));
+    if (existsSync(f) && readFileSync(f, 'utf8') !== a.resources[p]) fail(`${label}: ${p} differs from Gradle's`);
+  }
+  // Each pin is the processor's (its generated sources, beside the Gradle build's classes).
+  const generated = resolve(gradle, '../../../generated/sources/annotationProcessor/java/main');
+  if (Object.keys(a.sources).length !== a.result.contracts.length) fail(`${label}: pins ${Object.keys(a.sources)}`);
+  for (const [p, text] of Object.entries(a.sources)) {
+    const f = join(generated, ...p.split('/'));
+    if (!existsSync(f) || readFileSync(f, 'utf8') !== text) fail(`${label}: the pin ${p} differs from the processor's`);
+  }
+  // Each contract: its description, and its script the build record's (a parameterized script has no hash before its
+  // params are applied: the result names none, and its pin names the unapplied one, as on the JVM).
+  for (const c of a.result.contracts) {
+    const fq = `${c.packageName}.${c.name}`;
+    const description = join(gradle, 'META-INF', 'joust', `${fq}.json`);
+    if (!existsSync(description) || readFileSync(description, 'utf8') !== c.descriptionJson) fail(`${label}: ${c.name}: the description differs from Gradle's`);
+    const recordFile = join(gradle, 'META-INF', 'joust', 'onchain', `${fq}.json`);
+    const record = existsSync(recordFile) ? JSON.parse(readFileSync(recordFile, 'utf8')) : {};
+    if (!c.scriptCborHex) fail(`${label}: ${c.name}: no script after phase two`);
+    if (c.scriptHash && record.scriptHash !== c.scriptHash) fail(`${label}: ${c.name}: Gradle's build record names ${record.scriptHash}, the engine built ${c.scriptHash}`);
+    // #286 F4: the returned script, hash and size are the hand-off's (npm writes the returned values to .plutus and the
+    // bundle): a parameterized validator's hash is empty in both.
+    const handOff = join(gradle, 'META-INF', 'plutus', ...c.packageName.split('.'), `${c.validatorName}.plutus.json`);
+    if (!existsSync(handOff)) fail(`${label}: ${c.name}: no hand-off file ${handOff}`);
+    else {
+      const h = JSON.parse(readFileSync(handOff, 'utf8'));
+      if (c.scriptCborHex !== h.cborHex) fail(`${label}: ${c.name}: the returned script is not the hand-off's`);
+      if (c.scriptHash !== h.hash) fail(`${label}: ${c.name}: the returned hash "${c.scriptHash}" is not the hand-off's "${h.hash}"`);
+      if (c.scriptSizeBytes !== h.sizeBytes) fail(`${label}: ${c.name}: the returned size ${c.scriptSizeBytes} is not the hand-off's ${h.sizeBytes}`);
+      if ((h.params !== '') !== (h.hash === '')) fail(`${label}: ${c.name}: the hand-off's hash "${h.hash}" and params "${h.params}" disagree`);
+    }
+    const pin = a.sources[`${c.packageName}.${c.validatorName}`.replaceAll('.', '/') + 'Aiken.java'];
+    if (!record.scriptHash || !pin?.includes(`SCRIPT_HASH = "${record.scriptHash}";`)) fail(`${label}: ${c.name}: no pin naming ${record.scriptHash}`);
+  }
+  // The transition programs are the JuLC build's of the same files, and phase one warned about none.
+  const j = engine.joust.build({ files: all, options: {}, javaLibraries: {}, packages: {} });
+  if (!j.ok) fail(`${label}: the JuLC build: ${JSON.stringify(j.diagnostics).slice(0, 1200)}`);
+  const skipped = [...o.result.diagnostics, ...a.result.diagnostics].filter((d) => d.message.includes('not compiled'));
+  if (skipped.length) fail(`${label}: transition programs not compiled: ${JSON.stringify(skipped).slice(0, 1200)}`);
+  for (const c of a.result.contracts) {
+    const mine = c.transitions ?? {};
+    const theirs = j.contracts?.find((x) => x.name === c.name);
+    if (!Object.keys(mine).length) fail(`${label}: ${c.name}: no transition programs`);
+    else if (!theirs) fail(`${label}: ${c.name}: not in the JuLC build`);
+    else if (JSON.stringify(Object.entries(mine).sort()) !== JSON.stringify(Object.entries(theirs.transitions ?? {}).sort())) {
+      fail(`${label}: ${c.name}: the transition programs differ from the JuLC build's`);
+    }
+  }
+  moduleContracts += a.result.contracts.length;
+  if (failures === before) {
+    console.log(`${label}: ${a.result.contracts.length} contracts (${a.result.contracts.map((c) => c.name).join(', ')}), ${handed.length}`
+      + ` hand-off files and build records, ${Object.keys(a.sources).length} pins and every description: Gradle's (${Date.now() - t} ms)`);
+  }
+}
+
+const expectedContracts = modules.reduce((n, m) => n + m.count, 0);
+if (moduleContracts !== expectedContracts) fail(`the modules built ${moduleContracts} contracts, ${expectedContracts} expected`);
+else console.log(`the modules: ${moduleContracts} contracts through the engine, Gradle's`);
 console.log(failures ? `${failures} failure(s)` : `the Aiken engine builds what Gradle builds, and refuses what it refuses (${Date.now() - started} ms)`);
 process.exit(failures ? 1 : 0);

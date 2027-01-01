@@ -58,8 +58,9 @@ test('an Invoked request gets a command-only quick fix; applying it goes through
     assert.equal(a.command.command, 'joust.applyFix');
     assert.equal(a.command.arguments.length, 1);
     const id = a.command.arguments[0];
-    assert.match(id, /^[A-Za-z0-9_-]{20,}$/, 'an opaque id');
-    assert.ok(!id.includes('let') && !id.includes('const') && !id.includes(dir), 'no edit text or path in it');
+    // 18 random bytes encode to 24 base64url characters. Short words can occur by chance.
+    assert.match(id, /^[A-Za-z0-9_-]{24}$/, 'an opaque id');
+    assert.ok(!id.includes(dir), 'no path in it');
     const r = await lsp.request('workspace/executeCommand', { command: 'joust.applyFix', arguments: [id] });
     assert.deepEqual(r, { applied: true });
     assert.equal(lsp.applied.length, 1);

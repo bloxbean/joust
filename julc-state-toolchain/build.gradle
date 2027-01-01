@@ -504,20 +504,25 @@ def wasmAikenTypeOnly = ['org.julclang.state.aiken.AikenCompiler']
 // unless every class that names Aiken (its binary name contains "Aiken", or it is in org.julclang.state.aiken) and every
 // class that references java.lang.ProcessBuilder or java.lang.Runtime.exec matches a pattern of wasmUnreachable, by
 // GraalVM's matcher (self-tested first).
+// The class directories the images' JOUST classes come from (checked here and by EngineReflectionScanTest, #286 F3).
+def engineClassDirs = files(
+        project(':julc-state-processor').sourceSets.main.output.classesDirs,
+        project(':julc-state-dsl').sourceSets.main.output.classesDirs,
+        project(':julc-state-aiken').sourceSets.main.output.classesDirs,
+        project(':julc-state-runtime').sourceSets.main.output.classesDirs,
+        project(':julc-state-api').sourceSets.main.output.classesDirs,
+        sourceSets.main.output.classesDirs,
+        sourceSets.wasm.output.classesDirs,
+        sourceSets.wasmAiken.output.classesDirs)
+// :examples:dsl-aiken also uses the test dependencies. Relative names would resolve in that project.
+def engineClassTasks = [':julc-state-processor:classes', ':julc-state-dsl:classes', ':julc-state-aiken:classes',
+                        ':julc-state-runtime:classes', ':julc-state-api:classes', ':julc-state-toolchain:classes',
+                        ':julc-state-toolchain:wasmClasses', ':julc-state-toolchain:wasmAikenClasses']
 def checkWasmUnreachable = tasks.register('checkWasmUnreachable') {
     group = 'verification'
     description = 'Checks that -H:AbortOnTypeReachable covers every Aiken class and every class that runs a process (ADR-0026 Q5)'
-    def dirs = files(
-            project(':julc-state-processor').sourceSets.main.output.classesDirs,
-            project(':julc-state-dsl').sourceSets.main.output.classesDirs,
-            project(':julc-state-aiken').sourceSets.main.output.classesDirs,
-            project(':julc-state-runtime').sourceSets.main.output.classesDirs,
-            project(':julc-state-api').sourceSets.main.output.classesDirs,
-            sourceSets.main.output.classesDirs,
-            sourceSets.wasm.output.classesDirs,
-            sourceSets.wasmAiken.output.classesDirs)
-    dependsOn ':julc-state-processor:classes', ':julc-state-dsl:classes', ':julc-state-aiken:classes', ':julc-state-runtime:classes',
-            ':julc-state-api:classes', 'classes', 'wasmClasses', 'wasmAikenClasses'
+    def dirs = engineClassDirs
+    dependsOn engineClassTasks
     inputs.files(dirs).withPropertyName('classes')
     inputs.property('patterns', wasmUnreachable)
     inputs.property('aikenPatterns', wasmAikenUnreachable)
@@ -599,6 +604,12 @@ def checkWasmUnreachable = tasks.register('checkWasmUnreachable') {
     }
 }
 tasks.named('check') { dependsOn checkWasmUnreachable }
+// #286: EngineReflectionScanTest reads every class file of the same directories (no reflection the images lack metadata for).
+tasks.named('test', Test) {
+    dependsOn engineClassTasks
+    inputs.files(engineClassDirs).withPropertyName('engineClassDirs').withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty 'joust.engine.classDirs', engineClassDirs.files.collect { it.absolutePath }.join(File.pathSeparator)
+}
 def toolchainWasmDir = layout.buildDirectory.dir('wasm')
 // #80 review S1: an image's resources no longer say which jar they came from, so the runtime takes its one copy of a
 // validator's script unverified (ValidatorScripts). This check, over the image's class path, is what makes that safe:
@@ -681,13 +692,23 @@ def injectedExec = objects.newInstance(InjectedExecOps)
 // ADR-0026 D11 r24: the Node-only Aiken engine in Node, driven by the npm build's own compiler step (js/joust/src/aiken.js),
 // builds examples/dsl-aiken's contracts as Gradle does (descriptions, build records, hand-off files), and refuses every
 // tampered compiler report the JVM build refuses. Needs the image and the pinned compiler, found as gradle/joust-aiken.gradle
-// finds it: -Pjoust.aiken, JOUST_AIKEN, aiken on PATH, then aikup's ~/.aiken/bin/aiken. The contracts are
-// examples/dsl-aiken's (its m1 list and probes).
+// finds it: -Pjoust.aiken, JOUST_AIKEN, aiken on PATH, then aikup's ~/.aiken/bin/aiken. The contracts named below are
+// examples/dsl-aiken's m1 list and probe (the tampered reports and the runtime engine's init run on them); then each
+// --module builds, through the engine, every contract a Gradle Aiken module builds (its synced .jsc files), and compares
+// with that module's outputs: examples:dsl-aiken (M1, M2: params, quorum, reads, values, deposits, events, invariants,
+// imports, and the M2 probes), examples:dsl-aiken-m3 (owned and keyed objects, moves and admits, batched intents, the
+// purpose handlers, staking, migration) and examples:dsl-aiken-m4 (BigMap state, .jsc libraries). With only the M1 list
+// here, an engine-only failure of every contract with params (a reflective IR walk, JSC0005) once passed CI.
+// Each module with the contracts it builds (its synced .jsc files less libraries; the script fails on another count, #286 F4):
+// dsl-aiken's M1 and M2 lists, its probe and M2 probes (28), dsl-aiken-m3's M3 list and Oracle (32), dsl-aiken-m4's M4 list,
+// Oracle and its probe (13).
+def aikenModules = ['dsl-aiken': 28, 'dsl-aiken-m3': 32, 'dsl-aiken-m4': 13]
 tasks.register('toolchainAikenWasmTest', Exec) {
     group = 'verification'
-    description = 'Builds examples/dsl-aiken with the Node-only Aiken engine in Node and compares with Gradle (ADR-0026 D11)'
+    description = 'Builds examples/dsl-aiken, -m3 and -m4 with the Node-only Aiken engine in Node and compares with Gradle (ADR-0026 D11)'
     // #254 C140: the runtime engine initialises a contract from what phase two attached.
-    dependsOn 'toolchainAikenWasm', ':examples:dsl-aiken:classes', ':julc-state-runtime-wasm:runtimeWasm'
+    dependsOn 'toolchainAikenWasm', ':julc-state-runtime-wasm:runtimeWasm'
+    aikenModules.keySet().each { dependsOn ":examples:${it}:classes" }
     def explicit = providers.gradleProperty('joust.aiken').orElse(providers.environmentVariable('JOUST_AIKEN')).orNull
     def onPath = providers.environmentVariable('PATH').orElse('').get().split(File.pathSeparator).findAll { !it.isEmpty() }
             .collect { new File(it, 'aiken') }.find { it.isFile() && it.canExecute() }
@@ -697,7 +718,10 @@ tasks.register('toolchainAikenWasmTest', Exec) {
     commandLine 'node', 'julc-state-toolchain/src/test/js/aiken-in-node.mjs', 'julc-state-toolchain/build/wasm-aiken',
             'julc-state-runtime-wasm/build/wasm', aiken,
             'examples/dsl/src/main/jsc', 'examples/dsl-aiken/src/probe/jsc', 'examples/dsl-aiken/build/classes/java/main',
-            'Counter2', 'Pledges', 'Vectors', 'Vault', 'Escrow', 'Oracle', 'Guards', 'Branches', 'Probe'
+            'Counter2', 'Pledges', 'Vectors', 'Vault', 'Escrow', 'Oracle', 'Guards', 'Branches', 'Probe',
+            *aikenModules.collectMany { m, count ->
+                ['--module', m, "examples/${m}/build/jsc/src/org/julclang/state/examples/dsl", "examples/${m}/build/classes/java/main", count.toString()]
+            }
 }
 
 // ADR-0015 S1: the engine compiles every example contract in Node, the same as Gradle (I1). Needs the image.
