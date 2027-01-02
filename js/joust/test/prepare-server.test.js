@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { httpService } from '@julclang/state-client';
+import { addressParts, baseAddress, enterpriseAddress, httpService, parseTx } from '@julclang/state-client';
 import { generate } from '@julclang/state-client/codegen';
 import { sha256 } from '../src/abi.js';
 import { prepareOptions, prepareServer } from '../src/prepare-server.js';
@@ -19,7 +19,7 @@ const deployment = { contract, networkId: 0, address, policy, referenceScripts, 
 const record = { network: 'lab', networkId: 0, clock, contracts: { [contract]: deployment } };
 const origin = 'http://localhost:5173';
 
-async function project(t) {
+async function project(t, chain = snapshot) {
   const root = mkdtempSync(join(tmpdir(), 'joust-prepare-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const write = (name, data) => writeFileSync(join(root, name), JSON.stringify(data));
@@ -38,17 +38,17 @@ async function project(t) {
   const setRecord = value => write('deployments.lab.json', value);
   setRecord(record);
 
-  const state = { slot: snapshot.tip.slot };
+  const state = { slot: chain.tip.slot };
   const upstream = createServer((req, res) => {
     if (state.hang) return;
     if (state.fail) { res.writeHead(500); return res.end('private-provider-details'); }
     const [, path, key, , unit] = req.url.split('?')[0].split('/');
     const body = {
-      blocks: { ...snapshot.tip, slot: state.slot },
-      epochs: key === 'latest' ? snapshot.tip : snapshot.protocolParams,
-      addresses: unit ? snapshot.assetUtxos[key + '|' + unit] : snapshot.utxos[key],
-      txs: { outputs: snapshot.outputs.filter(x => x.tx_hash === key) },
-      scripts: snapshot.scripts[key],
+      blocks: { ...chain.tip, slot: state.slot },
+      epochs: key === 'latest' ? chain.tip : chain.protocolParams,
+      addresses: unit ? chain.assetUtxos[key + '|' + unit] : chain.utxos[key],
+      txs: { outputs: chain.outputs.filter(x => x.tx_hash === key) },
+      scripts: chain.scripts[key],
     }[path];
     if (!body) res.writeHead(404);
     res.end(JSON.stringify(body));
@@ -69,8 +69,8 @@ test('strict CLI flags and checked deployment before listening', async t => {
   assert.throws(() => prepareOptions(['--port', '-1']));
   assert.throws(() => prepareOptions(['--host', '0.0.0.0']));
   const { start, net, root, setRecord, logs } = await project(t);
-  net.networkId = 1;
-  await assert.rejects(start(), /testnets only/);
+  net.networkId = 2;
+  await assert.rejects(start(), /Expected networkId/);
   net.networkId = 0;
   await assert.rejects(start({ origins: ['*'] }), /exact HTTP/);
   await assert.rejects(start({ networkName: 'other' }), /Unknown network/);
@@ -86,6 +86,26 @@ test('strict CLI flags and checked deployment before listening', async t => {
   writeFileSync(join(root, 'Registry.js'), 'stale');
   await assert.rejects(start(), /Invalid build/);
   assert.deepEqual(logs, []);
+});
+
+test('mainnet warns and prepares unsigned CBOR while refusing a testnet wallet', async t => {
+  // Replay the recorded UTxOs through our local provider with network 1 addresses. No live mainnet access.
+  const { payment, stake } = addressParts(request.address);
+  const payer = baseAddress(payment, stake, 1);
+  const script = enterpriseAddress(addressParts(address).payment, 1);
+  const chain = JSON.parse(JSON.stringify(snapshot).replaceAll(address, script).replaceAll(request.address, payer));
+  const { start, net, setRecord, logs } = await project(t, chain);
+  net.networkId = 1;
+  setRecord({ ...record, networkId: 1, contracts: { [contract]: { ...deployment, networkId: 1, address: script } } });
+  const server = await start();
+  assert.match(logs.join('\n'), /mainnet use is not recommended/i);
+  const service = httpService(server.url + '/joust/service');
+  await assert.rejects(service.prepare(request), /Invalid prepare request/);
+  const prepared = await service.prepare({ ...request, address: payer,
+    walletUtxos: request.walletUtxos.map(u => ({ ...u, address: payer })) });
+  const tx = parseTx(prepared.cbor);
+  assert.ok(tx.outputs.some(o => o.address === script));
+  assert.ok(tx.outputs.every(o => addressParts(o.address).networkId === 1));
 });
 
 test('bounded prepare-only endpoint, provider failures and structured keyed cooldown', { timeout: 90_000 }, async t => {

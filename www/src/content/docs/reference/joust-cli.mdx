@@ -55,7 +55,7 @@ networks by default and needs an explicit network for instance history.
 | `joust explore` | `<Contract> --output <file.html> [--network <name> [--instance <unit>]]` | next release. Browse current and superseded [deployments](#reviewing-deployments) |
 | `joust deploy` | `--network <name>` | publishes each contract's reference script (once) and writes `<out>/deployments.<network>.json` |
 | `joust dev` | `--network <name>`, `--port <port>` (default config `dev.port`, else 5178), `--accept-abi` | attaches to the chain (starting it with the network's `start` command if needed), builds, deploys, serves the page; rebuilds and redeploys on save. See [the dev server](#the-dev-server) |
-| `joust prepare-server` (next release) | `--network <name>`, `--port <port>` (default 5180), `--origin <origin>` (repeatable) | [Prepares unsigned transactions](#standalone-prepare-server) from an existing deployment on DevKit or a testnet |
+| `joust prepare-server` (next release) | `--network <name>`, `--port <port>` (default 5180), `--origin <origin>` (repeatable) | [Prepares unsigned transactions](#standalone-prepare-server) from an existing deployment on the configured network |
 | `joust serve` | `--network <name>`, `--dir <dir>` (default `dist`), `--port <port>` (default as `dev`) | serves a built page as static files, with the chain API at `/chain` and, on DevKit, the faucet |
 | `joust playground` | `--mode offline\|devkit` (default `offline`), `--network <name>` (with `--mode devkit`), `--port <port>`, `--accept-abi`, `--accept-lock`, `--no-open` | builds, then opens a browser playground for every contract: test identities, a form per call, an offline ledger or Yaci DevKit. In a Gradle project it runs `./gradlew build joustHostSpec` and the JVM dev host. An npm project with `"onchain": "aiken"` is refused. See [The playground](/apps/playground/) |
 | `joust version` | (also `joust --version`, `-V`, `-v`) | prints `joust <version> (npm)` |
@@ -380,6 +380,12 @@ Use Node.js 22 or newer and the project's installed `@julclang/joust`. Start in 
 ```sh
 npx joust prepare-server --network devkit --port 5180 --origin http://127.0.0.1:5173
 ```
+
+<Aside type="caution" title="Mainnet use is not recommended">
+We recommend DevKit or a testnet because of [known browser verifier gaps](https://github.com/bloxbean/joust/issues/162).
+A configured mainnet deployment (`networkId: 1`) starts with a warning and needs no extra flag.
+The deployment and wallet must still match the selected network.
+</Aside>
 
 - The network defaults to `network` in the config. Use the same [provider and clock settings](/apps/networks-and-providers/)
   as the deployment. Set the variable named by `projectIdEnv` if the network needs it. DevKit must already be running.

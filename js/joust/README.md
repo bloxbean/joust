@@ -355,7 +355,7 @@ log line carries the token), and the playground keeps its own token, `Host` and 
 
 ## `joust prepare-server`
 
-For DevKit and testnets, a Node.js 22+ process can prepare unsigned transactions for a separate app. Start it
+A Node.js 22+ process can prepare unsigned transactions for a separate app. Start it
 in an npm project with a complete existing build and deployment. The example allows a page on port 5173.
 
 ```sh
@@ -380,7 +380,9 @@ await instance.close(wallet)
 
 The service sees arguments, addresses and wallet UTxOs. Keep the deployment and chain reads under the app's
 control. The browser checks the transaction locally before wallet review, with [known limitations](https://github.com/bloxbean/joust/issues/162).
-Use a trusted local service and test funds only. See the [CLI reference](../../www/src/content/docs/reference/joust-cli.mdx#standalone-prepare-server)
+We recommend DevKit or a testnet. A configured mainnet deployment (`networkId: 1`) starts with a warning
+and needs no extra flag. We do not recommend mainnet use while these verifier gaps remain.
+See the [CLI reference](../../www/src/content/docs/reference/joust-cli.mdx#standalone-prepare-server)
 for origin rules, limits and provider settings.
 
 ## `joust dev`

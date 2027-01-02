@@ -41,7 +41,7 @@ const COMMANDS = {
   deploy: 'deploy [--network <name>]   publish the reference scripts; write build/joust/deployments.<name>.json',
   dev: 'dev [--network <name>] [--port <port>] [--accept-abi]   build, deploy, rebuild on save, serve the page',
   playground: 'playground [--mode offline|devkit] [--network <name>] [--port <port>] [--accept-abi] [--accept-lock] [--no-open]   build, then a browser playground for every contract: identities, forms, an offline ledger or Yaci DevKit (ADR-0024); in a Gradle project: ./gradlew build joustHostSpec and the JVM dev host',
-  'prepare-server': 'prepare-server [--network <name>] [--port <port>] [--origin <origin>]...   prepare unsigned transactions for an existing testnet deployment',
+  'prepare-server': 'prepare-server [--network <name>] [--port <port>] [--origin <origin>]...   prepare unsigned transactions for an existing deployment (mainnet use discouraged)',
   serve: 'serve [--network <name>] [--dir <dir>] [--port <port>]   serve a built page with the chain API proxied',
   version: 'version                     this joust\'s version',
   help: 'help [<command>]            this help',

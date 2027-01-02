@@ -10,6 +10,7 @@ import { scan } from './host/frames.js';
 
 const { config, name, contracts, record } = workerData;
 const deployments = record.contracts;
+const walletAddress = record.networkId === 1 ? /^addr1[a-z0-9]{1,120}$/ : /^addr_test1[a-z0-9]{1,120}$/;
 const kinds = new Set(['init', 'action', 'destroy', 'migrate', 'ownedInit', 'ownedAction', 'ownedDestroy',
   'keyedInit', 'keyedAction', 'keyedRemove', 'keyedRetire', 'intent', 'cancelIntent', 'batch',
   'delegate', 'collect', 'registerStake']);
@@ -21,7 +22,7 @@ function parse(bytes) {
   scan(text);
   const request = JSON.parse(text);
   const { address, calls, walletUtxos } = request;
-  if (typeof address !== 'string' || !/^addr_test1[a-z0-9]{1,120}$/.test(address)
+  if (typeof address !== 'string' || !walletAddress.test(address)
     || addressParts(address).networkId !== record.networkId
     || (walletUtxos !== undefined && (!Array.isArray(walletUtxos) || walletUtxos.some(u =>
       u?.address !== address || !/^[0-9a-f]{64}$/i.test(u.txHash) || !Number.isSafeInteger(u.index)
@@ -63,7 +64,7 @@ function reads(provider) {
 
 async function start() {
   const net = await network(config, name);
-  if (net.networkId !== 0 || record.networkId !== net.networkId || !isDeepStrictEqual(record.clock, net.clock)) {
+  if (record.networkId !== net.networkId || !isDeepStrictEqual(record.clock, net.clock)) {
     throw Error('wrong network or slot clock');
   }
   const provider = reads(net.provider === 'ogmios' ? ogmiosProvider(net.ogmios ?? 'http://localhost:1337')

@@ -23,7 +23,7 @@ export function prepareOptions(args) {
 function snapshot(root, config, name) {
   if (typeof name !== 'string' || !/^[\w-]+$/.test(name) || !Object.hasOwn(config.networks, name)) throw Error('Unknown network in joust.config.json');
   const net = config.networks[name];
-  if (net.networkId !== 0) throw Error('prepare-server supports DevKit and testnets only');
+  if (![0, 1].includes(net.networkId)) throw Error('Expected networkId 0 (testnet) or 1 (mainnet)');
   if (!['blockfrost', 'ogmios'].includes(net.provider ?? 'blockfrost')) throw Error('Unknown chain provider');
   if (net.projectIdEnv && !process.env[net.projectIdEnv]) throw Error('Set the configured projectIdEnv variable');
   let files;
@@ -191,6 +191,9 @@ export async function prepareServer({ config, root = process.cwd(), networkName 
     throw e;
   }
   const url = `http://${HOST}:${server.address().port}`;
+  if (config.networks[networkName].networkId === 1) {
+    log('Warning: Mainnet use is not recommended. See the browser verifier limitations at https://github.com/bloxbean/joust/issues/162');
+  }
   log(`joust prepare-server on ${url}${ROUTE} (${networkName})`);
   return { url, async close() {
     const done = new Promise(ok => server.close(ok));
