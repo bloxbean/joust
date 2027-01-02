@@ -6,6 +6,7 @@
 //   joust deploy [--network n]  publish the reference scripts; write build/joust/deployments.<n>.json
 //   joust dev [--network n] [--port p]  attach to the chain (DevKit/Yaci Store, or Blockfrost), build, deploy, rebuild
 //                               on save, serve the page with the chain API proxied at /chain
+//   joust prepare-server [--network n] [--port p] [--origin url]  existing deployment, unsigned transactions only
 //   joust serve [--network n] [--dir dist] [--port p]  serve a built page (vite build) as static files, with the chain
 //                               API proxied at /chain (and a DevKit's faucet): nothing built, deployed or bundled
 //   joust version | help | new
@@ -40,6 +41,7 @@ const COMMANDS = {
   deploy: 'deploy [--network <name>]   publish the reference scripts; write build/joust/deployments.<name>.json',
   dev: 'dev [--network <name>] [--port <port>] [--accept-abi]   build, deploy, rebuild on save, serve the page',
   playground: 'playground [--mode offline|devkit] [--network <name>] [--port <port>] [--accept-abi] [--accept-lock] [--no-open]   build, then a browser playground for every contract: identities, forms, an offline ledger or Yaci DevKit (ADR-0024); in a Gradle project: ./gradlew build joustHostSpec and the JVM dev host',
+  'prepare-server': 'prepare-server [--network <name>] [--port <port>] [--origin <origin>]...   prepare unsigned transactions for an existing deployment (mainnet use discouraged)',
   serve: 'serve [--network <name>] [--dir <dir>] [--port <port>]   serve a built page with the chain API proxied',
   version: 'version                     this joust\'s version',
   help: 'help [<command>]            this help',
@@ -156,7 +158,12 @@ async function project() {
     process.chdir(p.root);   // as npm run: joust.config.json and contracts/ are the root's
   }
   const { loadConfig } = await import('../src/config.js');
-  const config = loadConfig();
+  let config;
+  try { config = loadConfig(); }
+  catch (error) {
+    if (cmd === 'prepare-server') throw Error('Cannot read joust.config.json');
+    throw error;
+  }
   const flag = (name) => {
     const i = args.indexOf('--' + name);
     return i >= 0 ? args[i + 1] : undefined;
@@ -267,11 +274,18 @@ async function project() {
       await deploy({ config, networkName: flag('network') });
       return 0;
     }
+    case 'prepare-server':
     case 'dev':
     case 'serve': {
-      const run = cmd === 'dev' ? (await import('../src/dev.js')).dev : (await import('../src/serve.js')).serve;
-      const d = await run({ config, networkName: flag('network'), dir: flag('dir'),
-        port: flag('port') ? Number(flag('port')) : undefined, acceptAbi: args.includes('--accept-abi') });
+      let d;
+      if (cmd === 'prepare-server') {
+        const { prepareServer, prepareOptions } = await import('../src/prepare-server.js');
+        d = await prepareServer({ config, ...prepareOptions(args.slice(1)) });
+      } else {
+        const run = cmd === 'dev' ? (await import('../src/dev.js')).dev : (await import('../src/serve.js')).serve;
+        d = await run({ config, networkName: flag('network'), dir: flag('dir'),
+          port: flag('port') ? Number(flag('port')) : undefined, acceptAbi: args.includes('--accept-abi') });
+      }
       const stop = async () => { await d.close(); process.exit(0); };
       process.on('SIGINT', stop);
       process.on('SIGTERM', stop);

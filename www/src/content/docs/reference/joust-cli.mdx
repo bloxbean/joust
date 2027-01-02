@@ -19,9 +19,9 @@ There are two `joust` commands, and they agree on every command they share:
 `npm create joust@latest` (the [`create-joust`](#create-joust) package) creates npm projects. For a guided tour, see
 [The joust CLI and projects](/apps/cli-and-projects/).
 
-{/* unreleased: joust scenario, explore, visualize, abi diff --upgrade, test --coverage, --onchain aiken, verification, native .jsc default */}
+{/* unreleased: joust prepare-server, joust scenario, explore, visualize, abi diff --upgrade, test --coverage, --onchain aiken, verification, native .jsc default */}
 <Aside type="note" title="In the next release">
-`joust scenario`, `joust explore`, `joust visualize`, `joust abi diff --upgrade`, the coverage flags of `joust test`,
+`joust prepare-server`, `joust scenario`, `joust explore`, `joust visualize`, `joust abi diff --upgrade`, the coverage flags of `joust test`,
 `joust verify`, `build --verify`, `--onchain` and the `"onchain"` key are on `main`. The native
 `joust new` also defaults to `.jsc` for Gradle projects on `main`. These changes come with the next release. The newest
 [release](https://github.com/bloxbean/joust/releases) does not have them yet. The tables mark these features as "next release".
@@ -55,6 +55,7 @@ networks by default and needs an explicit network for instance history.
 | `joust explore` | `<Contract> --output <file.html> [--network <name> [--instance <unit>]]` | next release. Browse current and superseded [deployments](#reviewing-deployments) |
 | `joust deploy` | `--network <name>` | publishes each contract's reference script (once) and writes `<out>/deployments.<network>.json` |
 | `joust dev` | `--network <name>`, `--port <port>` (default config `dev.port`, else 5178), `--accept-abi` | attaches to the chain (starting it with the network's `start` command if needed), builds, deploys, serves the page; rebuilds and redeploys on save. See [the dev server](#the-dev-server) |
+| `joust prepare-server` (next release) | `--network <name>`, `--port <port>` (default 5180), `--origin <origin>` (repeatable) | [Prepares unsigned transactions](#standalone-prepare-server) from an existing deployment on the configured network |
 | `joust serve` | `--network <name>`, `--dir <dir>` (default `dist`), `--port <port>` (default as `dev`) | serves a built page as static files, with the chain API at `/chain` and, on DevKit, the faucet |
 | `joust playground` | `--mode offline\|devkit` (default `offline`), `--network <name>` (with `--mode devkit`), `--port <port>`, `--accept-abi`, `--accept-lock`, `--no-open` | builds, then opens a browser playground for every contract: test identities, a form per call, an offline ledger or Yaci DevKit. In a Gradle project it runs `./gradlew build joustHostSpec` and the JVM dev host. An npm project with `"onchain": "aiken"` is refused. See [The playground](/apps/playground/) |
 | `joust version` | (also `joust --version`, `-V`, `-v`) | prints `joust <version> (npm)` |
@@ -89,13 +90,13 @@ it, as [the native `joust`](#the-native-joust) does. In a Gradle build, the npm 
 | `joust bogus` (or any project command) in an npm project without its own `@julclang/joust` installed | 1: run `npm install` first |
 | `joust test --bogus`, `joust scenario test --bogus` | 2: an unknown test option (for `joust test`, Node's options go after `--`) |
 | `joust visualize` without exactly `<Contract> --output <file.html>`; `joust abi` without `diff <Contract>`; a malformed `--accept-abi=` bound form | 2 |
-| `joust explore <Contract> --bogus x` | 1 |
+| `joust explore <Contract> --bogus x` or `joust prepare-server --bogus` | 1 |
 | `joust playground --mode <other>` | 1 |
 | `joust fmt --bogus` | 3 (its own codes, above) |
 | `joust build --bogus`, and `deploy`, `dev`, `serve`, `playground` with an unknown flag | the command's own result: the flag is ignored |
 
 A mistyped flag in the last row can go unnoticed. Verification checks its arguments separately.
-`joust build` refuses verification options such as `--property` without `--verify`. `joust dev`, `joust serve` and `joust playground` keep running: they bind to `127.0.0.1` and stop on
+`joust build` refuses verification options such as `--property` without `--verify`. `joust dev`, `joust serve`, `joust prepare-server` and `joust playground` keep running: they bind to `127.0.0.1` and stop on
 `SIGINT`, `SIGTERM` or `SIGHUP` (a closed terminal).
 
 ### Outputs of `joust build`
@@ -370,6 +371,38 @@ without them.
 
 A command on a network whose `projectIdEnv` is not set stops and names the variable. A `JOUST_ENGINE_*` value that is
 not a whole number in its range is refused with its name before anything is built.
+
+## Standalone prepare server
+
+Use Node.js 22 or newer and the project's installed `@julclang/joust`. Start in the npm project that holds
+`joust.config.json` and the complete output of a previous `joust build` and `joust deploy`.
+
+```sh
+npx joust prepare-server --network devkit --port 5180 --origin http://127.0.0.1:5173
+```
+
+<Aside type="caution" title="Mainnet use is not recommended">
+We recommend DevKit or a testnet because of [known browser verifier gaps](https://github.com/bloxbean/joust/issues/162).
+A configured mainnet deployment (`networkId: 1`) starts with a warning and needs no extra flag.
+The deployment and wallet must still match the selected network.
+</Aside>
+
+- The network defaults to `network` in the config. Use the same [provider and clock settings](/apps/networks-and-providers/)
+  as the deployment. Set the variable named by `projectIdEnv` if the network needs it. DevKit must already be running.
+- Keep the generated files, `contracts.json`, `validators.json`, `joust.lock.json` and `deployments.<network>.json`
+  together in `out` (default `build/joust`). Every contract in the bundle needs an active deployment. The server
+  checks the build, network, slot clock, applied scripts and live references before listening. Restart after changes.
+- The server binds to `127.0.0.1` and accepts `POST /joust/service/prepare` and its browser preflight.
+  Pass each allowed page origin exactly, including scheme and port, without a trailing slash.
+  Without `--origin`, only same-origin and originless requests are accepted. Origin checks do not authenticate
+  local processes. Keep this service private.
+- One worker handles one request at a time. JSON bodies are limited to 1 MiB, compositions to 32 calls and
+  preparation to 30 seconds. A busy server returns `503`. A timeout returns `504` and the next request starts a
+  fresh worker. Startup checks have a separate 60-second deadline. Stop with Ctrl-C.
+
+The service has no page, chain proxy, faucet, file watcher, signing or submission endpoint. It needs no
+`JOUST_MNEMONIC`. See the [browser client example](/apps/javascript-clients/#prepare-in-node) for the trust
+requirements and the data sent to the server.
 
 ## The dev server
 

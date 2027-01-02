@@ -147,6 +147,7 @@ Use `npx joust ...` for anything else, such as `npx joust playground` or `npx jo
 | `joust fmt [--check] [<file or dir>...]` | formats the `.jsc` files (`contracts/` by default) in place; `--check` lists the ones that are not |
 | `joust deploy [--network <name>]` | publishes the reference scripts; writes `build/joust/deployments.<name>.json` ([below](#joust-deploy)) |
 | `joust dev [--network <name>] [--port <port>] [--accept-abi]` | builds, deploys, rebuilds on save, and serves the page ([below](#joust-dev)) |
+| `joust prepare-server [--network <name>] [--port <port>] [--origin <origin>]` (next release) | [prepares unsigned transactions](/reference/joust-cli/#standalone-prepare-server) from a deployed build on the configured network |
 | `joust serve [--network <name>] [--dir <dir>] [--port <port>]` | serves a built page with the chain API proxied ([below](#joust-serve)) |
 | `joust playground [--mode offline\|devkit] [--network <name>] [--port <port>] [--accept-abi] [--accept-lock] [--no-open]` | builds, then opens a browser page to call every contract ([The playground](/apps/playground/)) |
 | `joust scenario replay <file.json>`, `joust scenario test [dir] [--profile] [--compare <file.json>] [--coverage] [--min-coverage <percent>] [--merge-coverage <file.json>]` | replays playground scenarios offline, as regression tests ([scenario tests](/reference/joust-cli/#scenario-tests)) |

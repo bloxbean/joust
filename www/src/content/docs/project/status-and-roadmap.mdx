@@ -95,6 +95,8 @@ the browser. No JDK is needed. What it gives you:
 - `npm create joust` (a Node script or a browser page, `.jsc` by default), `joust build`, `joust test` (offline, on an
   in-memory ledger with the attack suite), `joust deploy` (DevKit, or preview through Blockfrost), `joust dev`,
   `joust serve` and `joust playground`;
+- [`joust prepare-server`](/reference/joust-cli/#standalone-prepare-server) (next release) for apps that prepare
+  transactions in Node and verify them in the browser. We recommend DevKit or a testnet.
 - feature parity with the JVM: every example's DevKit flow passes through the npm path, byte-identical to the JVM on
   the recorded transactions;
 - the Vite plugin (`@julclang/joust/vite`), the engine in a page worker pinned by SRI hashes, pluggable chain providers
